@@ -73,6 +73,8 @@ qt_add_qml_module(lina_qml_test_support
 lina_target_defaults(lina_qml_test_support)
 target_include_directories(lina_qml_test_support PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/qml")
 target_link_libraries(lina_qml_test_support PUBLIC lina::ui_test_support)
+# The setup object of the test main. Not part of the QML module: QML never sees it.
+target_sources(lina_qml_test_support PRIVATE qml/setup.cpp qml/setup.hpp)
 
 add_executable(lina_qml_tests qml/qml_tests_main.cpp)
 lina_target_defaults(lina_qml_tests)

@@ -2,6 +2,7 @@
 #include "lina/app/application.hpp"
 
 #include <QCoreApplication>
+#include <QEvent>
 #include <QGuiApplication>
 #include <QStandardPaths>
 #include <QTimer>
@@ -72,6 +73,9 @@ Application::~Application() {
   // Sound stops before anything else goes.
   closeAudioOutput();
   qml_.reset();
+  // Qt 6.12.1 frees part of a closed window's scene graph with deleteLater,
+  // and the event loop has stopped by now: without this it would leak.
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 void Application::closeAudioOutput() {
