@@ -22,9 +22,11 @@ namespace {
 /// Made before the Qt application: the environment is set while the
 /// process has one thread. Each test file runs in a process of its own, and
 /// those run side by side, so the scratch folder is named after the process.
+///
+/// No Q_OBJECT: Qt Quick Test looks up its setup hooks by name and skips the
+/// ones a class lacks, and this class has none. Without moc output to
+/// include, clang-tidy can check this file on a tree that is only configured.
 class Setup : public QObject {
-  Q_OBJECT
-
 public:
   Setup() {
     lina::ui::testing::enterHeadless("qml-tests-" + std::to_string(::getpid()));
@@ -34,5 +36,3 @@ public:
 } // namespace
 
 QUICK_TEST_MAIN_WITH_SETUP(lina_qml_tests, Setup)
-
-#include "qml_tests_main.moc"

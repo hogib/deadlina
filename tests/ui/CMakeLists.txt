@@ -75,7 +75,6 @@ target_include_directories(lina_qml_test_support PRIVATE "${CMAKE_CURRENT_SOURCE
 target_link_libraries(lina_qml_test_support PUBLIC lina::ui_test_support)
 
 add_executable(lina_qml_tests qml/qml_tests_main.cpp)
-set_target_properties(lina_qml_tests PROPERTIES AUTOMOC ON)
 lina_target_defaults(lina_qml_tests)
 target_link_libraries(lina_qml_tests PRIVATE
   lina::ui_test_support lina_qml_test_supportplugin lina_uiplugin lina_shellplugin
