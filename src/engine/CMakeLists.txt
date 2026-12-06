@@ -3,9 +3,14 @@
 # lina_engine: the playback engine behind LINA-only headers
 # (docs/design/13-architecture.md). Tracktion and JUCE are linked privately, so their headers
 # and compile definitions do not reach targets that link lina::engine.
+# ALSA is used directly only to read the PCM name hints that tell which output is the system's
+# shared default (system_devices.cpp); JUCE links it as well. Approved 2026-12-06.
+find_package(ALSA REQUIRED)
+
 lina_add_library(lina_engine
   SOURCES
     audio_parts.cpp
+    block_runner.cpp
     engine.cpp
     engine_plugins.cpp
     message_thread.cpp
@@ -16,11 +21,13 @@ lina_add_library(lina_engine
     projection.cpp
     sequence.cpp
     sequencer.cpp
+    system_devices.cpp
     time_map.cpp
   PUBLIC_LIBRARIES
     lina::model
   PRIVATE_LIBRARIES
-    lina::tracktion)
+    lina::tracktion
+    ALSA::ALSA)
 target_include_directories(lina_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/internal")
 
 # For code inside the engine tier and its tests only: what has to reach the Tracktion objects

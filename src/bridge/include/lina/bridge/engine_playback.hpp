@@ -10,7 +10,9 @@
 
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <functional>
+#include <string>
 
 namespace lina::bridge {
 
@@ -28,21 +30,31 @@ tickOfFrame(std::int64_t frame, model::Tempo tempo, std::int64_t sampleRate);
 
 /// The interface's view of an engine::Engine.
 ///
-/// The engine opens no sound device of the machine (engine.hpp); the only
-/// output it has is its manual device, which produces audio only when asked
-/// for frames. openSilentOutput() opens that device and asks it, from Qt's
-/// event loop, for as many frames as real time says have passed while the
-/// transport plays. The audio is thrown away: the transport runs and the
-/// playhead moves, and nothing is heard. It stands in for a sound device
-/// until the engine can open one, and uses no processor time while stopped.
+/// It plays to one of two outputs:
+///   - The system output, a sound device of the machine
+///     (engine::Engine::openSystemDevice()), which runs by itself and is
+///     heard. While playing it is watched: a device that says it failed
+///     (engine::Engine::systemDeviceFailure()), and one that has run no
+///     block for stallLimit by the clock given (JUCE's ALSA device, whose
+///     thread ends without a word when the card or the sound server goes
+///     away), stops the transport here and now, and takeOutputLoss() says
+///     why, once.
+///   - The silent output, the engine's manual device, which produces audio
+///     only when asked for frames. openSilentOutput() opens it and asks it,
+///     from Qt's event loop, for as many frames as real time says have
+///     passed while the transport plays. The audio is thrown away: the
+///     transport runs and the playhead moves, and nothing is heard. It is
+///     the fallback when no sound device can be opened, and what tests use.
+/// Either way, a timer runs only while playing, so that nothing uses
+/// processor time while stopped.
 ///
-/// Tests drive the output with advance() and a clock of their own, and read
-/// no clock.
+/// Tests drive the silent output with advance() and a clock of their own,
+/// and read no clock.
 ///
-/// The playhead counts frames played since play() and is converted to ticks
-/// with the tempo of the project passed to state(). After a tempo change
-/// while playing it shows what the engine does: the engine keeps its place
-/// in seconds.
+/// The playhead is the engine's (engine::Engine::playhead()), the frame
+/// being heard, converted to ticks with the tempo of the project passed to
+/// state(). After a change of tempo while playing the engine keeps its
+/// musical place, so the ticks go on from where they were.
 ///
 /// Created, used and destroyed on the message thread, like the Engine,
 /// which must outlive it.
@@ -53,8 +65,12 @@ public:
   /// Time from an arbitrary fixed point, never going backwards.
   using Clock = std::function<std::chrono::nanoseconds()>;
 
-  /// How often the silent output is driven while playing.
+  /// How often the silent output is driven, and the system output
+  /// watched, while playing.
   static constexpr std::chrono::milliseconds paceInterval{10};
+  /// How long a system output may run no block while playing before it is
+  /// taken for stopped. Far longer than any block lasts.
+  static constexpr std::chrono::seconds stallLimit{1};
 
   explicit EnginePlayback(engine::Engine &engine, QObject *parent = nullptr);
   ~EnginePlayback() override;
@@ -65,15 +81,24 @@ public:
   EnginePlayback &operator=(EnginePlayback &&) = delete;
 
   /// Opens the silent output described above, with a whole-number sample
-  /// rate (std::invalid_argument otherwise). Replaces one already open and
-  /// stops playback.
+  /// rate (std::invalid_argument otherwise). Replaces an output already
+  /// open and stops playback.
   void openSilentOutput(const engine::StreamFormat &format, Clock clock);
+
+  /// Opens the system output described above and returns what the engine
+  /// obtained. Replaces an output already open, also when it fails, and
+  /// stops playback. A device that cannot be opened, or that runs at a
+  /// sample rate that is not a whole number, is returned as a failure, and
+  /// there is no output then. A null clock or a format that is not positive
+  /// throws std::invalid_argument.
+  [[nodiscard]] std::expected<engine::SystemDevice, std::string>
+  openSystemOutput(const engine::SystemDeviceRequest &request, Clock clock);
 
   /// Stops playback and closes the output. Does nothing without one.
   void closeOutput();
 
-  /// Plays `frames` more frames now and throws the audio away. Does nothing
-  /// while stopped.
+  /// Plays `frames` more frames now on the silent output and throws the
+  /// audio away. Does nothing while stopped, or on the system output.
   void advance(std::int64_t frames);
 
   void setProject(const model::Project &project,
@@ -85,22 +110,34 @@ public:
   void stop() override;
   [[nodiscard]] PlaybackState
   state(const model::Project &project) const override;
+  [[nodiscard]] std::optional<std::string> takeOutputLoss() override;
 
 private:
   /// Catches up with real time, by at most a quarter of a second at once;
   /// beyond that the time is skipped, as a sound device would drop out.
   void pace();
+  /// Stops the transport when the system output has failed or has run no
+  /// block for stallLimit, and keeps the reason.
+  void watch();
+  /// Keeps the reason when the engine reports a failure not told yet, and
+  /// says whether it did.
+  bool noteFailure();
 
   engine::Engine *engine_;
   Clock clock_;
   QTimer timer_;
   std::int64_t sampleRate_{0};
-  /// The frame the next process() call starts at.
-  std::int64_t frame_{0};
   /// Real time from which pacing counts, and the frames it has run since.
   /// Frames run by advance() from outside do not count.
   std::chrono::nanoseconds paceBase_{0};
   std::int64_t paced_{0};
+  /// The system output's block count when it last moved, and when that was.
+  std::uint64_t watchedBlocks_{0};
+  std::chrono::nanoseconds watchedSince_{0};
+  /// Why the output was lost, until told; and whether the engine's failure
+  /// of the open device has been.
+  std::optional<std::string> loss_;
+  bool failureTold_{false};
 };
 
 } // namespace lina::bridge

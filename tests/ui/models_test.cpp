@@ -621,6 +621,30 @@ TEST_CASE("a row read while another project comes in is empty",
   CHECK(tracks.count() == 0);
 }
 
+TEST_CASE("a lost sound output stops the transport and the notice says why, "
+          "once",
+          "[ui][transport]") {
+  Fixture fixture;
+  TransportController transport(fixture.document, fixture.playback);
+  transport.play();
+  // The output went away while playing.
+  fixture.playback.playing = false;
+  fixture.playback.loss = "the sound device \"Speakers\" stopped running";
+  transport.poll();
+  CHECK(!transport.playing());
+  CHECK(fixture.document.noticeIsError());
+  CHECK(fixture.document.notice() ==
+        "Playback stopped because the sound device \"Speakers\" stopped "
+        "running.");
+  // Told once: a later stop by itself without a new loss says nothing.
+  fixture.document.dismissNotice();
+  transport.play();
+  fixture.playback.playing = false;
+  transport.poll();
+  CHECK(!transport.playing());
+  CHECK(fixture.document.notice().isEmpty());
+}
+
 TEST_CASE("a stop after the engine stopped by itself keeps the playhead",
           "[ui][transport]") {
   Fixture fixture;

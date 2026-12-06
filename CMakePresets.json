@@ -127,7 +127,7 @@
       "configurePreset": "coverage",
       "filter": {
         "exclude": {
-          "name": "the main thread publishes while the audio thread plays"
+          "name": "the main thread publishes while the audio thread plays|a system device runs on a thread of its own"
         }
       }
     }

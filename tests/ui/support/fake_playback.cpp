@@ -2,6 +2,7 @@
 #include "lina/ui/testing/fake_playback.hpp"
 
 #include <stdexcept>
+#include <utility>
 
 namespace lina::ui::testing {
 
@@ -40,6 +41,10 @@ void FakePlayback::play(const model::Project & /*project*/,
 void FakePlayback::stop() {
   playing = false;
   ++stops;
+}
+
+std::optional<std::string> FakePlayback::takeOutputLoss() {
+  return std::exchange(loss, std::nullopt);
 }
 
 bridge::PlaybackState

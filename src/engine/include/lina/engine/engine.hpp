@@ -11,6 +11,7 @@
 #include <expected>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,66 @@ struct EngineConfig {
 struct StreamFormat {
   double sampleRate = 48000.0;
   int blockSize = 512;
+
+  friend bool operator==(const StreamFormat &, const StreamFormat &) = default;
+};
+
+/// An output device of the machine's sound system, as listSystemDevices()
+/// found it.
+struct SystemDeviceInfo {
+  /// What the device is called, and what openSystemDevice() is given to open
+  /// it.
+  std::string name;
+  /// The device the sound system names as its default. At most one is.
+  bool isDefault = false;
+  /// What the device offers. Empty when it could not be asked, for example
+  /// because another application holds it.
+  std::vector<double> sampleRates;
+  std::vector<int> blockSizes;
+};
+
+/// What openSystemDevice() is to open.
+struct SystemDeviceRequest {
+  /// One of the names listSystemDevices() gives, or empty for the sound
+  /// system's default device.
+  std::string name;
+  /// The format wanted. The device runs at the nearest it offers.
+  StreamFormat format;
+};
+
+/// The system device that is open, as it runs.
+struct SystemDevice {
+  std::string name;
+  /// What the device runs at, which may differ from what was asked for.
+  StreamFormat format;
+  /// Frames between a frame leaving the engine and its being heard, as the
+  /// device reports them: the device's own buffers, not counting whatever
+  /// the sound system behind it adds.
+  std::int64_t outputLatency = 0;
+
+  friend bool operator==(const SystemDevice &, const SystemDevice &) = default;
+};
+
+/// Where playback is, as the device that runs it last told. Cheap enough to
+/// read once per frame of the interface.
+struct Playhead {
+  /// The transport plays and its device has not failed (isPlaying()).
+  bool playing = false;
+  /// The frame the next block processes: how far the engine has got. Frames
+  /// count from the start of the edit at the device's sample rate. After a
+  /// change of tempo it is the engine's own position, which keeps its
+  /// musical place (docs/design/04-transport-and-musical-time.md).
+  std::int64_t frame = 0;
+  /// The frame being heard now: `frame` less the device's output latency,
+  /// or less the frames processed since playback started where those are
+  /// fewer, so that it never runs back before the start. Equal to `frame`
+  /// on the manual device.
+  std::int64_t audibleFrame = 0;
+  /// Blocks the device has run since it was opened. A count that stands
+  /// still while playing is a device that has stopped calling.
+  std::uint64_t blocks = 0;
+
+  friend bool operator==(const Playhead &, const Playhead &) = default;
 };
 
 /// A stretch of the edit to render offline. Positions count sample frames at
@@ -50,22 +111,35 @@ struct RenderRequest {
 
 /// The playback engine and the one edit it plays.
 ///
-/// An Engine never opens an audio device of the machine. Audio leaves it in
-/// two ways: through the manual device, which hands out exactly the frames
-/// that process() is asked for, or through an offline render, which is the
-/// same thing done for the caller. Both always produce `outputChannelCount`
-/// channels.
+/// Audio leaves an Engine in three ways, always as `outputChannelCount`
+/// channels:
+///   - a system device: an output device of the machine's sound system,
+///     which runs by itself, on a thread of its own, and plays what it is
+///     given (openSystemDevice());
+///   - the manual device, which hands out exactly the frames that process()
+///     is asked for, on the calling thread, and plays nothing;
+///   - an offline render, which is the manual device run for the caller.
+/// At most one device is open: opening either kind closes whichever was
+/// open. The two kinds run the same code. A system device takes the blocks
+/// of its own block size and hands them to the engine exactly as process()
+/// does, so for the same edit and the same blocks the two produce the same
+/// samples, bit for bit. An Engine does not look at the machine's sound
+/// system until a system device is listed or opened.
 ///
 /// Threads: an Engine is created, used and destroyed on the message thread,
-/// while a MessageThread exists.
+/// while a MessageThread exists. A system device runs the playback graph on
+/// its own thread. What LINA does there never waits for the message thread:
+/// the run that play() starts and the playhead (playhead()) pass between
+/// the two through atomics, read on the device's thread with a single try.
 ///
 /// Errors come in two kinds, and every function keeps to this:
 ///   - A call that the program should not have made throws. A wrong thread
-///     or a missing MessageThread and a call that needs a manual device when
-///     none is open throw std::logic_error; a format, frame or count out of
-///     range throws std::invalid_argument.
-///   - A failure of the outside world, such as a file that cannot be written,
-///     is returned as std::unexpected with a description.
+///     or a missing MessageThread and a call that needs a device (or the
+///     manual device) when none is open throw std::logic_error; a format,
+///     frame or count out of range throws std::invalid_argument.
+///   - A failure of the outside world, such as a file that cannot be written
+///     or a sound device that cannot be opened, is returned as
+///     std::unexpected with a description.
 class Engine {
 public:
   static constexpr int outputChannelCount = 2;
@@ -96,8 +170,8 @@ public:
   /// whether or not they ask to follow the tempo. Session clips, automation
   /// and controller data are not played yet.
   ///
-  /// With a manual device open, the playback graph is brought up to date
-  /// before this returns, as after applyChanges().
+  /// With a device open, the playback graph is brought up to date before
+  /// this returns, as after applyChanges().
   ///
   /// `project` must keep the document's rules (model::validate), as the
   /// project of a Document always does. Where the engine depends on a rule
@@ -110,12 +184,13 @@ public:
   /// what Document::apply, commit, undo or redo returned, and `project` the
   /// document after it; every change set must be passed on, in order.
   ///
-  /// The call is complete in itself. With a manual device open, the
-  /// playback graph is up to date when it returns: a stream that is playing
-  /// goes on with the changed document from the next block, a note that the
-  /// edit left without an end is ended, and nothing is left for the engine
-  /// to do later from a timer. Without a device the edit is brought in step
-  /// and the graph is built when playback starts.
+  /// The call is complete in itself. With a device open, the playback graph
+  /// is up to date when it returns: a stream that is playing goes on with
+  /// the changed document from the next block, a note that the edit left
+  /// without an end is ended, and nothing is left for the engine to do later
+  /// from a timer. On a system device the new graph is taken up by the
+  /// device's next block. Without a device the edit is brought in step and
+  /// the graph is built when playback starts.
   ///
   /// Throws std::logic_error before setProject(). Every other exception
   /// means that a part of the program the engine relies on is broken (a
@@ -143,40 +218,107 @@ public:
   [[nodiscard]] std::vector<model::ClipId> truncatedClips() const;
 
   /// Attaches the edit to a device that produces audio only when process() is
-  /// called. Replaces a manual device that is already open. Playback is
-  /// stopped afterwards.
+  /// called. Replaces a manual or system device that is already open.
+  /// Playback is stopped afterwards.
   void openManualDevice(const StreamFormat &format);
 
-  /// Detaches the edit from the manual device. Does nothing without one.
+  /// Detaches the edit from the manual device. Does nothing without one,
+  /// and leaves a system device alone.
   void closeManualDevice();
 
   [[nodiscard]] bool hasManualDevice() const;
 
+  /// The output devices of the machine's sound system. On Linux that is
+  /// ALSA: the PCM devices `aplay -L` lists, less its "default:",
+  /// "sysdefault:", "plughw:" and "null" entries, each named by the
+  /// description ALSA gives it. The default is ALSA's "default" device,
+  /// failing that "pipewire" and then "pulse"; on a desktop that runs
+  /// PipeWire or PulseAudio each goes through the sound server and shares
+  /// the sound card with other applications. No other device is ever taken
+  /// for the default, so there may be none. Each device is briefly opened
+  /// to ask what it offers. The sound system is looked at once per Engine:
+  /// devices that appear later are not listed.
+  [[nodiscard]] std::vector<SystemDeviceInfo> listSystemDevices();
+
+  /// Opens an output device of the machine's sound system and attaches the
+  /// edit to it; the device runs from then on, playing silence until
+  /// play(). Whatever device was open is closed first, also when this
+  /// fails or throws. Playback is stopped afterwards. With no name, the
+  /// default device of listSystemDevices() is opened; a sound system
+  /// without one is a failure.
+  ///
+  /// The device runs at the sample rate it offers that is nearest to the
+  /// one asked for, and likewise for the block size (a tie goes to the
+  /// larger); what it obtained is returned and systemDevice() tells it
+  /// later. Failing to open is a failure of the outside world and is
+  /// returned: no device, no device of that name, a device that is held by
+  /// another application, offers nothing or refuses the format, or there is
+  /// no sound system at all (a build without ALSA). The engine
+  /// then has no device. A format that is not positive throws
+  /// std::invalid_argument. The first device an Engine opens blocks for
+  /// about 0.2 s of real time (see play()).
+  [[nodiscard]] std::expected<SystemDevice, std::string>
+  openSystemDevice(const SystemDeviceRequest &request);
+
+  /// Stops the system device and detaches the edit from it. Does nothing
+  /// without one, and leaves the manual device alone.
+  void closeSystemDevice();
+
+  /// The system device that is open, or nothing.
+  [[nodiscard]] std::optional<SystemDevice> systemDevice() const;
+
+  /// Set once the open system device has said that it failed: through
+  /// JUCE's device callback it reported an error, or that it stopped by
+  /// itself. The device stays open, its blocks go on running and it plays
+  /// silence; isPlaying() is false from then on. Opening a device again
+  /// clears it.
+  ///
+  /// JUCE's ALSA device never says so: when a read or write fails (a card
+  /// unplugged, the sound server gone) its thread just ends. Such a device
+  /// is not seen here; it is one whose Playhead::blocks stands still, which
+  /// is for the caller to watch.
+  [[nodiscard]] std::optional<std::string> systemDeviceFailure() const;
+
   /// Rebuilds the playback graph from the edit as it is now and starts
-  /// playback so that the first frame of the next process() call is
-  /// `startFrame`, counted at the manual device's sample rate. Every device in
-  /// the edit starts from its initial state: nothing of an earlier run is
+  /// playback at `startFrame`, counted at the device's sample rate: on the
+  /// manual device that is the first frame of the next process() call, on a
+  /// system device the first frame of the next block it runs. Every device
+  /// in the edit starts from its initial state: nothing of an earlier run is
   /// heard. A note of a MIDI clip that is sounding at `startFrame` starts on
   /// that frame (docs/design/08-midi-clips-and-note-editing.md, "Playback",
-  /// rule 3). Needs a manual device.
+  /// rule 3). Needs a device, of either kind.
   ///
   /// The first play() or render of an Engine blocks for about 0.2 s of real
-  /// time: the engine underneath waits that long for a device that is not
-  /// running by itself when its playback context is made. That happens once
-  /// per Engine; nothing here waits or sleeps after it.
+  /// time on the manual device: the engine underneath waits that long for a
+  /// device that is not running by itself when its playback context is
+  /// made. That happens once per Engine; nothing here waits or sleeps after
+  /// it. With a system device the context is made, and the wait taken, by
+  /// the first openSystemDevice() instead, before the device runs.
   void play(std::int64_t startFrame = 0);
 
-  /// Stops playback. The manual device goes on producing blocks, of silence
-  /// and of whatever the devices in the edit emit while stopped.
+  /// Stops playback. The device goes on running blocks, of silence and of
+  /// whatever the devices in the edit emit while stopped.
   void stop();
 
+  /// The transport plays, and the system device, if that is what is open,
+  /// has not failed.
   [[nodiscard]] bool isPlaying() const;
+
+  /// Where playback is (see Playhead), for the message thread to read as
+  /// often as once per frame of the interface. The device's thread leaves
+  /// it after every block, through atomics: reading it never blocks or
+  /// delays audio. On a system device it is ahead of the frames heard by
+  /// up to a block plus the output latency; `audibleFrame` allows for the
+  /// latency. Right after play() it reads the start frame until the device
+  /// has run a block. Without a device, and after a render, it is at the
+  /// start of the edit.
+  [[nodiscard]] Playhead playhead() const;
 
   /// Makes the playback graph match the edit as it is now, without stopping:
   /// the playhead stays where it is and every device that is still in the
   /// edit keeps its state. The new graph is in use from the next block that
-  /// process() runs. Needs a manual device; before the first play() there is
-  /// no graph yet and nothing to do.
+  /// the device runs. Needs a device, of either kind; before the first
+  /// play() there is no graph yet and nothing to do.
   ///
   /// For edits made to the engine's edit by hand. setProject() and
   /// applyChanges() do this themselves.
@@ -189,7 +331,8 @@ public:
   /// Runs the manual device for `frameCount` frames, in blocks of the device's
   /// block size plus one shorter block if the count does not divide, and
   /// returns what it produced. Uses no clock and does not sleep: the stream
-  /// advances by exactly the frames asked for. Needs a manual device.
+  /// advances by exactly the frames asked for. Needs the manual device; a
+  /// system device runs by itself.
   [[nodiscard]] AudioBuffer process(std::int64_t frameCount);
 
   /// Renders `request.frameCount` frames of the edit from
@@ -203,11 +346,15 @@ public:
   /// `startFrame`: a note that is held across it starts again there, and the
   /// tail of a delay or reverb fed before it is absent.
   ///
-  /// Works with and without a manual device open and whatever that device's
-  /// format is. Afterwards playback is stopped. If a manual device was open
-  /// it is open again with its own format, as after openManualDevice(): a
+  /// Works with and without a device open, of either kind, and whatever its
+  /// format is. Afterwards playback is stopped. A manual device that was
+  /// open is open again with its own format, as after openManualDevice(): a
   /// stream that was playing does not resume and has to be started with
-  /// play().
+  /// play(). A system device stays open but is detached for the length of
+  /// the render, playing silence, and is attached again afterwards with its
+  /// format, as after openSystemDevice(). The render itself runs on the
+  /// calling thread exactly as without a device, so its samples do not
+  /// depend on what was open.
   ///
   /// Throws std::invalid_argument unless `startFrame` is at least 0 and
   /// `frameCount` is between 1 and maxRenderFrameCount.

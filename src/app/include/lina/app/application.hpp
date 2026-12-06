@@ -14,6 +14,7 @@
 #include <QQuickWindow>
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 
 namespace lina::app {
@@ -31,10 +32,23 @@ namespace lina::app {
 ///              that order; the Qt application goes last, with the caller.
 class Application {
 public:
+  /// Called with the engine once it exists, before the audio output is
+  /// opened. Tests put a stand-in for the machine's sound system in place
+  /// with it.
+  using EngineSetup = std::function<void(engine::Engine &)>;
+
+  /// The audio output's format: 48 kHz with blocks of 256 frames, the
+  /// format of doc 11's reference figures ("Audio", rule 1).
+  static constexpr engine::StreamFormat outputFormat{
+      .sampleRate = 48000.0,
+      .blockSize = 256,
+  };
+
   /// A QGuiApplication must exist. `storage` is the folder for the
   /// engine's settings and caches. Throws std::runtime_error when the
   /// window cannot be made.
-  Application(const Options &options, const std::filesystem::path &storage);
+  Application(const Options &options, const std::filesystem::path &storage,
+              const EngineSetup &setup = {});
   ~Application();
 
   Application(const Application &) = delete;
@@ -51,9 +65,11 @@ public:
   void closeAudioOutput();
 
 private:
-  /// The separate, explicit step that makes sound possible. The engine can
-  /// open no sound device of the machine yet, so this opens its silent
-  /// output (EnginePlayback), which keeps time and is heard nowhere.
+  /// The separate, explicit step that makes sound possible: opens the
+  /// sound system's default output device. When that fails, the silent
+  /// output (EnginePlayback) is opened instead, which keeps time and is
+  /// heard nowhere, so that the transport still runs, and the notice says
+  /// why nothing is heard.
   void openAudioOutput();
 
   engine::MessageThread messageThread_;

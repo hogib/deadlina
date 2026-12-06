@@ -6,6 +6,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace lina::ui::testing {
@@ -23,6 +24,7 @@ public:
   void stop() override;
   [[nodiscard]] bridge::PlaybackState
   state(const model::Project &project) const override;
+  [[nodiscard]] std::optional<std::string> takeOutputLoss() override;
 
   // --- What the test sets ---
 
@@ -33,6 +35,8 @@ public:
   int failures{0};
   /// The next setProject throws this many times.
   int projectFailures{0};
+  /// Why the output was lost, until taken.
+  std::optional<std::string> loss;
 
   // --- What the fake was told ---
 

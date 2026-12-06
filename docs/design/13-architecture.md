@@ -70,7 +70,7 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 |---|---|---|
 | Main | Qt event loop, which also serves as JUCE's message thread. All document mutation, all Tracktion edit mutation, QML | Nothing here may block for more than a few milliseconds |
 | Qt render | Scene-graph rendering. Reads item state during the sync phase while the main thread is blocked | Never touches the engine |
-| Audio (several) | Tracktion's node graph: playback, plugins, launch timing | No allocation, locks, I/O or logging (`CLAUDE.md`); never touches the document |
+| Audio (several) | The sound device's own thread, which runs Tracktion's node graph, and Tracktion's helper threads: playback, plugins, launch timing | No allocation, locks, I/O or logging (`CLAUDE.md`); never touches the document |
 | Workers | Waveform overviews, tempo detection, file copying and hashing, writing saves and recovery copies | Deliver results to the main thread; never mutate the document themselves |
 | Recording writer | Writes incoming audio to disk | Tracktion's own |
 
@@ -146,7 +146,9 @@ Built 2026-11-19, ahead of the projection.
    started at the first frame of that range produces, with plugins freshly initialised and no
    pre-roll; both run the same code. Tracktion's own renderer is not used: it sleeps on the wall
    clock, and its pre-roll makes a partial render differ from playback. A render started in the
-   middle of a project is therefore not a slice of a render of the whole.
+   middle of a project is therefore not a slice of a render of the whole. A sound device of the
+   system that is open during a render is detached for its length, playing silence, and
+   attached again afterwards, stopped; the render's samples do not depend on what was open.
 3. **Files are replaced safely.** A render to a file is written under a temporary name next to
    the target, checked, and renamed over it. A failure leaves an existing file untouched.
 4. **Changing the edit while playing.** After the edit is changed, one call rebuilds the
@@ -154,7 +156,8 @@ Built 2026-11-19, ahead of the projection.
    Tracktion's own route for this runs off a timer and is not used. Edits of MIDI notes and
    clips and of the mixer rebuild nothing ("The projection as built", 1 and 3).
 5. **Errors.** Mistakes by the caller (wrong thread, no device, bad format or range) throw.
-   Failures of the outside world (files) are returned as values.
+   Failures of the outside world (files, a sound device that cannot be opened) are returned as
+   values.
 6. **Event loop.** The bridge registers JUCE's file descriptors with Qt's event loop, so one
    loop serves both. File descriptors registered from other threads are tolerated, not
    supported.
@@ -162,10 +165,47 @@ Built 2026-11-19, ahead of the projection.
    on 2026-11-21.
    - Creating Tracktion's playback context waits about 0.2 seconds of wall-clock time when the
      device is driven by hand. It is created once per engine, so each engine test pays it once.
+     With a sound device of the system the context is made, and the wait paid, at the first
+     open, before the device runs (item 8).
      Tracktion has a similar wait of up to 0.1 seconds when launched clips are stopped and when
      a recording is prepared.
    - Edits built by hand in tests, without the projection, still get Tracktion's own note
      timing: every note ends 0.0001 seconds early.
+8. **A sound device of the system.** Built 2026-12-06. The engine lists the machine's output
+   devices, opens one at the nearest sample rate and block size it offers (a tie goes to the
+   larger) and reports what it obtained. At most one device is open: opening the system
+   device or the manual one closes the other. Tracktion sees the same hosted device for both
+   kinds; the system device hands each block to it exactly as `process()` does, so for the
+   same edit and the same blocks the two produce the same samples, bit for bit. The device
+   choice is never written to Tracktion's settings file.
+   - **Which device is the default.** On Linux the devices are JUCE's ALSA PCM devices. The
+     default is ALSA's `default` PCM, failing that `pipewire`, then `pulse`: each goes through
+     the sound server and shares the card with other applications (doc 11). No other device is
+     taken for the default, so a machine may have none, and opening the default then fails.
+     JUCE's own default is not used: its list shows descriptions only, falls back to the first
+     entry when `default` is missing, and on the reference machine `sysdefault`, which goes
+     straight to the card, is described as "Default Audio Device". LINA therefore reads ALSA's
+     name hints itself (libasound, approved 2026-12-06) to find the description of `default`.
+   - **Order of opening.** The playback context is made before the device's thread is
+     attached. Tracktion v3.2.0 has a race in its hosted MIDI input: the device thread walks
+     the list of input instances under one lock while making a playback context adds to it
+     under another (doc 14, "Known third-party issues").
+   - **Failure.** A device that reports an error, or stops by itself, is marked failed: its
+     blocks go on, it plays silence and `isPlaying()` is false. JUCE's ALSA device never
+     reports either; when a read or write fails its thread just ends, so a device that stops
+     delivering blocks is what the bridge watches for (interface item 4). Recovery is not built
+     (doc 11, "Working with the Linux audio system", rule 2).
+   - **Blocking.** JUCE's ALSA `open()` waits up to about 5 seconds for the first callback of
+     a device that does not start, on the main thread.
+9. **Playhead.** After every block the device's thread reads Tracktion's own play head and
+   publishes the frame, the frames processed since the run started and a block count through
+   a sequence lock of LINA's own. The message thread reads it as often as once per interface
+   frame; the device's thread reads the run that `play()` requests with a single try and takes
+   a torn read as "not yet", so it never waits for the message thread. Two positions are
+   given: the frame processed, and the frame heard, which is that less the output latency the
+   device reports (never earlier than the start of the run). The device reports only its own
+   buffers, not what PipeWire adds. After a tempo change the position is Tracktion's, which
+   keeps its musical place.
 
 ## The projection as built
 
@@ -270,19 +310,24 @@ bar, the help area, notices and questions, light and dark.
    help area all read the registry. Shortcuts are dispatched through it; text fields keep the
    keys they type and edit with. Commands pause while a question is open.
 3. **The engine through an interface.** The interface sees the engine only through `Playback`
-   in `lina_bridge`, so tests replace it with a fake. Without a sound device the engine's own
-   device driven by hand runs in real time from a timer on the main thread, and its audio is
-   discarded.
-4. **Playhead.** The engine reports no position yet. The bridge counts the frames it has run
-   and converts them to ticks at the current tempo; the interface polls it once per frame,
-   only while playing.
-5. **Leaving or saving during a drag** first ends the drag as it stands. Escape cancels it.
+   in `lina_bridge`, so tests replace it with a fake. Output goes to a sound device of the
+   system. Only when none can be opened does the fallback run: the engine's own device driven
+   by hand, in real time from a timer on the main thread, with its audio discarded.
+4. **Playhead.** The bridge reads the engine's playhead (engine bring-up, item 9) and converts
+   the frame heard to ticks at the current tempo; the interface polls it once per frame, only
+   while playing.
+5. **Losing the output.** While playing, the bridge stops the engine itself when the device
+   reports a failure or has run no block for one second, and the interface shows one notice,
+   "Playback stopped because …", per loss.
+6. **Leaving or saving during a drag** first ends the drag as it stands. Escape cancels it.
 
 ## Start-up and shutdown
 
 1. Start the Qt application, create JUCE on the main thread, install the event-loop bridge,
    create the engine, then load QML with the window hidden. Open the audio output (skipped with
-   `--no-audio`), open the project named on the command line, then show the window. Plugin
+   `--no-audio`): the system's default device at 48 kHz with blocks of 256 frames (doc 11's
+   reference figures), or, if that fails, the silent fallback with a notice that says why. Open
+   the project named on the command line, then show the window. Plugin
    scanning starts in the background afterwards.
 2. Shutdown closes the audio output, closes plugin windows, destroys QML, then the interface's
    controllers, the engine, the event-loop bridge and JUCE, and finally Qt.
@@ -305,5 +350,5 @@ bar, the help area, notices and questions, light and dark.
 5. As built, saving, loading and taking the project lock run on the main thread, where the
    threads table gives them to workers, and the silent output runs Tracktion's graph from a
    10 ms timer on the main thread. Both are to move before a large project is opened in the
-   application. The engine also needs a call that opens a sound device of the system and one
-   that reports the playhead.
+   application. (The calls that open a sound device of the system and report the playhead,
+   asked for here earlier, were built on 2026-12-06: engine bring-up, items 8 and 9.)

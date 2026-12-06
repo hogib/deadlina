@@ -23,6 +23,7 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
 | Catch2 | System package if present, otherwise fetched by CMake at v3.16.1, pinned by commit | Approved in `CLAUDE.md` |
 | nlohmann/json | System package, 3.12 or newer; parsing only (doc 16) | Approved 2026-11-13 |
 | SoundTouch | Bundled with Tracktion Engine | Decided 2026-11-13 as the time-stretch backend |
+| ALSA library (libasound) | System package; JUCE links it too | Approved 2026-12-06 for direct use: `lina_engine` reads ALSA's device name hints to find the shared default output (doc 13, "Engine bring-up", item 8) |
 
 - JUCE and Tracktion compile once into a static library with their warnings silenced, and are
   included as system headers so that our warning flags do not fire on them.
@@ -48,6 +49,17 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
 - In debug builds JUCE assertions are routed through its logger, so that tests can fail when one
   fires. In release builds assertions are compiled out, and a test's "no assertion fired" check
   proves nothing there.
+- **Known third-party issues** (worked around without patching, recorded 2026-12-06):
+  - Tracktion v3.2.0's hosted MIDI input iterates its list of input instances on the device
+    thread under one lock while making a playback context adds to that list under another, a
+    use-after-free if the list reallocates. ThreadSanitizer found it. LINA makes the playback
+    context before a sound device's thread is attached, and changes nothing that rebuilds
+    Tracktion's device lists while one runs. Any later work on MIDI input devices must keep
+    to this. Not reported upstream.
+  - JUCE 8.0.6's ALSA device never calls its error or stopped callback when a read or write
+    fails; its thread just ends. A lost device is noticed only by its blocks standing still.
+  - JUCE 8.0.6's ALSA `open()` waits up to about 5 seconds, sleeping in steps of 5 ms, for the
+    first callback of a device that does not start.
 - Starting an engine with LV2 hosting on makes JUCE read every LV2 bundle installed on the
   machine. Engine tests point `HOME` at a scratch folder so the user's own plugins stay out; the
   system-wide LV2 folders cannot be redirected, so tests must not depend on what is found there.
@@ -92,6 +104,11 @@ reconsidered if its quality turns out not to be good enough.
   check found at least one place where the engine takes a lock related to the audio callback
   (tempo changes). Expect to need a suppression list for third-party frames, kept in the repo
   and reviewed when the engine is upgraded.
+- As built (2026-12-06), LINA's own audio-thread functions are marked real-time, and so is
+  what a sound device's thread runs of LINA's (the sequence lock, publishing the playhead,
+  copying the output). The glue that calls Tracktion's block processing from the device
+  callback is not marked, since RealtimeSanitizer would then report Tracktion's and JUCE's own
+  locks; a comment at each such function says so.
 
 ## Test tiers
 
@@ -129,9 +146,10 @@ reconsidered if its quality turns out not to be good enough.
   cannot see, and finished threads Qt never joins. The entries match what a report names
   without Qt's debug symbols; the test presets set `DEBUGINFOD_URLS` empty, so the symbolizer
   never fetches symbols over the network and reports read the same on every machine.
-- The test where the main and audio threads run at once is left out of the coverage run: which
-  retry paths of its lock-free loops it reaches depends on timing, so the figures would differ
-  from run to run. It runs in every other preset.
+- The two tests where the main thread and an audio thread run at once (the sequencer's, and a
+  sound device's on a thread of its own) are left out of the coverage run: which retry paths
+  of their lock-free loops they reach depends on timing, so the figures would differ from run
+  to run. They run in every other preset.
 - Each Qt Quick Test file runs in a process of its own: TSan's thread registry crashed when a
   second QML engine in one process reused the id of a thread Qt had not joined.
 - `catch_discover_tests` cannot take list-valued test properties, so the interface tests set

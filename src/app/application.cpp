@@ -35,10 +35,14 @@ std::chrono::nanoseconds steadyNow() {
 } // namespace
 
 Application::Application(const Options &options,
-                         const std::filesystem::path &storage)
+                         const std::filesystem::path &storage,
+                         const EngineSetup &setup)
     : engine_({.storageFolder = storage}), playback_(engine_),
       shell_(playback_, files_, writtenBy()),
       qml_(std::make_unique<QQmlApplicationEngine>()) {
+  if (setup) {
+    setup(engine_);
+  }
   // exit(), not quit(): quit() first asks the windows to close, and the
   // window's answer is to ask the document controller, which has already
   // approved.
@@ -90,8 +94,18 @@ QQuickWindow *Application::window() const {
 }
 
 void Application::openAudioOutput() {
-  playback_.openSilentOutput({.sampleRate = 48000.0, .blockSize = 512},
-                             steadyNow);
+  const auto opened = playback_.openSystemOutput(
+      {.name = {}, .format = outputFormat}, steadyNow);
+  if (!opened) {
+    playback_.openSilentOutput(outputFormat, steadyNow);
+    shell_.document()->notify(
+        QCoreApplication::translate(
+            "lina::app",
+            "LINA could not open a sound output (%1), so nothing will be "
+            "heard. The transport still runs.")
+            .arg(QString::fromStdString(opened.error())),
+        true);
+  }
   shell_.transport()->refreshOutput();
 }
 

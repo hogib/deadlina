@@ -122,6 +122,13 @@ void TransportController::poll() {
     // last, and the engine is told, so that nothing keeps running for it.
     playback_->stop();
     setPlaying(false);
+    // If the output was lost, the user is told why (docs/design/11,
+    // "Working with the Linux audio system", rule 2), once.
+    if (const auto loss = playback_->takeOutputLoss()) {
+      document_->notify(
+          tr("Playback stopped because %1.").arg(QString::fromStdString(*loss)),
+          true);
+    }
     return;
   }
   setPosition(state.position);

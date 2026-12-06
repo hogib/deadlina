@@ -2,10 +2,12 @@
 #
 # lina_engine_testing: what tests of the engine tier share. A test instrument and a test
 # effect of LINA's own (docs/design/14-build-test-and-ci.md, "Test tiers"), a builder for
-# edits made by hand, and the headless test environment. Never linked into anything that ships.
+# edits made by hand, a stand-in for the machine's sound system, and the headless test
+# environment. Never linked into anything that ships.
 lina_add_library(lina_engine_testing
   SOURCES
     edit_building.cpp
+    fake_sound_system.cpp
     projection_support.cpp
     test_environment.cpp
     test_plugins.cpp

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/engine/engine.hpp"
 
+#include "lina/engine/internal/block_runner.hpp"
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/engine_plugins.hpp"
 #include "lina/engine/internal/projection.hpp"
+#include "lina/engine/internal/system_devices.hpp"
 #include "lina/engine/internal/tracktion_access.hpp"
 
 #include <tracktion_engine/tracktion_engine.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <memory>
@@ -46,7 +50,9 @@ class Behaviour final : public te::EngineBehaviour {
 public:
   explicit Behaviour(int audioThreads) : audioThreads_(audioThreads) {}
 
-  // The engine never looks at the machine's audio devices on its own.
+  // The engine never looks at the machine's audio devices on its own. Its
+  // one device as far as Tracktion knows is the hosted device interface;
+  // a system device of LINA's choosing drives that (Engine::Impl).
   bool autoInitialiseDeviceManager() override { return false; }
   bool addSystemAudioIODeviceTypes() override { return false; }
   int getNumberOfCPUsToUseForAudio() override { return audioThreads_; }
@@ -202,8 +208,8 @@ void stopAndReleaseGraph(const te::Edit &edit) {
   }
 }
 
-/// Starts the edit on the open manual device, whose format is `format`.
-/// Builds the playback graph once and leaves nothing for the engine's timer.
+/// Starts the edit on the open device, whose format is `format`. Builds the
+/// playback graph once and leaves nothing for the engine's timer.
 void startPlayback(te::Edit &edit, internal::Projection &projection,
                    const StreamFormat &format, std::int64_t startFrame) {
   stopAndReleaseGraph(edit);
@@ -221,8 +227,9 @@ void startPlayback(te::Edit &edit, internal::Projection &projection,
   transport.play(false);
 }
 
-/// Runs the open manual device, whose format is `format`.
-AudioBuffer runDevice(const te::Engine &engine, const StreamFormat &format,
+/// Runs the open manual device, whose format is `format`, on the calling
+/// thread.
+AudioBuffer runDevice(internal::BlockRunner &runner, const StreamFormat &format,
                       std::int64_t frameCount) {
   AudioBuffer result;
   result.sampleRate = format.sampleRate;
@@ -230,8 +237,6 @@ AudioBuffer runDevice(const te::Engine &engine, const StreamFormat &format,
       Engine::outputChannelCount,
       std::vector<float>(static_cast<std::size_t>(frameCount)));
 
-  auto &host = engine.getDeviceManager().getHostedAudioDeviceInterface();
-  juce::MidiBuffer midi;
   for (std::int64_t done = 0; done < frameCount;) {
     const auto count = static_cast<int>(
         std::min<std::int64_t>(format.blockSize, frameCount - done));
@@ -241,13 +246,132 @@ AudioBuffer runDevice(const te::Engine &engine, const StreamFormat &format,
                                  .subspan(static_cast<std::size_t>(done))
                                  .data();
     }
-    juce::AudioBuffer<float> block(pointers.data(), Engine::outputChannelCount,
-                                   count);
-    host.processBlock(block, midi);
+    runner.runBlock(pointers, count);
     done += count;
   }
   return result;
 }
+
+/// The value in `offered` nearest to `wanted`, the larger on a tie, or
+/// nothing when nothing is offered.
+std::optional<double> nearest(const std::vector<double> &offered,
+                              double wanted) {
+  std::optional<double> best;
+  for (const double value : offered) {
+    const double distance = std::abs(value - wanted);
+    if (!best || distance < std::abs(*best - wanted) ||
+        (distance == std::abs(*best - wanted) && value > *best)) {
+      best = value;
+    }
+  }
+  return best;
+}
+
+std::vector<double> sampleRatesOf(juce::AudioIODevice &device) {
+  std::vector<double> rates;
+  for (const double rate : device.getAvailableSampleRates()) {
+    rates.push_back(rate);
+  }
+  return rates;
+}
+
+std::vector<int> blockSizesOf(juce::AudioIODevice &device) {
+  std::vector<int> sizes;
+  for (const int size : device.getAvailableBufferSizes()) {
+    sizes.push_back(size);
+  }
+  return sizes;
+}
+
+std::string cannotOpen(const juce::String &device, const std::string &reason) {
+  return "cannot open the sound device \"" + device.toStdString() +
+         "\": " + reason;
+}
+
+/// What a system device calls, on its own thread: the blocks, which go to
+/// the runner, and word of a failure.
+class SystemCallback final : public juce::AudioIODeviceCallback {
+public:
+  explicit SystemCallback(internal::BlockRunner &runner) : runner_(&runner) {}
+
+  void audioDeviceIOCallbackWithContext(
+      const float *const * /*inputs*/, int /*inputCount*/,
+      float *const *outputs, int outputCount, int frames,
+      const juce::AudioIODeviceCallbackContext & /*context*/) override {
+    // Not marked real-time: the runner runs Tracktion's processing, whose
+    // own locks and allocations RealtimeSanitizer would report (doc 14).
+    // Once the device has failed, the blocks still run, so that the engine
+    // goes on as before, and the device plays silence.
+    runner_->render(std::span(outputs, static_cast<std::size_t>(outputCount)),
+                    frames, failed());
+  }
+
+  void audioDeviceAboutToStart(juce::AudioIODevice * /*device*/) override {}
+
+  // Called on the device's thread when the device stops by itself, and on
+  // the message thread when stop() detaches it; either way it only reads
+  // and writes atomics, and writes the empty message.
+  void audioDeviceStopped() [[clang::nonblocking]] override {
+    if (!detaching_.load()) {
+      fail(stopped, {});
+    }
+  }
+
+  void audioDeviceError(const juce::String &message)
+      [[clang::nonblocking]] override {
+    fail(error, message);
+  }
+
+  /// Message thread: the device of that name is about to start; nothing
+  /// has failed.
+  void reset(const juce::String &device) {
+    state_.store(fine);
+    device_ = device;
+    message_ = {};
+  }
+
+  /// Message thread: while true, the device is being stopped on purpose,
+  /// and its saying so is no failure.
+  void setDetaching(bool detaching) { detaching_.store(detaching); }
+
+  [[nodiscard]] bool failed() const {
+    return state_.load(std::memory_order_acquire) >= stopped;
+  }
+
+  [[nodiscard]] std::optional<std::string> failure() const {
+    const int state = state_.load(std::memory_order_acquire);
+    if (state < stopped) {
+      return std::nullopt;
+    }
+    const std::string device = "the sound device \"" + device_.toStdString();
+    if (state == stopped) {
+      return device + "\" stopped";
+    }
+    return device + "\" reported an error: " + message_.toStdString();
+  }
+
+private:
+  /// fine, then writing while the device's thread writes the message, then
+  /// stopped or error for good.
+  static constexpr int fine = 0;
+  static constexpr int writing = 1;
+  static constexpr int stopped = 2;
+  static constexpr int error = 3;
+
+  void fail(int kind, const juce::String &message) [[clang::nonblocking]] {
+    int expected = fine;
+    if (state_.compare_exchange_strong(expected, writing)) {
+      message_ = message;
+      state_.store(kind, std::memory_order_release);
+    }
+  }
+
+  internal::BlockRunner *runner_;
+  std::atomic<bool> detaching_{false};
+  std::atomic<int> state_{fine};
+  juce::String device_;
+  juce::String message_;
+};
 
 /// How many frames a render to a file holds in memory at a time.
 constexpr std::int64_t fileRenderChunkFrames = 65536;
@@ -272,21 +396,42 @@ struct Engine::Impl {
   /// out of date, and leaves nothing for the engine's own timer to do. Then
   /// hands the sequencers what their tracks play now. With the manual device
   /// the new graph and the new sequences are taken up by the same block;
-  /// with a real device the graph can reach the audio thread a block before
-  /// the sequences, and the sequencers reconcile at the next block
+  /// with a system device the graph can reach the audio thread a block
+  /// before the sequences, and the sequencers reconcile at the next block
   /// (Projection::publish()).
   void syncAfterEdit() {
-    if (device) {
+    if (hosted) {
       edit->dispatchPendingUpdatesSynchronously();
     }
     projection.publish();
   }
 
-  void openDevice(const StreamFormat &format);
-  void closeDevice();
-  /// The format of the open manual device. `caller` is named in the
-  /// std::logic_error thrown when there is none.
+  /// Sets up the engine's hosted device with `format`, for blocks from
+  /// process() or from a system device. Nothing may run blocks yet.
+  void openHosted(const StreamFormat &format, std::int64_t outputLatency);
+  /// Takes the hosted device down. No device thread may run blocks.
+  void closeHosted();
+  /// Stops the system device's blocks and starts them again. The device
+  /// itself stays open.
+  void detachSystem();
+  void attachSystem();
+  /// Closes whatever device is open.
+  void closeAll();
+  void closeSystem();
+  [[nodiscard]] std::expected<SystemDevice, std::string>
+  openSystem(const SystemDeviceRequest &request);
+  /// Where system devices come from: the machine's own (ALSA) unless a test
+  /// gave another, chosen the first time it is needed.
+  internal::SystemDeviceSource &systemSource();
+  /// The name, among `names`, of the device to open as the default.
+  [[nodiscard]] std::optional<juce::String>
+  defaultName(const juce::StringArray &names);
+  /// Starts playback on the open device, whose format is `format`.
+  void start(const StreamFormat &format, std::int64_t startFrame);
+  /// The format of the open device, of either kind. `caller` is named in
+  /// the std::logic_error thrown when there is none.
   [[nodiscard]] StreamFormat requireDevice(const char *caller) const;
+  [[nodiscard]] bool hasManual() const { return hosted && !systemDevice; }
 
   class RenderDevice;
 
@@ -297,39 +442,75 @@ struct Engine::Impl {
   internal::Projection projection;
   te::Engine engine;
   std::unique_ptr<te::Edit> edit;
-  std::optional<StreamFormat> device;
+  /// The format of the hosted device while it is set up: the manual
+  /// device's, the system device's or a render's.
+  std::optional<StreamFormat> hosted;
+  internal::BlockRunner runner;
+  SystemCallback callback{runner};
+  internal::SystemDeviceSource source;
+  bool sourceChosen = false;
+  /// Open while `systemOpen` says so. Declared after the callback and the
+  /// runner it calls, so that it goes before them.
+  std::unique_ptr<juce::AudioIODevice> systemDevice;
+  std::optional<SystemDevice> systemOpen;
 };
 
 /// The manual device of a render: open with the render's format while the
-/// object lives, after which the caller's own device, or none, is back.
+/// object lives, after which the caller's own device, or none, is back. A
+/// system device is detached meanwhile and plays silence. Whatever throws
+/// on the way in or out, the engine is left with its own device back, or,
+/// if that cannot be had, with none.
 class Engine::Impl::RenderDevice {
 public:
-  RenderDevice(Impl &impl, const StreamFormat &format)
-      : impl_(&impl), previous_(impl.device) {
-    impl.openDevice(format);
-  }
-  ~RenderDevice() {
-    if (previous_) {
-      impl_->openDevice(*previous_);
-    } else {
-      impl_->closeDevice();
+  RenderDevice(Impl &impl, const StreamFormat &format) : restore_(impl) {
+    if (impl.systemDevice) {
+      impl.detachSystem();
     }
+    impl.closeHosted();
+    impl.openHosted(format, 0);
   }
-
-  RenderDevice(const RenderDevice &) = delete;
-  RenderDevice &operator=(const RenderDevice &) = delete;
-  RenderDevice(RenderDevice &&) = delete;
-  RenderDevice &operator=(RenderDevice &&) = delete;
 
 private:
-  Impl *impl_;
-  std::optional<StreamFormat> previous_;
+  /// Puts the caller's device back when it goes, which is also when the
+  /// constructor above throws.
+  class Restore {
+  public:
+    explicit Restore(Impl &impl)
+        : impl_(&impl), previous_(impl.hosted),
+          latency_(impl.systemOpen ? impl.systemOpen->outputLatency : 0) {}
+    ~Restore() {
+      try {
+        impl_->closeHosted();
+        if (previous_) {
+          impl_->openHosted(*previous_, latency_);
+        }
+        if (impl_->systemDevice) {
+          impl_->attachSystem();
+        }
+      } catch (...) {
+        // A device that cannot be had back is closed: the engine then has
+        // none, which hasManualDevice() and systemDevice() tell.
+        impl_->closeAll();
+      }
+    }
+
+    Restore(const Restore &) = delete;
+    Restore &operator=(const Restore &) = delete;
+    Restore(Restore &&) = delete;
+    Restore &operator=(Restore &&) = delete;
+
+  private:
+    Impl *impl_;
+    std::optional<StreamFormat> previous_;
+    std::int64_t latency_;
+  };
+
+  Restore restore_;
 };
 
-void Engine::Impl::openDevice(const StreamFormat &format) {
-  closeDevice();
-
-  auto &devices = engine.getDeviceManager();
+void Engine::Impl::openHosted(const StreamFormat &format,
+                              std::int64_t outputLatency) {
+  auto &manager = engine.getDeviceManager();
   te::HostedAudioDeviceInterface::Parameters parameters;
   parameters.sampleRate = format.sampleRate;
   parameters.blockSize = format.blockSize;
@@ -337,44 +518,186 @@ void Engine::Impl::openDevice(const StreamFormat &format) {
   parameters.inputChannels = 0;
   parameters.outputChannels = outputChannelCount;
 
-  auto &host = devices.getHostedAudioDeviceInterface();
+  auto &host = manager.getHostedAudioDeviceInterface();
   host.initialise(parameters);
   host.prepareToPlay(format.sampleRate, format.blockSize);
-  devices.dispatchPendingUpdates();
+  manager.dispatchPendingUpdates();
   // The engine mutes its output when a block takes longer to compute than to
-  // play. That reads the wall clock, and a manual device has no deadline.
-  devices.setCpuLimitBeforeMuting(std::numeric_limits<double>::max());
+  // play. That reads the wall clock, and a manual device has no deadline. A
+  // system device that cannot keep up drops out instead (doc 11, "Audio").
+  manager.setCpuLimitBeforeMuting(std::numeric_limits<double>::max());
 
-  device = format;
+  hosted = format;
+  runner.attach(host, format.blockSize, outputLatency);
   // Clips sit on the sample grid of the device that plays them.
   projection.setSampleRate(format.sampleRate);
   projection.publish();
 }
 
-void Engine::Impl::closeDevice() {
-  if (!device) {
+void Engine::Impl::closeHosted() {
+  if (!hosted) {
     return;
   }
   stopAndReleaseGraph(*edit);
 
-  auto &devices = engine.getDeviceManager();
-  devices.deviceManager.closeAudioDevice();
-  devices.removeHostedAudioDeviceInterface();
-  device.reset();
+  auto &manager = engine.getDeviceManager();
+  manager.deviceManager.closeAudioDevice();
+  manager.removeHostedAudioDeviceInterface();
+  runner.detach();
+  hosted.reset();
+}
+
+void Engine::Impl::detachSystem() {
+  // The device calls back to say it stopped; that is no failure.
+  callback.setDetaching(true);
+  // Returns once no block of the device runs any longer.
+  systemDevice->stop();
+  callback.setDetaching(false);
+}
+
+void Engine::Impl::attachSystem() { systemDevice->start(&callback); }
+
+void Engine::Impl::closeAll() {
+  if (systemDevice) {
+    detachSystem();
+    systemDevice->close();
+    systemDevice.reset();
+    systemOpen.reset();
+    callback.reset({});
+  }
+  closeHosted();
+}
+
+void Engine::Impl::closeSystem() {
+  if (systemDevice) {
+    closeAll();
+  }
+}
+
+internal::SystemDeviceSource &Engine::Impl::systemSource() {
+  if (!sourceChosen) {
+    // ALSA, with the PCM devices listed: docs/design/11 asks for sound
+    // without configuration and alongside other applications, which the
+    // "default" device gives through the desktop's sound server
+    // (system_devices.hpp). JACK is not built (docs/design/14).
+    source = internal::alsaDeviceSource();
+    sourceChosen = true;
+  }
+  return source;
+}
+
+std::optional<juce::String>
+Engine::Impl::defaultName(const juce::StringArray &names) {
+  for (const std::string &name : systemSource().defaultNames()) {
+    if (names.contains(juce::String(name))) {
+      return juce::String(name);
+    }
+  }
+  return std::nullopt;
+}
+
+std::expected<SystemDevice, std::string>
+Engine::Impl::openSystem(const SystemDeviceRequest &request) {
+  closeAll();
+  if (systemSource().type == nullptr) {
+    return std::unexpected("this build has no sound system to open");
+  }
+  auto &type = *systemSource().type;
+  type.scanForDevices();
+  const juce::StringArray names = type.getDeviceNames(false);
+  if (names.isEmpty()) {
+    return std::unexpected("no sound output device was found");
+  }
+  juce::String name(request.name);
+  if (request.name.empty()) {
+    const auto found = defaultName(names);
+    if (!found) {
+      return std::unexpected(
+          "the sound system has no shared default output device (ALSA's "
+          "\"default\", \"pipewire\" or \"pulse\")");
+    }
+    name = *found;
+  } else if (!names.contains(name)) {
+    return std::unexpected("there is no sound output device named \"" +
+                           request.name + "\"");
+  }
+  // JUCE hands out a device it has made with new; it is ours to delete.
+  std::unique_ptr<juce::AudioIODevice> device(type.createDevice(name, {}));
+  if (device == nullptr) {
+    return std::unexpected(
+        cannotOpen(name, "the sound system did not make it"));
+  }
+  std::vector<double> sizes;
+  for (const int size : blockSizesOf(*device)) {
+    sizes.push_back(size);
+  }
+  const auto rate = nearest(sampleRatesOf(*device), request.format.sampleRate);
+  const auto size = nearest(sizes, request.format.blockSize);
+  if (!rate || !size) {
+    return std::unexpected(cannotOpen(
+        name, "it offers no format; another application may hold it"));
+  }
+  juce::BigInteger outputs;
+  outputs.setRange(0, outputChannelCount, true);
+  const juce::String refused =
+      device->open({}, outputs, *rate, static_cast<int>(*size));
+  if (refused.isNotEmpty()) {
+    return std::unexpected(cannotOpen(name, refused.toStdString()));
+  }
+  const StreamFormat obtained{
+      .sampleRate = device->getCurrentSampleRate(),
+      .blockSize = device->getCurrentBufferSizeSamples(),
+  };
+  if (!(obtained.sampleRate > 0.0) || obtained.blockSize <= 0) {
+    device->close();
+    return std::unexpected(
+        cannotOpen(name, "it does not say what format it runs at"));
+  }
+  SystemDevice opened{
+      .name = name.toStdString(),
+      .format = obtained,
+      .outputLatency = device->getOutputLatencyInSamples(),
+  };
+  systemOpen = opened;
+  systemDevice = std::move(device);
+  callback.reset(name);
+  try {
+    openHosted(obtained, opened.outputLatency);
+    // The playback context is made now, before the device's thread runs:
+    // making it registers the context with the hosted MIDI input, whose
+    // list of them the hosted device's processBlock() reads under another
+    // lock (Tracktion Engine v3.2.0, HostedMidiInputDevice::processBlock
+    // against MidiInputDevice::addInstance). Made once per Engine, it waits
+    // about 0.2 s for a device that does not run yet (startPlayback()).
+    edit->getTransport().ensureContextAllocated(false);
+    attachSystem();
+  } catch (...) {
+    // No half-open device is left behind.
+    closeAll();
+    throw;
+  }
+  return opened;
+}
+
+void Engine::Impl::start(const StreamFormat &format, std::int64_t startFrame) {
+  startPlayback(*edit, projection, format, startFrame);
+  // The context exists now (startPlayback), and lives as long as the edit.
+  const auto *context = edit->getTransport().getCurrentPlaybackContext();
+  runner.startRun(context->getNodePlayHead(), startFrame);
 }
 
 StreamFormat Engine::Impl::requireDevice(const char *caller) const {
-  if (!device) {
-    throw std::logic_error(std::string(caller) + " needs a manual device");
+  if (!hosted) {
+    throw std::logic_error(std::string(caller) + " needs a device");
   }
-  return *device;
+  return *hosted;
 }
 
 Engine::Engine(const EngineConfig &config)
     : impl_(std::make_unique<Impl>(config)) {}
 
 Engine::~Engine() {
-  impl_->closeDevice();
+  impl_->closeAll();
   impl_->projection.releaseEngineObjects();
   impl_->edit.reset();
 }
@@ -416,15 +739,67 @@ std::vector<model::ClipId> Engine::truncatedClips() const {
 void Engine::openManualDevice(const StreamFormat &format) {
   requireMessageThread("Engine::openManualDevice");
   validate(format);
-  impl_->openDevice(format);
+  impl_->closeAll();
+  impl_->openHosted(format, 0);
 }
 
 void Engine::closeManualDevice() {
   requireMessageThread("Engine::closeManualDevice");
-  impl_->closeDevice();
+  if (impl_->hasManual()) {
+    impl_->closeAll();
+  }
 }
 
-bool Engine::hasManualDevice() const { return impl_->device.has_value(); }
+bool Engine::hasManualDevice() const { return impl_->hasManual(); }
+
+std::vector<SystemDeviceInfo> Engine::listSystemDevices() {
+  requireMessageThread("Engine::listSystemDevices");
+  std::vector<SystemDeviceInfo> found;
+  if (impl_->systemSource().type == nullptr) {
+    return found;
+  }
+  auto &type = *impl_->systemSource().type;
+  type.scanForDevices();
+  const juce::StringArray names = type.getDeviceNames(false);
+  const auto defaultName = impl_->defaultName(names);
+  for (const juce::String &name : names) {
+    SystemDeviceInfo info{
+        .name = name.toStdString(),
+        .isDefault = name == defaultName,
+        .sampleRates = {},
+        .blockSizes = {},
+    };
+    // Made only to be asked; JUCE hands it over to be deleted.
+    const std::unique_ptr<juce::AudioIODevice> device(
+        type.createDevice(name, {}));
+    if (device != nullptr) {
+      info.sampleRates = sampleRatesOf(*device);
+      info.blockSizes = blockSizesOf(*device);
+    }
+    found.push_back(std::move(info));
+  }
+  return found;
+}
+
+std::expected<SystemDevice, std::string>
+Engine::openSystemDevice(const SystemDeviceRequest &request) {
+  requireMessageThread("Engine::openSystemDevice");
+  validate(request.format);
+  return impl_->openSystem(request);
+}
+
+void Engine::closeSystemDevice() {
+  requireMessageThread("Engine::closeSystemDevice");
+  impl_->closeSystem();
+}
+
+std::optional<SystemDevice> Engine::systemDevice() const {
+  return impl_->systemOpen;
+}
+
+std::optional<std::string> Engine::systemDeviceFailure() const {
+  return impl_->callback.failure();
+}
 
 void Engine::play(std::int64_t startFrame) {
   requireMessageThread("Engine::play");
@@ -432,7 +807,7 @@ void Engine::play(std::int64_t startFrame) {
   if (startFrame < 0) {
     throw std::invalid_argument("Engine::play: negative start frame");
   }
-  startPlayback(*impl_->edit, impl_->projection, format, startFrame);
+  impl_->start(format, startFrame);
 }
 
 void Engine::stop() {
@@ -441,7 +816,11 @@ void Engine::stop() {
 }
 
 bool Engine::isPlaying() const {
-  return impl_->edit->getTransport().isPlaying();
+  return impl_->edit->getTransport().isPlaying() && !impl_->callback.failed();
+}
+
+Playhead Engine::playhead() const {
+  return impl_->runner.playhead(isPlaying());
 }
 
 void Engine::syncGraph() {
@@ -457,20 +836,22 @@ void Engine::syncGraph() {
 
 AudioBuffer Engine::process(std::int64_t frameCount) {
   requireMessageThread("Engine::process");
+  if (!impl_->hasManual()) {
+    throw std::logic_error("Engine::process needs the manual device");
+  }
   const auto format = impl_->requireDevice("Engine::process");
   if (frameCount < 0) {
     throw std::invalid_argument("Engine::process: negative frame count");
   }
-  return runDevice(impl_->engine, format, frameCount);
+  return runDevice(impl_->runner, format, frameCount);
 }
 
 AudioBuffer Engine::renderOffline(const RenderRequest &request) {
   requireMessageThread("Engine::renderOffline");
   validate(request);
   const Impl::RenderDevice device(*impl_, request.format);
-  startPlayback(*impl_->edit, impl_->projection, request.format,
-                request.startFrame);
-  return runDevice(impl_->engine, request.format, request.frameCount);
+  impl_->start(request.format, request.startFrame);
+  return runDevice(impl_->runner, request.format, request.frameCount);
 }
 
 std::expected<void, std::string>
@@ -517,11 +898,10 @@ Engine::renderToWavFile(const RenderRequest &request,
 
   {
     const Impl::RenderDevice device(*impl_, request.format);
-    startPlayback(*impl_->edit, impl_->projection, request.format,
-                  request.startFrame);
+    impl_->start(request.format, request.startFrame);
     for (std::int64_t left = request.frameCount; left > 0;) {
       const auto count = std::min(left, fileRenderChunkFrames);
-      const auto audio = runDevice(impl_->engine, request.format, count);
+      const auto audio = runDevice(impl_->runner, request.format, count);
       std::array<const float *, outputChannelCount> pointers{};
       for (std::size_t channel = 0; channel < pointers.size(); ++channel) {
         pointers.at(channel) = audio.channels.at(channel).data();
@@ -571,6 +951,21 @@ DeviceRegistry &TracktionAccess::devices(Engine &engine) {
 
 const Projection &TracktionAccess::projection(Engine &engine) {
   return engine.impl_->projection;
+}
+
+void TracktionAccess::setSystemDeviceSource(Engine &engine,
+                                            SystemDeviceSource source) {
+  engine.impl_->closeSystem();
+  engine.impl_->source = std::move(source);
+  engine.impl_->sourceChosen = true;
+}
+
+juce::AudioIODeviceType *TracktionAccess::systemDeviceType(Engine &engine) {
+  return engine.impl_->systemSource().type.get();
+}
+
+BlockRunner &TracktionAccess::blockRunner(Engine &engine) {
+  return engine.impl_->runner;
 }
 
 } // namespace internal

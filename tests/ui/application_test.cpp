@@ -2,12 +2,14 @@
 //
 // The real application object graph: Qt, the engine framework's message
 // thread, the event-loop bridge, the engine, the shell and the window, on
-// Qt's offscreen platform and with no audio output, as automated runs must.
-// It comes up, draws, takes keys, and goes down again without a JUCE
+// Qt's offscreen platform, with no audio output or with one on a fake sound
+// system, as automated runs must: no device of the machine is opened. It
+// comes up, draws, takes keys, and goes down again without a JUCE
 // assertion, a leaked object or a QML warning.
 #include <catch2/catch_test_macros.hpp>
 
 #include "lina/app/application.hpp"
+#include "lina/engine/testing/fake_sound_system.hpp"
 #include "lina/engine/testing/test_environment.hpp"
 #include "lina/model/command.hpp"
 #include "lina/ui/document_controller.hpp"
@@ -22,6 +24,7 @@
 
 #include <functional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using lina::app::Application;
@@ -176,31 +179,99 @@ TEST_CASE("the application opens a project named on the command line",
   CHECK(assertions.count() == 0);
 }
 
-TEST_CASE("with audio, the application opens its output and closes it first",
+TEST_CASE("with audio, the application opens the default sound device and "
+          "closes it first",
           "[app]") {
-  // The output is the engine's own manual device, run in step with real
-  // time; no sound device of the machine is opened. Nothing here depends on
-  // how much time passes.
   const auto scratch = lina::ui::testing::enterHeadless("app-audio");
   const lina::engine::testing::AssertionCounter assertions;
   const lina::ui::testing::GuiApplication qt;
+  lina::engine::testing::FakeSoundSystem sound(
+      {{.name = "Card"}, {.name = "Speakers", .id = "default"}});
   {
     Options options;
     options.audio = true;
-    Application lina(options, scratch / "engine");
+    Application lina(
+        options, scratch / "engine",
+        [&sound](lina::engine::Engine &engine) { sound.install(engine); });
     CHECK(lina.hasAudioOutput());
+    // 48 kHz in blocks of 256 frames.
+    CHECK(Application::outputFormat ==
+          lina::engine::StreamFormat{.sampleRate = 48000.0, .blockSize = 256});
+    CHECK(sound.opened() ==
+          lina::engine::testing::FakeSoundSystem::Opened{
+              .name = "Speakers",
+              .sampleRate = Application::outputFormat.sampleRate,
+              .blockSize = Application::outputFormat.blockSize,
+              .started = true,
+          });
+    auto *transport = lina.shell().transport();
+    CHECK(transport->canPlay());
+    CHECK(lina.shell().document()->notice().isEmpty());
+
+    // The transport follows the device: one beat at 120 beats per minute.
+    lina.shell().run("transport.play");
+    CHECK(transport->playing());
+    std::ignore = sound.run(24'000);
+    transport->poll();
+    CHECK(transport->position() ==
+          lina::model::TickPosition{lina::model::ticksPerQuarter});
+
+    // The device fails: playback stops, and the notice says why.
+    sound.reportError("the card was unplugged");
+    REQUIRE(lina::ui::testing::spinUntil([&] {
+      transport->poll();
+      return !transport->playing();
+    }));
+    CHECK(lina.shell().document()->noticeIsError());
+    CHECK(lina.shell().document()->notice().contains("the card was unplugged"));
+
+    // Shutting down closes the output before anything else goes, and the
+    // transport learns that it stopped.
+    lina.shell().run("transport.play");
+    lina.closeAudioOutput();
+    CHECK(!sound.opened().has_value());
+    CHECK(!lina.hasAudioOutput());
+    CHECK(!transport->playing());
+    CHECK(!transport->canPlay());
+  }
+  CHECK(assertions.count() == 0);
+}
+
+TEST_CASE("when no sound device opens, the application plays silently and "
+          "says why",
+          "[app]") {
+  // The silent output is the engine's own manual device, run in step with
+  // real time. Nothing here depends on how much time passes.
+  const auto scratch = lina::ui::testing::enterHeadless("app-audio-fallback");
+  const lina::engine::testing::AssertionCounter assertions;
+  const lina::ui::testing::GuiApplication qt;
+  lina::engine::testing::FakeSoundSystem sound({
+      {
+          .name = "Speakers",
+          .id = "default",
+          .openError = "the device is busy",
+      },
+  });
+  {
+    Options options;
+    options.audio = true;
+    Application lina(
+        options, scratch / "engine",
+        [&sound](lina::engine::Engine &engine) { sound.install(engine); });
+    CHECK(!sound.opened().has_value());
+    CHECK(lina.hasAudioOutput());
+    const auto *document = lina.shell().document();
+    CHECK(document->noticeIsError());
+    CHECK(document->notice().contains("the device is busy"));
+    CHECK(document->notice().contains("nothing will be heard"));
     const auto *transport = lina.shell().transport();
     CHECK(transport->canPlay());
     lina.shell().run("transport.play");
     CHECK(transport->playing());
-    CHECK(lina.shell().document()->notice().isEmpty());
 
-    // Shutting down closes the output before anything else goes, and the
-    // transport learns that it stopped.
     lina.closeAudioOutput();
     CHECK(!lina.hasAudioOutput());
     CHECK(!transport->playing());
-    CHECK(!transport->canPlay());
   }
   CHECK(assertions.count() == 0);
 }

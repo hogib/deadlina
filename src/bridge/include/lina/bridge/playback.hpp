@@ -7,6 +7,8 @@
 #include "lina/model/time.hpp"
 
 #include <filesystem>
+#include <optional>
+#include <string>
 
 namespace lina::bridge {
 
@@ -60,6 +62,12 @@ public:
 
   [[nodiscard]] virtual PlaybackState
   state(const model::Project &project) const = 0;
+
+  /// Why the output stopped playing by itself (a sound device that failed
+  /// or went away), told once per loss: the next call gives nothing until
+  /// the output is lost again. Asked when state() says playback stopped
+  /// without being told to.
+  [[nodiscard]] virtual std::optional<std::string> takeOutputLoss() = 0;
 };
 
 } // namespace lina::bridge
