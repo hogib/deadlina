@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/deadlina-logo.svg">
+    <img alt="deadlina" src="docs/assets/logo/deadlina-logo-light.svg" width="420">
+  </picture>
+</p>
+
 # LINA
 
 **LINA** ("Lina is not Ableton") is a free digital audio workstation for Linux, built around two
@@ -9,7 +16,8 @@ centre of the design. LINA is meant to fill that gap.
 
 ## Status
 
-**Early implementation. The application starts, but makes no sound and has no clips yet.**
+**Early implementation. The application starts and plays through the system's sound output, but
+has no clips on screen yet.**
 
 The repository holds the design documents, the project rules, the build and test scaffolding,
 and these parts:
@@ -17,14 +25,15 @@ and these parts:
 - the document model: musical time, tracks, clips, notes, undoable commands;
 - the project file format: a canonical text document, a strict reader, and safe saving with
   backups, a recovery copy and a lock;
-- the engine: the playback engine driven without an audio device, with rendering to a buffer
-  or a file;
+- the engine: the playback engine, which plays through the system's default sound output (ALSA,
+  through PipeWire or PulseAudio where they run) and reports the playhead, with rendering to a
+  buffer or a file;
 - the projection: the document turned into sound, for arrangement clips and the mixer, kept up
   to date edit by edit; LINA plays MIDI clips with a sequencer of its own;
 - the interface shell: the main window with stacked session and arrangement panes (still
   empty), the command list, undo and redo, the transport bar, light and dark.
 
-It cannot yet open a sound device of the system. All design documents are drafts.
+All design documents are drafts.
 
 ## Building
 
