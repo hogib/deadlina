@@ -67,7 +67,8 @@ input or clip playback → clip gain → device chain → volume and pan → out
 
 ## Devices
 
-1. **(R1)** In the first release every device is a hosted third-party plugin (doc 02).
+1. **(R1)** A device is either a hosted third-party plugin or a built-in device of the GRAVE
+   suite (doc 17); the first release has GRAVE's tier 1. Decided 2026-12-23.
 2. **(R1)** A MIDI track's chain is one instrument followed by any number of audio effects. An
    audio track's chain is any number of audio effects.
 3. **(R1)** A MIDI track with no instrument makes no sound, and the interface says so on the
@@ -91,8 +92,7 @@ input or clip playback → clip gain → device chain → volume and pan → out
     work at all.
 12. Later: running plugins isolated from LINA, so that a crashing or hanging plugin costs
     nothing but that plugin.
-13. Later: built-in devices under their own silly names (doc 01); note effects before the
-    instrument; device groups with parallel chains; saving and loading device presets.
+13. Later: more built-in devices (doc 17); note effects before the instrument; device groups with parallel chains; saving and loading device presets.
 
 ## Delay compensation
 

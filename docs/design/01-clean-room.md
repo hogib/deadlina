@@ -92,7 +92,7 @@ given any material that the "Prohibited" section rules out.
   Ableton.
 - **Project file import is deferred.** No work on reading Live's project files until the owner
   reopens the question; the format is not studied in the meantime.
-- **Device parity is a goal.** LINA will build functional equivalents of Live's devices after the
-  first release. Each one gets its own name, its own interface design and independently written
+- **Device parity is a goal.** LINA will build functional equivalents of Live's devices, starting
+  with a core set in the first release (doc 17). Each one gets its own name, its own interface design and independently written
   DSP, specified from permitted sources only. Parameter layouts, preset content and factory
   sounds are not carried over.

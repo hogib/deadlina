@@ -21,9 +21,10 @@ A doc marked stack-independent must not name a language, framework or library.
 | 14 | [Build, test and CI](14-build-test-and-ci.md) | Toolchain, dependencies, sanitizers, test tiers, coverage ratchet | no | draft |
 | 15 | [Plugin hosting](15-plugin-hosting.md) | Formats, scanning, editor windows, plugin state | no | draft |
 | 16 | [Project file format: encoding](16-project-file-format-encoding.md) | Project folder layout, canonical JSON, migrations, save sequence | no | draft |
+| 17 | [Built-in devices](17-built-in-devices.md) | The GRAVE suite: how it is delivered, rules every device follows, the devices by tier | yes | draft |
 
 Stack, decided 2026-11-13: C++23, CMake, Tracktion Engine on JUCE as a runtime playback engine,
 Qt 6 Quick for the interface. LINA owns its document; see doc 13.
 
-Docs 04 to 09 are behaviour specifications. Each statement in them records its source as required
-by the clean-room policy.
+Docs 04 to 09 and 17 are behaviour specifications. Each statement in them records its source as
+required by the clean-room policy.

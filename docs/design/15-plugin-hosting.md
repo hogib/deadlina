@@ -91,6 +91,21 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked decided.
 1. Plugin-reported delay is compensated by the engine across tracks and through return tracks;
    the fit check confirmed this in source. LINA reads the total and shows it (doc 09).
 
+## LINA's own plugins (GRAVE)
+
+Decided 2026-12-23 (doc 17); how it is built is *proposed* until the work package that builds it.
+
+1. Each GRAVE device's sound is one implementation in a library of LINA's own with no JUCE, Qt or
+   Tracktion types, safe for the audio thread and testable by offline render.
+2. Inside LINA a GRAVE device is an engine plugin of LINA's own, like the audio player, placed in
+   the track's chain; it is not scanned and does not go through this doc's hosting path. Its
+   controls are drawn by LINA's interface (doc 09 rule 6 does not apply).
+3. The standalone LV2 and VST3 plugins are built with JUCE's plugin wrapper, already a
+   dependency. CLAP needs a library beyond JUCE: the owner approved CLAP in principle on
+   2026-12-23, and the exact library is approved when that work starts.
+4. LINA's tests host the standalone builds through this doc's own hosting path, so they double as
+   test plugins for the hosting code.
+
 ## Open questions
 
 1. LV2 in the first release: commit now (proposed) and investigate the assertions as the first

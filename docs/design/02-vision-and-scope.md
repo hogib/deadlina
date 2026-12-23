@@ -35,7 +35,8 @@ The smallest thing that counts as LINA:
 - A basic arrangement: clips on a timeline, with the usual move, trim, split and duplicate.
 - A mixer: volume, pan, mute, solo, sends and return tracks, a master.
 - Hosting of third-party plugins as instruments and effects.
-- **No built-in instruments or effects.**
+- A core set of built-in instruments and effects, tier 1 of the GRAVE suite (doc 17). Decided
+  2026-12-23, replacing the decision of 2026-11-13 that the first release has none.
 
 Also in the first release (confirmed 2026-11-13):
 
@@ -53,9 +54,9 @@ Also in the first release (confirmed 2026-11-13):
 
 ## After the first release
 
-- **Built-in devices.** LINA will grow its own instruments and effects, including functional
-  equivalents of the devices Live users rely on, under LINA's own names and with LINA's own
-  designs and DSP, as the clean-room policy requires.
+- **More built-in devices.** Tiers 2 and 3 of the GRAVE suite (doc 17), growing towards
+  functional equivalents of the devices Live users rely on, under LINA's own names and with
+  LINA's own designs and DSP, as the clean-room policy requires.
 - Full warp editing, follow actions, and the rest of docs 05 to 09 beyond the first-release
   subset. Each of those docs marks which parts belong to the first release.
 
