@@ -39,14 +39,15 @@ This doc says what we may draw on, what we may not, and how we show which is whi
 
 ## Other reference products
 
-Decided 2026-12-23. Where a LINA device is a functional counterpart of another vendor's product
-(the first is Toxins, doc 18, a counterpart of Xfer Records' Serum 2), the sections above apply to
-that product and its vendor exactly as they apply to Live and Ableton: its public manual and
-marketing are source type 1, its code, binaries, presets, wavetables, skins, manual text and
-interface graphics are prohibited, and its file formats are read only where an independent public
-description exists (source type 2 or 3), never by taking the product apart. Public material may
-name the product factually, for comparison only; its name and trademarks never appear in LINA's
-UI, binaries or package names, and LINA states that it is not affiliated with the vendor.
+Decided 2026-12-23. Where a LINA device is a functional counterpart of another vendor's product (the
+first is Toxins, doc 18, a counterpart of Xfer Records' Serum 2), the sections above apply to that
+product and its vendor exactly as they apply to Live and Ableton: its public manual and marketing
+are source type 1, its code, binaries, presets, wavetables, skins, manual text and interface
+graphics are prohibited, and its file formats are read only from a public description, the vendor's
+own (source type 1, decided 2026-12-24) or an independent one (type 2 or 3), never by taking the
+product apart. Public material may name the product factually, for comparison only; its name and
+trademarks never appear in LINA's UI, binaries or package names, and LINA states that it is not
+affiliated with the vendor.
 
 ## Naming and branding
 
