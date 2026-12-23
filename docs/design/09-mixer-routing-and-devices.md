@@ -92,7 +92,8 @@ input or clip playback → clip gain → device chain → volume and pan → out
     work at all.
 12. Later: running plugins isolated from LINA, so that a crashing or hanging plugin costs
     nothing but that plugin.
-13. Later: more built-in devices (doc 17); note effects before the instrument; device groups with parallel chains; saving and loading device presets.
+13. Later: more built-in devices (doc 17); note effects before the instrument; device groups with
+    parallel chains; saving and loading device presets.
 
 ## Delay compensation
 

@@ -44,7 +44,8 @@ the decision of 2026-11-13 that the first release has no built-in devices (doc 0
 7. **(R1)** Each device has factory presets. Every preset is LINA's own: no preset content,
    parameter layout or factory sound is carried over from another product (doc 01).
 8. Each device gets a silly name under doc 01's rules, proposed with candidates and picked by the
-   project owner. The suite name is GRAVE; device names are open.
+   project owner. The suite name is GRAVE; the flagship synthesiser is Toxins (doc 18); the other
+   device names are open.
 
 ## The devices
 
@@ -52,8 +53,9 @@ Tier 1 ships in the first release. Tiers 2 and 3 follow it, in that order *propo
 
 ### Tier 1 (R1)
 
-1. **A polyphonic synthesiser**: subtractive, with oscillators, a filter, envelopes and an LFO.
-   It is the instrument a new MIDI track starts with *proposed*.
+1. **Toxins, phase A**: the first stage of GRAVE's flagship wavetable synthesiser (doc 18), which
+   also covers classic subtractive sounds. It is the instrument a new MIDI track starts with
+   *proposed*. Decided 2026-12-23: no separate subtractive synthesiser is built.
 2. **A sample instrument and drum pads**: plays one sample across the keyboard, or one sample per
    pad for drums, with per-pad volume, pan, pitch and choke groups.
 3. **An equaliser**: eight bands, each a shelf, peak or cut filter.
@@ -75,15 +77,15 @@ Tier 1 ships in the first release. Tiers 2 and 3 follow it, in that order *propo
 
 ### Tier 3
 
-1. A wavetable or FM synthesiser.
-2. Convolution reverb.
-3. A vocoder.
-4. Multiband dynamics.
-5. Repeat and glitch effects.
+1. Convolution reverb.
+2. A vocoder.
+3. Multiband dynamics.
+4. Repeat and glitch effects.
+
+Toxins' later phases (doc 18) run alongside tiers 2 and 3.
 
 ## Open questions
 
 1. The device names (rule 8).
-2. Whether the polyphonic synthesiser is the default instrument of a new MIDI track (tier 1
-   item 1).
+2. Whether Toxins is the default instrument of a new MIDI track (tier 1 item 1).
 3. When the devices' own editors in other hosts are built (delivery rule 4).

@@ -37,6 +37,17 @@ This doc says what we may draw on, what we may not, and how we show which is whi
 4. Using non-public Ableton material obtained under NDA, beta agreement or employment.
 5. Anyone who has seen material under 1, 2 or 4 does not write the affected part of LINA.
 
+## Other reference products
+
+Decided 2026-12-23. Where a LINA device is a functional counterpart of another vendor's product
+(the first is Toxins, doc 18, a counterpart of Xfer Records' Serum 2), the sections above apply to
+that product and its vendor exactly as they apply to Live and Ableton: its public manual and
+marketing are source type 1, its code, binaries, presets, wavetables, skins, manual text and
+interface graphics are prohibited, and its file formats are read only where an independent public
+description exists (source type 2 or 3), never by taking the product apart. Public material may
+name the product factually, for comparison only; its name and trademarks never appear in LINA's
+UI, binaries or package names, and LINA states that it is not affiliated with the vendor.
+
 ## Naming and branding
 
 - LINA uses its own names for features, devices and views wherever the common name is specific to
@@ -61,8 +72,9 @@ This doc says what we may draw on, what we may not, and how we show which is whi
 
 ## Provenance
 
-- Every statement in a behaviour spec (docs 04 to 09) carries a source tag: `[manual]`,
-  `[public: <reference>]`, `[observed]`, `[literature: <reference>]` or `[own design]`.
+- Every statement in a behaviour spec (docs 04 to 09, 17 and 18) carries a source tag:
+  `[manual]`, `[public: <reference>]`, `[observed]`, `[literature: <reference>]` or
+  `[own design]`.
 - Where LINA deliberately differs from Live, the spec says so and marks it `[own design]`.
 - A behaviour whose only available source is a prohibited one is left out, or designed
   independently and marked `[own design]`.
@@ -93,6 +105,6 @@ given any material that the "Prohibited" section rules out.
 - **Project file import is deferred.** No work on reading Live's project files until the owner
   reopens the question; the format is not studied in the meantime.
 - **Device parity is a goal.** LINA will build functional equivalents of Live's devices, starting
-  with a core set in the first release (doc 17). Each one gets its own name, its own interface design and independently written
-  DSP, specified from permitted sources only. Parameter layouts, preset content and factory
-  sounds are not carried over.
+  with a core set in the first release (doc 17). Each one gets its own name, its own interface
+  design and independently written DSP, specified from permitted sources only. Parameter layouts,
+  preset content and factory sounds are not carried over.
