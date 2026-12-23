@@ -212,7 +212,9 @@ reconsidered if its quality turns out not to be good enough.
 4. The third-party static library is cached between runs, keyed by the pinned commit and the
    compiler version.
 5. CI runs on GitHub Actions (decided 2026-11-13). The workflow is added with the first buildable
-   code, not before.
+   code, not before. Each action the workflow uses is pinned to a commit, with its release in a
+   comment, and runs on the runner's current Node.js (checkout v7.0.1, cache v6.1.0 since
+   2026-12-23).
 
 ## Tools
 
