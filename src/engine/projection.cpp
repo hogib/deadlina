@@ -4,6 +4,9 @@
 #include "lina/engine/internal/mixing.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -23,6 +26,13 @@ constexpr float engineSilenceDb = -100.0F;
 
 float engineDb(double db) {
   return db <= model::silenceDb ? engineSilenceDb : static_cast<float>(db);
+}
+
+/// True when two clips play the same material, whatever their gain.
+bool sameMaterial(const internal::AudioClipContent &a,
+                  internal::AudioClipContent b) {
+  b.audio.gainDb = a.audio.gainDb;
+  return a == b;
 }
 
 /// True when a change says that one of the properties changed.
@@ -87,13 +97,40 @@ juce::ReferenceCountedObjectPtr<Plugin> insertOwn(te::PluginList &list,
   return own;
 }
 
+/// Every clip the projection plays: arrangement clips, and audio clips in
+/// slots, which are planned ready to be cued.
 template <class Each>
-void forEachArrangementClip(const model::Project &project, const Each &each) {
+void forEachProjectedClip(const model::Project &project, const Each &each) {
   for (const model::Track &track : project.tracks) {
+    for (const model::Slot &slot : track.slots) {
+      if (slot.clip.has_value() &&
+          std::holds_alternative<model::AudioContent>(slot.clip->content)) {
+        each(track, *slot.clip, true);
+      }
+    }
     for (const model::Clip &clip : track.arrangement) {
-      each(track, clip);
+      each(track, clip, false);
     }
   }
+}
+
+/// True when the file runs on from `loopEnd` into `loopStart` without a
+/// step: the sample at the loop start is, on every channel, close to the
+/// one that would follow the loop end (or to the last one, at the end of
+/// the file).
+bool joinsCleanly(const MediaFile &file, std::int64_t loopStart,
+                  std::int64_t loopEnd) {
+  std::array<float, 2> startLeft{};
+  std::array<float, 2> startRight{};
+  std::array<float, 2> nextLeft{};
+  std::array<float, 2> nextRight{};
+  file.read(loopStart, std::span(startLeft).first(1),
+            std::span(startRight).first(1));
+  const std::int64_t next = loopEnd < file.frames() ? loopEnd : loopEnd - 1;
+  file.read(next, std::span(nextLeft).first(1), std::span(nextRight).first(1));
+  return std::max(std::abs(startLeft.front() - nextLeft.front()),
+                  std::abs(startRight.front() - nextRight.front())) <=
+         cleanJoinTolerance;
 }
 
 template <class Each>
@@ -206,7 +243,8 @@ void Projection::Pending::seeClip(const model::Change &change) {
   }
 }
 
-Projection::Projection(const DeviceRegistry &devices) : registry_(&devices) {}
+Projection::Projection(const DeviceRegistry &devices, SessionControl &session)
+    : registry_(&devices), session_(&session) {}
 
 void Projection::build(const model::Project &project,
                        const std::filesystem::path &mediaFolder) {
@@ -219,6 +257,8 @@ void Projection::build(const model::Project &project,
 
 void Projection::buildAll(const model::Project &project) {
   clear();
+  // Identities start again in another project: no request is for it.
+  session_->clear();
   try {
     setEngineDefaults();
     setTiming(project);
@@ -235,10 +275,16 @@ void Projection::buildAll(const model::Project &project) {
     for (const model::Device &device : project.master.devices) {
       syncDevice(device);
     }
-    forEachArrangementClip(
-        project, [&](const model::Track &track, const model::Clip &clip) {
-          syncClip(project, track, clip);
-        });
+    forEachProjectedClip(
+        project, [&](const model::Track &track, const model::Clip &clip,
+                     bool inSlot) { syncClip(project, track, clip, inSlot); });
+    for (const model::Track &track : project.tracks) {
+      for (const model::Slot &slot : track.slots) {
+        if (slot.clip.has_value()) {
+          syncSlotClip(track, slot.id, *slot.clip);
+        }
+      }
+    }
     syncMixer(project);
   } catch (...) {
     clear();
@@ -292,6 +338,7 @@ void Projection::applyChanges(const model::Project &project,
   relink(project, pending.media);
   if (tempoChanged) {
     placeAllClips();
+    republishAll();
   }
   if (pending.mixer) {
     syncMixer(project);
@@ -310,13 +357,11 @@ void Projection::setSampleRate(double sampleRate) {
   }
   sampleRate_ = sampleRate;
   placeAllClips();
+  republishAll();
   edit_->getUndoManager().clearUndoHistory();
 }
 
 void Projection::clear() {
-  for (auto &[id, entry] : clips_) {
-    removeParts(entry);
-  }
   releaseEngineObjects();
   for (auto *track : te::getAudioTracks(*edit_)) {
     edit_->deleteTrack(track);
@@ -328,6 +373,7 @@ void Projection::clear() {
 void Projection::releaseEngineObjects() {
   built_ = false;
   clips_.clear();
+  slotClips_.clear();
   devices_.clear();
   for (const auto &[id, entry] : tracks_) {
     entry.track->removeListener(&quietListener_);
@@ -374,6 +420,13 @@ void Projection::createMissingTracks(const model::Project &project) {
     auto &list = entry.track->pluginList;
     if (track.kind == model::TrackKind::Midi) {
       entry.sequencer = insertOwn<SequencerPlugin>(list, "a sequencer");
+      entry.sequencer->lane().attach(*session_, track.id);
+      unpublished_.insert(track.id);
+    }
+    if (track.kind == model::TrackKind::Audio) {
+      entry.player = insertOwn<AudioPlayerPlugin>(list, "an audio player");
+      entry.cues = insertOwn<SessionCuePlugin>(list, "a session cue plugin");
+      entry.cues->attach(*session_, track.id, *entry.player);
       unpublished_.insert(track.id);
     }
     if (track.kind == model::TrackKind::Return) {
@@ -392,14 +445,17 @@ void Projection::createMissingTracks(const model::Project &project) {
 }
 
 void Projection::removeGoneTracks(const model::Project &project) {
+  std::vector<model::TrackId> gone;
   std::erase_if(tracks_, [&](const auto &item) {
     if (model::findTrack(project, item.first) != nullptr) {
       return false;
     }
+    gone.push_back(item.first);
     item.second.track->removeListener(&quietListener_);
     edit_->deleteTrack(item.second.track.get());
     return true;
   });
+  session_->forget(gone);
 }
 
 void Projection::orderTracks(const model::Project &project) {
@@ -439,6 +495,11 @@ void Projection::syncChain(const model::Project &project,
   std::vector<te::Plugin *> wanted;
   if (entry.sequencer != nullptr) {
     wanted.push_back(entry.sequencer.get());
+  }
+  if (entry.player != nullptr) {
+    // The cues for a block are given before the player plays it.
+    wanted.push_back(entry.cues.get());
+    wanted.push_back(entry.player.get());
   }
   if (entry.input != nullptr) {
     wanted.push_back(entry.input.get());
@@ -572,20 +633,86 @@ void Projection::syncClips(const model::Project &project,
   // One walk over the project finds them all; the document has no index.
   for (const model::Track &track : project.tracks) {
     for (const model::Slot &slot : track.slots) {
-      if (slot.clip.has_value() && clips.contains(slot.clip->id)) {
-        removeClip(slot.clip->id);
+      if (!slot.clip.has_value() || !clips.contains(slot.clip->id)) {
+        continue;
       }
+      if (std::holds_alternative<model::AudioContent>(slot.clip->content)) {
+        syncClip(project, track, *slot.clip, true);
+      } else {
+        removeEntry(slot.clip->id);
+      }
+      syncSlotClip(track, slot.id, *slot.clip);
     }
     for (const model::Clip &clip : track.arrangement) {
       if (clips.contains(clip.id)) {
-        syncClip(project, track, clip);
+        removeSlotClip(clip.id);
+        syncClip(project, track, clip, false);
       }
     }
   }
 }
 
+void Projection::syncSlotClip(const model::Track &track, model::SlotId slot,
+                              const model::Clip &clip) {
+  const auto *midi = std::get_if<model::MidiContent>(&clip.content);
+  if (midi == nullptr) {
+    // An audio clip in a slot is planned with the track's audio (syncClip);
+    // its scheduler needs to know which slot it is in.
+    ClipEntry &entry = clips_.at(clip.id);
+    if (entry.slot != slot) {
+      entry.slot = slot;
+      unpublished_.insert(track.id);
+    }
+    return;
+  }
+  MidiClipContent content{
+      .extent = clip.extent,
+      .loop = clip.loop,
+      .notes = midi->notes,
+  };
+  SlotClipEntry &entry = slotClips_[clip.id];
+  if (entry.pattern != nullptr && entry.track != track.id) {
+    // The track it moved off goes, if it goes, after this (applyChanges()).
+    tracks_.at(entry.track).slotClips.erase(clip.id);
+    unpublished_.insert(entry.track);
+    entry.pattern = nullptr;
+  }
+  entry.track = track.id;
+  tracks_.at(track.id).slotClips.insert(clip.id);
+  if (entry.slot != slot) {
+    entry.slot = slot;
+    unpublished_.insert(track.id);
+  }
+  // A change of name or colour leaves what the clip plays as it was.
+  if (entry.pattern == nullptr || entry.content != content) {
+    entry.pattern = std::make_shared<const SessionPattern>(content);
+    entry.content = std::move(content);
+    unpublished_.insert(track.id);
+  }
+}
+
+void Projection::removeSlotClip(model::ClipId clip) {
+  const auto found = slotClips_.find(clip);
+  if (found == slotClips_.end()) {
+    return;
+  }
+  // A track goes after the clips taken out with it (applyChanges()).
+  tracks_.at(found->second.track).slotClips.erase(clip);
+  unpublished_.insert(found->second.track);
+  slotClips_.erase(found);
+}
+
+void Projection::republishAll() {
+  for (const auto &[id, entry] : tracks_) {
+    if (entry.sequencer != nullptr || entry.player != nullptr) {
+      unpublished_.insert(id);
+    }
+  }
+}
+
 void Projection::syncClip(const model::Project &project,
-                          const model::Track &track, const model::Clip &clip) {
+                          const model::Track &track, const model::Clip &clip,
+                          bool inSlot) {
   ClipEntry &entry = clips_[clip.id];
   if (const auto *midi = std::get_if<model::MidiContent>(&clip.content)) {
     syncMidiClip(clip.id, entry, track,
@@ -596,20 +723,38 @@ void Projection::syncClip(const model::Project &project,
                  });
     return;
   }
-  if (entry.track != track.id) {
-    removeParts(entry);
-    entry.track = track.id;
-  }
   const auto &audio = std::get<model::AudioContent>(clip.content);
   const model::MediaReference &media = mediaOf(project, audio.media);
+  syncAudioClip(clip.id, entry, track,
+                {
+                    .extent = clip.extent,
+                    .loop = clip.loop,
+                    .audio = audio,
+                    .fileSampleRate = media.sampleRate,
+                },
+                inSlot);
   setFile(entry, mediaFile(media));
-  entry.content = AudioClipContent{
-      .extent = clip.extent,
-      .loop = clip.loop,
-      .audio = audio,
-      .fileSampleRate = media.sampleRate,
-  };
-  placeClip(clip.id, entry);
+}
+
+void Projection::syncAudioClip(model::ClipId id, ClipEntry &entry,
+                               const model::Track &track,
+                               AudioClipContent content, bool inSlot) {
+  const bool known = entry.revision != 0;
+  if (known && entry.track != track.id) {
+    leaveTrack(id, entry);
+  }
+  // A change of name or colour leaves what the clip plays as it was, and
+  // so its revision; so does a change of gain, which the player applies to
+  // what it plays, in place.
+  if (!known || entry.track != track.id || entry.inSlot != inSlot ||
+      !sameMaterial(std::get<AudioClipContent>(entry.content), content)) {
+    entry.revision = nextRevision_++;
+  }
+  entry.track = track.id;
+  entry.inSlot = inSlot;
+  entry.content = std::move(content);
+  tracks_.at(track.id).audioClips.insert(id);
+  unpublished_.insert(track.id);
 }
 
 void Projection::syncMidiClip(model::ClipId id, ClipEntry &entry,
@@ -630,35 +775,38 @@ void Projection::syncMidiClip(model::ClipId id, ClipEntry &entry,
 
 void Projection::leaveTrack(model::ClipId id, const ClipEntry &entry) {
   const auto found = tracks_.find(entry.track);
-  if (found != tracks_.end() && found->second.midiClips.erase(id) > 0) {
-    unpublished_.insert(entry.track);
+  if (found == tracks_.end()) {
+    return;
   }
+  // The track had the clip: its plan or sequence changes.
+  found->second.midiClips.erase(id);
+  found->second.audioClips.erase(id);
+  unpublished_.insert(entry.track);
 }
 
 void Projection::removeClip(model::ClipId clip) {
+  removeEntry(clip);
+  removeSlotClip(clip);
+}
+
+void Projection::removeEntry(model::ClipId clip) {
   const auto found = clips_.find(clip);
   if (found == clips_.end()) {
     return;
   }
-  removeParts(found->second);
   leaveTrack(clip, found->second);
   filesChanged_ =
       filesChanged_ || !found->second.file.getFullPathName().isEmpty();
   clips_.erase(found);
 }
 
-void Projection::removeParts(ClipEntry &entry) {
-  for (const te::Clip::Ptr &part : entry.parts) {
-    part->removeFromParent();
-  }
-  entry.parts.clear();
-}
-
 void Projection::setFile(ClipEntry &entry, const juce::File &file) {
   if (file != entry.file) {
-    removeParts(entry);
     entry.file = file;
+    entry.revision = nextRevision_++;
     filesChanged_ = true;
+    // Looked at now, so that a render never waits for it.
+    std::ignore = fileState(file);
   }
 }
 
@@ -666,80 +814,8 @@ void Projection::placeClip(model::ClipId id, ClipEntry &entry) {
   if (const auto *midi = std::get_if<MidiClipContent>(&entry.content)) {
     entry.playback = std::make_shared<const ClipPlayback>(*midi, timeMap());
     tracks_.at(entry.track).midiClips.insert(id);
-    unpublished_.insert(entry.track);
-  } else {
-    placeAudioClip(entry, std::get<AudioClipContent>(entry.content));
   }
-}
-
-void Projection::placeAudioClip(ClipEntry &entry,
-                                const AudioClipContent &content) {
-  const TimeMap time = timeMap();
-  const FileState &file = fileState(entry.file);
-  // The file's own rate counts, whatever the media reference states.
-  AudioClipContent played = content;
-  played.fileSampleRate = static_cast<std::uint32_t>(file.sampleRate);
-  const std::vector<AudioPart> parts =
-      file.playable() ? audioParts(played, time) : std::vector<AudioPart>{};
-  if (parts.size() != entry.parts.size()) {
-    removeParts(entry);
-  }
-  const double fileRate = file.sampleRate;
-  for (std::size_t index = 0; index < parts.size(); ++index) {
-    const AudioPart &part = parts.at(index);
-    const te::ClipPosition position{
-        .time =
-            {
-                te::TimePosition::fromSeconds(
-                    time.frameSeconds(part.startFrame)),
-                te::TimePosition::fromSeconds(
-                    time.frameSeconds(part.startFrame + part.frameCount)),
-            },
-        .offset = te::TimeDuration::fromSeconds(
-            static_cast<double>(part.firstSample -
-                                (part.loop ? part.loop->start : 0)) /
-            fileRate),
-    };
-    if (entry.parts.size() <= index) {
-      const auto clip =
-          tracks_.at(entry.track)
-              .track->insertWaveClip({}, entry.file, position, false);
-      requireMade(clip != nullptr, "an audio clip");
-      entry.parts.emplace_back(clip.get());
-    }
-    auto &clip = dynamic_cast<te::WaveAudioClip &>(*entry.parts.at(index));
-    // Everything the engine would otherwise decide from its settings or
-    // from what it finds in the file.
-    clip.setUsesProxy(false);
-    clip.setAutoTempo(false);
-    clip.setAutoPitch(false);
-    clip.setTimeStretchMode(te::TimeStretcher::disabled);
-    clip.setSpeedRatio(1.0);
-    clip.setPitchChange(0.0F);
-    clip.setIsReversed(false);
-    clip.setAutoCrossfade(false);
-    clip.setFadeIn({});
-    clip.setFadeOut({});
-    clip.setPan(0.0F);
-    // At the device's rate the engine's plain converter hands the file's
-    // samples through untouched. At any other rate that converter distorts
-    // (about 4 % on a 1 kHz tone), and the best one the engine has is used.
-    clip.setResamplingQuality(fileRate == sampleRate_
-                                  ? te::ResamplingQuality::lagrange
-                                  : te::ResamplingQuality::sincBest);
-    // The engine's lowest clip gain is not silence; its mute is.
-    clip.setMuted(content.audio.gainDb <= model::silenceDb);
-    clip.setGainDB(static_cast<float>(content.audio.gainDb));
-    if (part.loop) {
-      clip.setLoopRange({te::TimePosition::fromSeconds(
-                             static_cast<double>(part.loop->start) / fileRate),
-                         te::TimePosition::fromSeconds(
-                             static_cast<double>(part.loop->end) / fileRate)});
-    } else {
-      clip.disableLooping();
-    }
-    clip.setPosition(position);
-  }
+  unpublished_.insert(entry.track);
 }
 
 void Projection::placeAllClips() {
@@ -761,7 +837,7 @@ void Projection::relink(const model::Project &project,
     const juce::File before = entry.file;
     setFile(entry, mediaFile(mediaOf(project, audio->audio.media)));
     if (before != entry.file) {
-      placeClip(id, entry);
+      unpublished_.insert(entry.track);
     }
   }
 }
@@ -780,35 +856,16 @@ const Projection::FileState &Projection::fileState(const juce::File &file) {
     return known->second;
   }
   FileState state;
-  if (!file.existsAsFile()) {
-    state.problem = MediaProblem::Missing;
-    return files_.emplace(path, std::move(state)).first->second;
-  }
-  const te::AudioFile audio(edit_->engine, file);
-  const te::AudioFileInfo info = audio.getInfo();
-  state.sampleRate = info.sampleRate;
-  if (!(info.sampleRate > 0.0) || info.lengthInSamples <= 0) {
-    state.sampleRate = 0.0;
-    state.problem = MediaProblem::Unreadable;
-  } else if (info.needsCachedProxy) {
-    // Read through a buffer that a background thread fills: what a render
-    // gets of it would depend on how fast that thread is.
-    state.problem = MediaProblem::UnsupportedFormat;
+  auto opened = MediaFile::open(path);
+  if (opened.has_value()) {
+    state.file = std::move(*opened);
+    state.sampleRate = state.file->sampleRate();
+    // Its pages are loaded off the main and audio threads before playback
+    // needs them.
+    prefaulter_.request(state.file);
   } else {
-    // The cache maps a file into memory from a thread of its own, some time
-    // after the file is first asked for, and plays silence until then. Asked
-    // with a negative timeout it does the mapping here and now. Holding the
-    // reader keeps the mapping for as long as a clip uses the file.
-    state.reader =
-        edit_->engine.getAudioFileManager().cache.createReader(audio);
-    requireMade(state.reader != nullptr, "a reader for an audio file");
-    float ignoredLeftMax = 0.0F;
-    float ignoredLeftMin = 0.0F;
-    float ignoredRightMax = 0.0F;
-    float ignoredRightMin = 0.0F;
-    state.reader->setReadPosition(0);
-    state.reader->getRange(1, ignoredLeftMax, ignoredLeftMin, ignoredRightMax,
-                           ignoredRightMin, -1);
+    state.problem = opened.error().problem;
+    state.sampleRate = opened.error().sampleRate;
   }
   return files_.emplace(path, std::move(state)).first->second;
 }
@@ -858,6 +915,59 @@ std::vector<MediaReport> Projection::mediaProblems() const {
   return list;
 }
 
+std::shared_ptr<const TrackPlan> Projection::planTrack(TrackEntry &entry) {
+  const TimeMap time = timeMap();
+  std::vector<std::shared_ptr<const MediaFile>> files;
+  std::vector<ClipPlan> arrangement;
+  std::vector<ClipPlan> slots;
+  bool stretches = false;
+  for (const model::ClipId id : entry.audioClips) {
+    const ClipEntry &clip = clips_.at(id);
+    const FileState &state = fileState(clip.file);
+    if (!state.playable()) {
+      continue;
+    }
+    // The file's own rate counts, whatever the media reference states.
+    AudioClipContent played = std::get<AudioClipContent>(clip.content);
+    played.fileSampleRate =
+        static_cast<std::uint32_t>(std::lround(state.file->sampleRate()));
+    const MediaFile &file = *state.file;
+    std::optional<ClipPlan> plan =
+        planClip(id, played, time, clip.inSlot,
+                 [&file](std::int64_t loopStart, std::int64_t loopEnd) {
+                   return joinsCleanly(file, loopStart, loopEnd);
+                 });
+    if (!plan.has_value()) {
+      continue;
+    }
+    plan->revision = clip.revision;
+    const auto known = std::ranges::find(files, state.file);
+    plan->file = static_cast<std::size_t>(known - files.begin());
+    if (known == files.end()) {
+      files.push_back(state.file);
+    }
+    stretches = stretches || plan->playback.rendering == Rendering::Stretched;
+    (clip.inSlot ? slots : arrangement).push_back(*plan);
+  }
+  std::ranges::sort(arrangement, {}, &ClipPlan::startFrame);
+  std::ranges::sort(slots, {},
+                    [](const ClipPlan &plan) { return plan.clip.value; });
+  if (stretches && (entry.stretchers == nullptr ||
+                    entry.stretchers->sampleRate() != sampleRate_)) {
+    entry.stretchers = std::make_shared<StretcherPool>(
+        sampleRate_, AudioPlayerPlugin::stretchSlots);
+  }
+  // The files of the plan before stay alive for as long as this one, for
+  // clips that fade out after an edit took them away.
+  const auto previous = entry.player->published();
+  return std::make_shared<const TrackPlan>(
+      nextPlan_++, sampleRate_, std::move(arrangement), std::move(slots),
+      std::move(files),
+      previous == nullptr ? std::vector<std::shared_ptr<const MediaFile>>{}
+                          : previous->files(),
+      entry.stretchers);
+}
+
 std::vector<model::ClipId> Projection::truncatedClips() const {
   std::vector<model::ClipId> clips;
   for (const auto &[id, entry] : clips_) {
@@ -871,8 +981,14 @@ std::vector<model::ClipId> Projection::truncatedClips() const {
 void Projection::publish() {
   for (const model::TrackId id : std::exchange(unpublished_, {})) {
     const auto track = tracks_.find(id);
-    // Only MIDI tracks are listed; one that is gone has nothing to play.
+    // A track that is gone has nothing to play.
     if (track == tracks_.end()) {
+      continue;
+    }
+    // Only audio and MIDI tracks are listed.
+    if (track->second.player != nullptr) {
+      track->second.player->publish(planTrack(track->second));
+      track->second.cues->publish(cueContent(track->second));
       continue;
     }
     std::vector<SequencedClip> clips;
@@ -880,14 +996,50 @@ void Projection::publish() {
     for (const model::ClipId clip : track->second.midiClips) {
       clips.push_back({.clip = clip, .playback = clips_.at(clip).playback});
     }
-    track->second.sequencer->publish(std::move(clips), sampleRate_);
+    auto session = std::make_shared<SessionContent>(
+        SessionContent{.time = timeMap(), .timings = {}, .patterns = {}});
+    // A set is in order of identity, as the scheduler looks clips up.
+    for (const model::ClipId clip : track->second.slotClips) {
+      const auto &pattern = slotClips_.at(clip).pattern;
+      session->timings.push_back({
+          .clip = clip,
+          .timing = pattern->timing(),
+          .slot = slotClips_.at(clip).slot,
+      });
+      session->patterns.push_back(pattern);
+    }
+    track->second.sequencer->publish(std::move(clips), sampleRate_,
+                                     std::move(session));
   }
+}
+
+std::shared_ptr<const CueContent>
+Projection::cueContent(const TrackEntry &entry) const {
+  auto content = std::make_shared<CueContent>(
+      CueContent{.time = timeMap(), .timings = {}});
+  // A set is in order of identity, as the scheduler looks clips up.
+  for (const model::ClipId clip : entry.audioClips) {
+    const ClipEntry &found = clips_.at(clip);
+    if (found.inSlot) {
+      const auto &audio = std::get<AudioClipContent>(found.content);
+      content->timings.push_back({
+          .clip = clip,
+          .timing = clipTiming(audio.extent, audio.loop),
+          .slot = found.slot,
+      });
+    }
+  }
+  return content;
 }
 
 void Projection::playbackStarting() {
   for (const auto &[id, entry] : tracks_) {
     if (entry.sequencer != nullptr) {
       entry.sequencer->requestStart();
+    }
+    if (entry.player != nullptr) {
+      entry.player->requestStart();
+      entry.cues->requestStart();
     }
   }
 }

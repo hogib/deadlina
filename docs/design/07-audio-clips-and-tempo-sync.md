@@ -13,13 +13,17 @@ warp markers come later.
    end position inside the file, stored in the file's own samples (doc 04).
 2. **(R1)** Nothing a clip does changes the file. Two clips may use the same file with different
    regions and settings.
-3. **(R1)** A clip has a gain setting, applied before the track's device chain.
+3. **(R1)** A clip has a gain setting, applied before the track's device chain. `[own design]`
+   As built 2026-12-07: changing it while the clip plays ramps to the new level over 2 ms
+   without restarting the clip.
 4. **(R1)** If the file's sample rate differs from the project's, it is converted to the
    project's rate when it is imported, and the converted copy is what the project uses. The user
    does not have to convert files by hand. Converting once, rather than while playing, keeps
    playback exactly repeatable whatever the audio buffer size (doc 11). Decided 2026-11-22.
-   `[own design]` Until import exists, such files are converted while playing; their start can
-   then shift by up to half a sample depending on the buffer size.
+   `[own design]` As built 2026-12-07: import converts with the best converter the engine
+   has and stores the result as a WAV file of 32-bit floating-point samples; importing the same
+   file twice gives the same media file. A file at another rate than the sound device, such as
+   a project opened on a device that runs at another rate, is still converted while playing.
 
 ## Following the tempo
 
@@ -32,7 +36,8 @@ warp markers come later.
    grid. This is the right setting for speech, sound effects and one-shot hits.
 4. **(R1)** Default for a newly created clip: on for files that look like loops (see "Source
    tempo"), off for very short files and for files longer than a threshold. *Proposed*; the
-   thresholds are a detail to tune.
+   thresholds are a detail to tune. As built 2026-12-07: on for a file that states its own
+   tempo, and otherwise for files from 1 to 60 seconds long.
 
 ## Source tempo
 
@@ -45,7 +50,10 @@ release that knowledge is a single number per clip.
    created, LINA fills in the source tempo from, in order: tempo information stored in the file,
    if any; otherwise an estimate from analysing the audio; otherwise, when the analysis finds no
    steady pulse, the tempo closest to the project tempo at which the region would be a whole
-   number of bars.
+   number of bars. As built 2026-12-07: tempo stored in the file is read from a WAV file's
+   "acid" chunk and an AIFF file's "basc" chunk, as a count of beats or a tempo; a count that is
+   not a whole number of quarter notes is ignored. The other import formats carry none that LINA
+   reads.
 3. **(R1)** Analysis runs in the background and its result is kept with the file's other cached
    data. A clip is playable before analysis finishes; if the estimate arrives while the clip is
    already in use, it is applied only if the user has not set the tempo by hand.
@@ -66,10 +74,15 @@ release that knowledge is a single number per clip.
 3. **(R1)** Changing the project tempo while a clip plays changes its speed smoothly, without
    clicks or jumps in position (doc 04).
 4. **(R1)** Any delay the stretching process introduces is compensated, so a stretched clip
-   starts on its launch boundary like any other (docs 05 and 09).
+   starts on its launch boundary like any other (docs 05 and 09). As built 2026-12-07: the
+   first sample heard is the clip's first sample, on its boundary. After that, stretching swings
+   the material around its place by the nature of the method; LINA centres the swing. Measured
+   on noise, it stays within about ±15 ms in all from 0.75 times the source speed upward (−25 to
+   +16 ms at 0.75, −10 to +13 ms at 1.6), but reaches −61 to +46 ms at half speed. That is a
+   known limit of the first release's stretch mode (item 6).
 5. **(R1)** Transposition in semitones and cents, independent of tempo, for clips in stretch
-   mode. *Proposed* for the first release because it comes at little extra cost once stretching
-   exists; see open question 2.
+   mode. In the first release because it comes at little extra cost once stretching exists.
+   Decided 2026-12-06.
 6. Later: stretch modes tuned for particular material (percussive, tonal, full mixes) and
    preservation of vocal character when transposing.
 
@@ -79,7 +92,13 @@ release that knowledge is a single number per clip.
    always stored in musical time, like every position in a project (doc 04). With "follow
    tempo" off the interface may show them in seconds. Decided 2026-11-21.
 2. **(R1)** A loop repeats without a click at the join. Where the audio itself does not join
-   cleanly, a very short crossfade is applied at the loop point.
+   cleanly, a very short crossfade is applied at the loop point. As built 2026-12-07: a join is
+   clean when every channel's first loop sample differs from the sample that follows the loop
+   end by no more than 0.001; otherwise each repetition begins with a 4 ms equal-power crossfade
+   from what follows the loop end (silence past the clip's region) into the loop start. A loop
+   whose length is a fraction of a sample keeps its exact place however often it repeats; one
+   shorter than a sample repeats the one sample it lies in, and one wholly outside the clip's
+   region repeats silence.
 
 ## Forward compatibility with warp markers
 
@@ -91,8 +110,8 @@ release that knowledge is a single number per clip.
 
 ## Importing and displaying audio
 
-1. **(R1)** Import formats: uncompressed WAV and AIFF, and FLAC. *Proposed* also for the first
-   release: MP3 and Ogg Vorbis/Opus, since people's sample folders are full of them.
+1. **(R1)** Import formats: uncompressed WAV and AIFF, FLAC, MP3 and Ogg Vorbis, since people's
+   sample folders are full of them. Decided 2026-12-06. Opus comes later. `[own design]`
 2. **(R1)** A waveform overview is computed in the background when a file is first used and kept
    for next time. A clip is playable before its overview is ready.
 3. **(R1)** A file that is missing when a project is opened is reported clearly; the clip keeps
@@ -106,10 +125,10 @@ release that knowledge is a single number per clip.
 
 ## Open questions
 
-1. Transposition in the first release: yes (proposed) or later?
-2. Which compressed formats must import in the first release?
-3. Tempo detection estimates a tempo; it does not find where bar one starts. Is it enough for the
-   first release that the user trims the clip start to the downbeat by hand?
-4. As built 2026-11-22: clip edges and loop joins are hard cuts; the fades of doc 06 and the
-   loop-join crossfade above are not built yet. Formats other than WAV and AIFF do not play
-   until import converts them.
+1. Decided 2026-12-06: transposition is in the first release ("How the speed change is done",
+   5); imports are WAV, AIFF, FLAC, MP3 and Ogg Vorbis, Opus later ("Importing and displaying
+   audio", 1); tempo detection does not find bar one, and the user trims the clip start to the
+   downbeat by hand.
+2. Built 2026-12-07: LINA plays every audio clip itself (doc 13, "The projection as built", 6),
+   with the edge fades of doc 06 and the loop-join crossfade above. Formats other than WAV and
+   AIFF play once imported.

@@ -62,7 +62,9 @@ Every slot shows which of these states it is in, at a glance and without relying
 3. **(R1)** With the loop switch off, the clip plays once to its end and the track then falls
    silent; the slot returns to the stopped state.
 4. **(R1)** A clip may override the project's launch quantisation with its own value.
-5. **(R1)** Changing a playing clip's loop range takes effect without stopping the clip.
+5. **(R1)** Changing a playing clip's loop range takes effect without stopping the clip. The clip
+   keeps the boundary it was launched on, and its position is worked out again from there, so
+   what is heard may jump to the place the new loop range gives. Decided 2026-12-07.
 
 ## Scenes
 
@@ -85,7 +87,9 @@ Every slot shows which of these states it is in, at a glance and without relying
    here because it prevents arrangement material from appearing unexpectedly mid-performance.
 4. **(R1)** A clearly visible "back to arrangement" control appears whenever any track is
    suspended. It exists per track and for all tracks at once. Using it resumes arrangement
-   playback at the current playhead position.
+   playback at the current playhead position. It takes effect at once, not at a launch
+   boundary, and notes of the arrangement already under the playhead sound from that moment, as
+   when playback starts inside a note (doc 08, "Playback", rule 3). Decided 2026-12-07.
 5. **(R1)** The interface always makes it plain which tracks are suspended. A newcomer who hears
    silence where they expect their arrangement must be able to see why.
 
@@ -94,7 +98,14 @@ Every slot shows which of these states it is in, at a glance and without relying
 1. **(R1)** Stopping the transport stops all session clips.
 2. **(R1)** LINA remembers which clips were playing when the transport stopped. Starting the
    transport again relaunches them from their start positions. "Stop all clips" clears that
-   memory. *Proposed*; see open question 2.
+   memory. Decided 2026-12-06.
+3. **(R1)** What is remembered is the clip that was sounding. A launch still waiting for its
+   boundary is dropped when the transport stops, and a clip whose stop was waiting is not
+   remembered. Decided 2026-12-07.
+4. **(R1)** Stopping a track while the transport is stopped forgets the clip remembered for it.
+   Decided 2026-12-07.
+5. **(R1)** Exporting and rendering ignore the session (doc 06, "Export", rule 2): they neither
+   relaunch remembered clips nor change what is remembered. Decided 2026-12-07.
 
 ## Editing in the session
 
@@ -106,6 +117,8 @@ Every slot shows which of these states it is in, at a glance and without relying
 4. **(R1)** An empty MIDI clip can be created in an empty slot of a MIDI track.
 5. **(R1)** Selecting a clip shows its contents in the clip editor (docs 07 and 08).
 6. **(R1)** Every one of these edits is undoable.
+7. **(R1)** Deleting a clip that is playing, or moving it to another slot, stops it at once; one
+   that is queued is dropped. Decided 2026-12-07.
 
 ## Recording into slots
 
@@ -134,5 +147,5 @@ Every slot shows which of these states it is in, at a glance and without relying
 
 ## Open questions
 
-1. Should restarting the transport relaunch the clips that were playing (proposed), or start with
-   every track silent until something is launched?
+None open. Decided 2026-12-06: restarting the transport relaunches the clips that were playing
+("Transport stop and restart", rule 2).

@@ -28,8 +28,13 @@ and these parts:
 - the engine: the playback engine, which plays through the system's default sound output (ALSA,
   through PipeWire or PulseAudio where they run) and reports the playhead, with rendering to a
   buffer or a file;
-- the projection: the document turned into sound, for arrangement clips and the mixer, kept up
-  to date edit by edit; LINA plays MIDI clips with a sequencer of its own;
+- the projection: the document turned into sound, for arrangement clips, session clips and the
+  mixer, kept up to date edit by edit; LINA plays MIDI clips with a sequencer of its own and
+  audio clips with a player of its own that follows the tempo (stretched or repitched);
+- the session engine: launching clips and scenes on quantised boundaries, stop, back to
+  arrangement, and what plays after the transport restarts;
+- audio import: WAV, AIFF, FLAC, MP3 and Ogg Vorbis, converted to the project's sample rate,
+  with waveform overviews and tempo detection on a worker;
 - the interface shell: the main window with stacked session and arrangement panes (still
   empty), the command list, undo and redo, the transport bar, light and dark.
 

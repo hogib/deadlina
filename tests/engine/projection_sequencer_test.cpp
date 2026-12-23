@@ -626,6 +626,7 @@ TEST_CASE("the sequencer plugin, driven block by block",
   auto *unused = dynamic_cast<internal::SequencerPlugin *>(plugin.get());
   REQUIRE(unused != nullptr);
   CHECK(unused->published() == nullptr);
+  CHECK(unused->publishedSession() == nullptr);
   CHECK(unused->room() == 0);
   CHECK(unused->buffersReady() == 0);
   CHECK(unused->buffersAccountedFor());

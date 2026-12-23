@@ -2,6 +2,7 @@
 #include "lina/ui/testing/fake_playback.hpp"
 
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace lina::ui::testing {
@@ -45,6 +46,43 @@ void FakePlayback::stop() {
 
 std::optional<std::string> FakePlayback::takeOutputLoss() {
   return std::exchange(loss, std::nullopt);
+}
+
+void FakePlayback::launchClip(const model::Project &project,
+                              model::ClipId clip) {
+  sessionRequests.push_back("launch clip " + std::to_string(clip.value));
+  if (!playing && output) {
+    play(project, project.startMarker);
+  }
+}
+
+void FakePlayback::launchScene(const model::Project &project,
+                               model::SceneId scene) {
+  sessionRequests.push_back("launch scene " + std::to_string(scene.value));
+  if (!playing && output) {
+    play(project, project.startMarker);
+  }
+}
+
+void FakePlayback::stopTrack(const model::Project & /*project*/,
+                             model::TrackId track) {
+  sessionRequests.push_back("stop track " + std::to_string(track.value));
+}
+
+void FakePlayback::stopAllClips(const model::Project & /*project*/) {
+  sessionRequests.emplace_back("stop all");
+}
+
+void FakePlayback::backToArrangement(const model::Project & /*project*/,
+                                     std::optional<model::TrackId> track) {
+  sessionRequests.push_back(
+      "back to arrangement " +
+      (track ? std::to_string(track->value) : std::string("all")));
+}
+
+bridge::SessionView
+FakePlayback::session(const model::Project & /*project*/) const {
+  return sessionShown;
 }
 
 bridge::PlaybackState

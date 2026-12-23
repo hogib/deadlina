@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <map>
@@ -121,19 +122,18 @@ private:
     for (auto *plugin : track.pluginList.getPlugins()) {
       this->plugin(*plugin, &entry);
     }
-    std::vector<te::Clip *> clips;
-    for (auto *clip : track.getClips()) {
-      clips.push_back(clip);
-    }
-    std::ranges::sort(clips, [&](te::Clip *a, te::Clip *b) {
-      return std::tuple(a->getPosition().getStart(), owner(*a)) <
-             std::tuple(b->getPosition().getStart(), owner(*b));
-    });
-    for (auto *clip : clips) {
-      this->clip(*clip, known->first);
+    // The projection makes no engine clips.
+    for (const auto *clip : track.getClips()) {
+      line("  engine clip not in the projection: {}",
+           clip->getName().toStdString());
     }
     if (entry.sequencer != nullptr) {
       sequence(*entry.sequencer);
+      session(*entry.sequencer);
+    }
+    if (entry.player != nullptr) {
+      plan(*entry.player);
+      cueContent(*entry.cues);
     }
   }
 
@@ -144,6 +144,14 @@ private:
     }
     if (entry != nullptr && &plugin == entry->sequencer.get()) {
       line("  sequencer");
+      return;
+    }
+    if (entry != nullptr && &plugin == entry->player.get()) {
+      line("  audio player");
+      return;
+    }
+    if (entry != nullptr && &plugin == entry->cues.get()) {
+      line("  session cues");
       return;
     }
     if (entry != nullptr && &plugin == entry->output.get()) {
@@ -204,47 +212,53 @@ private:
     return "nothing";
   }
 
-  /// The clip of the document an engine clip belongs to, or 0.
-  [[nodiscard]] std::uint64_t owner(const te::Clip &clip) const {
-    for (const auto &[id, entry] : projection_->clips()) {
-      if (std::ranges::any_of(entry.parts, [&](const te::Clip::Ptr &part) {
-            return part.get() == &clip;
-          })) {
-        return id.value;
-      }
-    }
-    return 0;
-  }
-
-  void clip(te::Clip &clip, model::TrackId track) {
-    const model::ClipId id{owner(clip)};
-    const auto &clips = projection_->clips();
-    const auto known = clips.find(id);
-    if (known == clips.end() || known->second.track != track) {
-      line("  clip not in the projection, or on another track");
+  /// The slot clips an audio track's scheduler was given last, with the time
+  /// map they are placed under.
+  void cueContent(const internal::SessionCuePlugin &cues) {
+    const auto published = cues.published();
+    if (published == nullptr) {
+      line("  cues: none");
       return;
     }
-    ++seenParts_[id];
-    const auto position = clip.getPosition();
-    const auto time = projection_->timeMap();
-    const std::string where =
-        std::format("frames {:.6f} to {:.6f} offset {:.9f}",
-                    position.getStart().inSeconds() * time.sampleRate(),
-                    position.getEnd().inSeconds() * time.sampleRate(),
-                    position.getOffset().inSeconds());
-    const auto &audio = dynamic_cast<te::WaveAudioClip &>(clip);
-    line("  clip {} audio {} file {} converter {} gain {} loop {:.9f}+{:.9f} "
-         "looping {} proxy {} tempo {} pitch {} stretch {} speed {} reversed "
-         "{} fades {}/{} crossfade {} pan {} mute {}",
-         id.value, where,
-         audio.getOriginalFile().getFullPathName().toStdString(),
-         static_cast<int>(audio.getResamplingQuality()), audio.getGainDB(),
-         audio.getLoopStart().inSeconds(), audio.getLoopLength().inSeconds(),
-         audio.isLooping(), audio.canUseProxy(), audio.getAutoTempo(),
-         audio.getAutoPitch(), static_cast<int>(audio.getTimeStretchMode()),
-         audio.getSpeedRatio(), audio.getIsReversed(),
-         audio.getFadeIn().inSeconds(), audio.getFadeOut().inSeconds(),
-         audio.getAutoCrossfade(), audio.getPan(), audio.isMuted());
+    line("  cues at {} Hz, tempo {}, {} slot clips",
+         published->time.sampleRate(), published->time.tempo().hundredths(),
+         published->timings.size());
+    for (const internal::SlotClipTiming &timing : published->timings) {
+      line("  cued clip {} in slot {} intro {} cycle {}", timing.clip.value,
+           timing.slot.value, timing.timing.introTicks,
+           timing.timing.cycleTicks);
+    }
+  }
+
+  /// What an audio track's player was given last: the clips it plays, in
+  /// order, without their revisions, which depend on the way there.
+  void plan(const internal::AudioPlayerPlugin &player) {
+    const auto published = player.published();
+    if (published == nullptr) {
+      line("  plan: none");
+      return;
+    }
+    // Whether the track has stretchers depends on the way there: they are
+    // kept once made.
+    line("  plan at {} Hz, {} clips, {} in slots, {} files",
+         published->sampleRate(), published->arrangement().size(),
+         published->slots().size(), published->files().size());
+    for (const auto *clips : {&published->arrangement(), &published->slots()}) {
+      for (const internal::ClipPlan &clip : *clips) {
+        planned_.insert(clip.clip);
+        const auto *file = published->file(clip);
+        line("  clip {} audio {} frames {} to {} stream {} to {} loop {} to "
+             "{} crossfade {} rendering {} rate {:.12f} tempo {:.12f} pitch "
+             "{:.12f} gain {} fade {} file of {} frames at {}",
+             clip.clip.value, clip.inSlot ? "slot" : "arrangement",
+             clip.startFrame, clip.endFrame, clip.stream.first,
+             clip.stream.regionEnd, clip.stream.loopStart, clip.stream.loopEnd,
+             clip.stream.crossfade, static_cast<int>(clip.playback.rendering),
+             clip.playback.rate, clip.playback.stretchTempo,
+             clip.playback.pitchRatio, clip.playback.gain, clip.fadeFrames,
+             file->frames(), file->sampleRate());
+      }
+    }
   }
 
   /// What a MIDI track's sequencer was given last: the clips it plays, in
@@ -264,6 +278,48 @@ private:
            events.endFrame);
       this->events(events);
     }
+  }
+
+  /// The slot clips a MIDI track's sequencer was given last, with the time
+  /// map they are placed under and what each plays from its launch.
+  void session(const internal::SequencerPlugin &sequencer) {
+    const auto published = sequencer.publishedSession();
+    if (published == nullptr) {
+      line("  session: none");
+      return;
+    }
+    line("  session at {} Hz, tempo {}, {} slot clips",
+         published->time.sampleRate(), published->time.tempo().hundredths(),
+         published->timings.size());
+    for (std::size_t index = 0; index < published->timings.size(); ++index) {
+      const internal::SlotClipTiming &timing = published->timings.at(index);
+      slotted_.insert(timing.clip);
+      const auto &pattern = *published->patterns.at(index);
+      line("  slot clip {} in slot {} intro {} cycle {}", timing.clip.value,
+           timing.slot.value, timing.timing.introTicks,
+           timing.timing.cycleTicks);
+      if (!(pattern.timing() == timing.timing)) {
+        line("    timing differs from its pattern's");
+      }
+      patternNotes("intro", pattern.introNotes());
+      patternNotes("cycle", pattern.cycleNotes());
+    }
+  }
+
+  void patternNotes(const char *part,
+                    const std::vector<internal::PatternNote> &notes) {
+    std::uint64_t checksum = 14'695'981'039'346'656'037ULL;
+    const auto mix = [&](std::uint64_t value) {
+      constexpr std::uint64_t prime = 1'099'511'628'211ULL;
+      checksum = (checksum ^ value) * prime;
+    };
+    for (const internal::PatternNote &note : notes) {
+      mix(static_cast<std::uint64_t>(note.on));
+      mix(static_cast<std::uint64_t>(note.off));
+      mix(note.pitch);
+      mix(note.velocity);
+    }
+    line("    {} {} notes, checksum {}", part, notes.size(), checksum);
   }
 
   void events(const internal::ClipEvents &events) {
@@ -299,17 +355,21 @@ private:
         line("device {} of the projection is not in the edit", id.value);
       }
     }
+    for (const auto &[id, entry] : projection_->slotClips()) {
+      if (!slotted_.contains(id)) {
+        line("slot clip {} of the projection is missing from its track's "
+             "session",
+             id.value);
+      }
+    }
     for (const auto &[id, entry] : projection_->clips()) {
       if (entry.playback != nullptr) {
         midiLeftover(id, entry);
         continue;
       }
-      const auto seen = seenParts_.find(id);
-      const std::size_t count = seen == seenParts_.end() ? 0 : seen->second;
-      if (count != entry.parts.size()) {
-        line("clip {} of the projection has {} engine clips, {} in the edit",
-             id.value, entry.parts.size(), count);
-      } else if (entry.parts.empty()) {
+      // An audio clip that is not in its track's plan has nothing to play:
+      // its file is not playable, or it lies behind the horizon.
+      if (!planned_.contains(id)) {
         line("clip {} lies behind the horizon or plays nothing", id.value);
       }
     }
@@ -332,8 +392,9 @@ private:
   std::string text_;
   std::set<model::TrackId> seenTracks_;
   std::set<model::DeviceId> seenDevices_;
-  std::map<model::ClipId, std::size_t> seenParts_;
+  std::set<model::ClipId> planned_;
   std::set<model::ClipId> sequenced_;
+  std::set<model::ClipId> slotted_;
 };
 
 } // namespace

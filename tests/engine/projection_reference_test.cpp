@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <numbers>
 #include <random>
 #include <vector>
 
@@ -165,6 +166,103 @@ TEST_CASE("a small mix renders to its reference file",
                  static_cast<float>(-0.5 * std::pow(10.0, 2.0 / 20.0))) <=
         formulaTolerance);
   CHECK(expected.channels.at(1).at(0) == expected.channels.at(0).at(0));
+  CHECK(maxDifference(expected.channels.at(0), expected.channels.at(1)) > 0.1F);
+  CHECK(fixture.assertions.count() == 0);
+}
+
+namespace {
+
+/// One second of a chord at 8 kHz, 440 and 660 Hz with a slow swell, so
+/// that a change of speed or pitch shows in both.
+AudioBuffer chord() {
+  AudioBuffer audio;
+  audio.sampleRate = sampleRate;
+  audio.channels.assign(2, std::vector<float>(8'000));
+  for (auto &channel : audio.channels) {
+    for (std::size_t frame = 0; frame < channel.size(); ++frame) {
+      const double time = static_cast<double>(frame) / sampleRate;
+      const double swell =
+          0.5 + (0.5 * std::sin(2.0 * std::numbers::pi * 1.5 * time));
+      channel.at(frame) = static_cast<float>(
+          swell * ((0.3 * std::sin(2.0 * std::numbers::pi * 440.0 * time)) +
+                   (0.2 * std::sin(2.0 * std::numbers::pi * 660.0 * time))));
+    }
+  }
+  return audio;
+}
+
+/// Following the tempo: the chord's file says two beats at 120 beats per
+/// minute and the project runs at 100. On the left, repitched and then
+/// stretched; on the right, stretched and transposed up a fourth.
+void buildFollowing(ProjectionFixture &fixture) {
+  writeWav(fixture.scratch / "media" / "chord.wav", chord());
+  fixture.setTempo(10'000);
+  MediaReference file = makeMedia("media/chord.wav");
+  file.sampleRate = 8'000;
+  const MediaId media = fixture.add<ObjectKind::Media>(AddMedia{file});
+  const auto clipOf = [&](TickPosition at, TickDuration length,
+                          StretchMode mode, std::int32_t cents) {
+    Clip clip = makeAudioClip(media, at, length);
+    auto &content = std::get<AudioContent>(clip.content);
+    content.region = {.start = 0, .end = 8'000};
+    content.warp.markers = {
+        {.sample = 0, .tick = {}},
+        {.sample = 8'000, .tick = beat(2)},
+    };
+    content.stretchMode = mode;
+    content.transposeCents = cents;
+    return clip;
+  };
+  const TrackId left = fixture.addTrack(TrackKind::Audio);
+  fixture.set(left, PanValue{-1.0});
+  fixture.addClip(
+      left, clipOf(beat(0), TickDuration{22'680}, StretchMode::Repitch, 0));
+  fixture.addClip(left, clipOf(TickPosition{22'680}, TickDuration{15'120},
+                               StretchMode::Stretch, 0));
+  const TrackId right = fixture.addTrack(TrackKind::Audio);
+  fixture.set(right, PanValue{1.0});
+  fixture.addClip(right, clipOf(beat(0), beats(2), StretchMode::Stretch, 500));
+}
+
+} // namespace
+
+TEST_CASE("clips that follow the tempo render to their reference file",
+          "[projection][audio][reference]") {
+  // tests/audio-refs/follow-tempo.wav: 1.2 seconds of stereo at 8 kHz in
+  // 32-bit floating point, written anew as the mix above is.
+  ProjectionFixture fixture("projection-reference-follow");
+  buildFollowing(fixture);
+  constexpr std::int64_t frames = 9'600;
+  const auto rendered = fixture.engine.renderOffline({
+      .format = {.sampleRate = sampleRate, .blockSize = 256},
+      .startFrame = 0,
+      .frameCount = frames,
+  });
+  const auto reference =
+      std::filesystem::path(LINA_AUDIO_REFS_DIR) / "follow-tempo.wav";
+  // NOLINTNEXTLINE(concurrency-mt-unsafe): nothing writes the environment.
+  if (std::getenv("LINA_UPDATE_AUDIO_REFS") != nullptr) {
+    writeWav(reference, rendered);
+    FAIL("wrote " << reference.string()
+                  << "; run again without LINA_UPDATE_AUDIO_REFS to compare");
+  }
+  const AudioBuffer expected = readWav(reference);
+  REQUIRE(expected.sampleRate == sampleRate);
+  REQUIRE(expected.channels.size() == 2);
+  REQUIRE(expected.frameCount() == static_cast<std::size_t>(frames));
+  // Tolerance: 1e-5 of full scale, for compilers that evaluate the
+  // resampler's and the stretcher's arithmetic differently (the reference
+  // was written by the GCC debug build; the optimised GCC build and the
+  // Clang sanitizer builds pass within it).
+  constexpr float tolerance = 1e-5F;
+  CHECK(maxDifference(rendered.channels.at(0), expected.channels.at(0)) <=
+        tolerance);
+  CHECK(maxDifference(rendered.channels.at(1), expected.channels.at(1)) <=
+        tolerance);
+  // The reference is of these clips and not of silence: both sides sound,
+  // differently.
+  CHECK(firstSoundingFrame(expected.channels.at(0)) == 0);
+  CHECK(firstSoundingFrame(expected.channels.at(1)) == 0);
   CHECK(maxDifference(expected.channels.at(0), expected.channels.at(1)) > 0.1F);
   CHECK(fixture.assertions.count() == 0);
 }

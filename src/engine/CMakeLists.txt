@@ -9,18 +9,28 @@ find_package(ALSA REQUIRED)
 
 lina_add_library(lina_engine
   SOURCES
-    audio_parts.cpp
+    audio_plan.cpp
+    audio_player.cpp
     block_runner.cpp
     engine.cpp
     engine_plugins.cpp
+    media_file.cpp
     message_thread.cpp
     midi_events.cpp
     midi_outlet.cpp
     mixing.cpp
     note_player.cpp
+    prefaulter.cpp
     projection.cpp
     sequence.cpp
     sequencer.cpp
+    session_control.cpp
+    session_cues.cpp
+    session_lane.cpp
+    session_pattern.cpp
+    sinc_kernel.cpp
+    slot_notes.cpp
+    stretcher.cpp
     system_devices.cpp
     time_map.cpp
   PUBLIC_LIBRARIES

@@ -171,3 +171,32 @@ TEST_CASE("a time map needs a positive sample rate", "[time-map]") {
   CHECK(time == TimeMap(tempoOf(9'000), 96'000.0));
   CHECK(!(time == TimeMap(tempoOf(9'001), 96'000.0)));
 }
+
+TEST_CASE("the first tick on or after a frame is exact against frame()",
+          "[time-map]") {
+  for (const std::int32_t hundredths : {2'000, 12'000, 13'753, 30'000}) {
+    for (const double rate :
+         {22'050.0, 44'100.0, 48'000.0, 96'000.0, 44'099.5}) {
+      CAPTURE(hundredths, rate);
+      const auto tempo = Tempo::fromHundredths(hundredths);
+      REQUIRE(tempo.has_value());
+      const TimeMap time(tempo.value_or(Tempo{}), rate);
+      CHECK(time.firstTickFrom(-5) == 0);
+      CHECK(time.firstTickFrom(0) == 0);
+      const std::int64_t horizon = time.horizonFrame();
+      for (const std::int64_t frame : {
+               std::int64_t{1},
+               std::int64_t{2},
+               std::int64_t{1'000},
+               std::int64_t{48'001},
+               std::int64_t{123'456'789},
+               horizon - 1,
+               horizon,
+           }) {
+        const std::int64_t tick = time.firstTickFrom(frame);
+        CHECK(time.frame(tick) >= frame);
+        CHECK(time.frame(tick - 1) < frame);
+      }
+    }
+  }
+}

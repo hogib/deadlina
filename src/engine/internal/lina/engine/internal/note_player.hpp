@@ -61,7 +61,20 @@ struct SequencerBlock {
   bool playing{false};
   /// Playback begins with this block.
   bool starting{false};
+  /// Frames from the start of the MIDI buffer the messages go into to
+  /// `start`: a block may be the later part of the engine's block, when the
+  /// session hands the track back to its arrangement within it.
+  std::int64_t offset{0};
 };
+
+/// Appends a note-off or a note-on on frame `frameInBuffer` of the buffer
+/// (see the header for where in the frame).
+void sendNoteOff(tracktion::MidiMessageArray &out, std::size_t pitch,
+                 std::int64_t frameInBuffer, double sampleRate)
+    [[clang::nonblocking]];
+void sendNoteOn(tracktion::MidiMessageArray &out, std::size_t pitch,
+                std::uint8_t velocity, std::int64_t frameInBuffer,
+                double sampleRate) [[clang::nonblocking]];
 
 class NotePlayer {
 public:
@@ -89,6 +102,12 @@ public:
   void skip(const TrackSequence *sequence, const SequencerBlock &block)
       [[clang::nonblocking]];
 
+  /// Ends every note it has started on frame `frameInBuffer` of the buffer,
+  /// and expects no block to follow on: the next one plays only once it
+  /// begins (SequencerBlock::starting).
+  void stop(tracktion::MidiMessageArray &out, std::int64_t frameInBuffer,
+            double sampleRate) [[clang::nonblocking]];
+
   [[nodiscard]] bool isSounding(std::size_t pitch) const {
     return sounding_.at(pitch % midiPitchCount);
   }
@@ -103,12 +122,12 @@ private:
   [[nodiscard]] bool mustCheck(const TrackSequence *sequence,
                                const SequencerBlock &block) const
       [[clang::nonblocking]];
-  void endAll(tracktion::MidiMessageArray &out, double sampleRate)
-      [[clang::nonblocking]];
-  void endUnheld(const TrackSequence *sequence, std::int64_t frame,
+  void endAll(tracktion::MidiMessageArray &out, std::int64_t frameInBuffer,
+              double sampleRate) [[clang::nonblocking]];
+  void endUnheld(const TrackSequence *sequence, const SequencerBlock &block,
                  tracktion::MidiMessageArray &out, double sampleRate)
       [[clang::nonblocking]];
-  void chase(const TrackSequence &sequence, std::int64_t frame,
+  void chase(const TrackSequence &sequence, const SequencerBlock &block,
              tracktion::MidiMessageArray &out, double sampleRate)
       [[clang::nonblocking]];
   void playEvents(const TrackSequence &sequence, const SequencerBlock &block,

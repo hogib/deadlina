@@ -17,18 +17,18 @@ enum class MediaProblem : std::uint8_t {
   Missing,
   /// The file is there but cannot be read as audio. Its clips are silent.
   Unreadable,
-  /// The file is audio in a format the engine cannot map into memory
-  /// (anything but uncompressed WAV and AIFF). Playing it would depend on a
-  /// background reader keeping up, so its clips are silent until files are
-  /// converted on import.
+  /// The file is audio in a format that cannot be mapped into memory
+  /// (anything but uncompressed WAV and AIFF): a FLAC, MP3 or Ogg Vorbis
+  /// file that the project refers to without having imported it. Its clips
+  /// are silent; importing the file converts it (lina/media/import.hpp).
   UnsupportedFormat,
   /// The file's sample rate is not the one the media reference states. The
   /// clips play, with the rate found in the file.
   SampleRateDiffers,
 };
 
-/// One media reference used by an arrangement clip, and what is wrong with
-/// its file.
+/// One media reference used by an audio clip, and what is wrong with its
+/// file.
 struct MediaReport {
   model::MediaId media;
   MediaProblem problem{MediaProblem::Missing};

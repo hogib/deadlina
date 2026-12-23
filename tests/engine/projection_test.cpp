@@ -253,19 +253,41 @@ TEST_CASE("setting another project replaces the first", "[projection]") {
   CHECK(fixture.assertions.count() == 0);
 }
 
+namespace {
+
+/// A description of the edit without what the sequencers have of the
+/// session.
+std::string withoutSession(const std::string &text) {
+  std::string kept;
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t end = std::min(text.find('\n', start), text.size());
+    const std::string_view line =
+        std::string_view(text).substr(start, end - start);
+    if (!line.starts_with("  session") && !line.starts_with("  slot clip") &&
+        !line.starts_with("    intro") && !line.starts_with("    cycle")) {
+      kept.append(line);
+      kept += '\n';
+    }
+    start = end + 1;
+  }
+  return kept;
+}
+
+} // namespace
+
 TEST_CASE("what the projection does not play is ignored without a trace",
           "[projection]") {
   ProjectionFixture fixture("projection-ignored");
   const TrackId audio = fixture.addTrack(TrackKind::Audio);
   const TrackId midi = fixture.addToneTrack();
   const TrackId effects = fixture.addTrack(TrackKind::Return);
-  const MediaId media =
-      fixture.add<ObjectKind::Media>(AddMedia{makeMedia("media/none.wav")});
   const ClipId clip = fixture.addClip(
       midi, makeMidiClip(beat(0), beats(4), {makeNote(60, beat(0), beats(1))}));
   const std::string before = describeEdit(fixture.engine);
 
-  // Scenes, slots and the clips in them.
+  // Scenes, slots and the MIDI clips in them. (Audio clips in slots are
+  // planned for the audio player: projection_player_test.cpp.)
   const SceneId scene =
       fixture.add<ObjectKind::Scene>(AddScene{.name = "A", .index = 0});
   fixture.edit(AddScene{.name = "B", .index = 1});
@@ -284,12 +306,26 @@ TEST_CASE("what the projection does not play is ignored without a trace",
   fixture.set(
       slotClip,
       LoopValue{{.enabled = true, .start = beat(0), .length = beats(2)}});
-  const Track *audioTrack = findTrack(fixture.project(), audio);
-  REQUIRE(audioTrack != nullptr);
-  fixture.edit(AddClip{
-      .container = audioTrack->slots.at(1).id,
-      .clip = makeAudioClip(media, beat(0), beats(4)),
-  });
+  // What the slot clip's own edits made of it, handed to its track's
+  // sequencer; nothing below touches it.
+  const auto &sequencer = *internal::TracktionAccess::projection(fixture.engine)
+                               .tracks()
+                               .at(midi)
+                               .sequencer;
+  const auto session = sequencer.publishedSession();
+  REQUIRE(session != nullptr);
+  REQUIRE(session->timings.size() == 1);
+  CHECK(session->timings.front().clip == slotClip);
+  CHECK(session->timings.front().timing ==
+        internal::ClipTiming{.introTicks = 2 * ticksPerQuarter,
+                             .cycleTicks = 2 * ticksPerQuarter});
+  CHECK(session->patterns.front()->introNotes().size() == 2);
+  fixture.set(slotClip, NameValue{"loop"});
+  fixture.set(slotClip, ColourValue{{0x778899}});
+  fixture.set(slotClip, LaunchOverrideValue{LaunchQuantisation::Half});
+  fixture.edit(RenameScene{.scene = scene, .name = "D"});
+  fixture.edit(MoveScene{.scene = scene, .index = 0});
+  fixture.edit(MoveScene{.scene = scene, .index = 1});
   // Automation and controller data.
   Envelope volume;
   volume.target = MixerTarget{MixerParameter::Volume};
@@ -335,10 +371,15 @@ TEST_CASE("what the projection does not play is ignored without a trace",
   fixture.edit(RelinkMedia{.media = unused, .path = "media/moved.wav"});
   fixture.edit(RemoveMedia{unused});
 
-  CHECK(describeEdit(fixture.engine) == before);
-  CHECK(!internal::TracktionAccess::projection(fixture.engine)
-             .clips()
-             .contains(slotClip));
+  // The MIDI clip in a slot is handed to its track's sequencer, to be
+  // launched (projection_session_test.cpp), and nothing else is made of it.
+  CHECK(withoutSession(describeEdit(fixture.engine)) == withoutSession(before));
+  const auto &projection =
+      internal::TracktionAccess::projection(fixture.engine);
+  CHECK(!projection.clips().contains(slotClip));
+  CHECK(projection.slotClips().contains(slotClip));
+  CHECK(projection.slotClips().size() == 1);
+  CHECK(sequencer.publishedSession() == session);
 
   // Taking the ignored things away again is ignored as well.
   fixture.edit(RemoveEnvelope{envelope});

@@ -17,6 +17,12 @@
 // playing; the median and the maximum of all of them are printed, with the
 // number of graphs the engine built for each. Graphs are counted by the
 // sequencer of the first MIDI track, which every graph holds.
+//
+// Then the session: a scene with a looping MIDI clip in the slot of every
+// MIDI track, launched as a scene, a clip launched alone, a note of a
+// playing slot clip edited, every clip stopped and the arrangement taken up
+// again: what each request costs the message thread, the graphs it builds,
+// and the blocks around the boundary all the tracks switch on.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -26,6 +32,8 @@
 #include "lina/engine/testing/engine_fixture.hpp"
 
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <print>
 #include <string>
 #include <tuple>
@@ -34,6 +42,10 @@
 using namespace lina::engine;
 using namespace lina::engine::testing;
 using namespace lina::model;
+using lina::model::testing::beat;
+using lina::model::testing::beats;
+using lina::model::testing::makeMidiClip;
+using lina::model::testing::makeNote;
 
 namespace {
 
@@ -96,6 +108,90 @@ void timeEdit(Engine &engine, const internal::SequencerPlugin &witness,
   reportTiming("Engine::applyChanges, main thread", summarise(engineTimes));
 }
 
+/// Times a session request on the message thread and the blocks it takes
+/// effect in.
+void timeRequest(Engine &engine, const internal::SequencerPlugin &witness,
+                 const char *name, const std::function<void()> &request) {
+  const std::uint64_t before = witness.graphsPrepared();
+  const double posting = milliseconds(request);
+  // Two bars at 120 beats per minute: past the next bar line.
+  constexpr int count = (2 * 4 * 24'000 / blockSize) + 1;
+  std::vector<double> blocks;
+  blocks.reserve(count);
+  for (int block = 0; block < count; ++block) {
+    blocks.push_back(
+        milliseconds([&] { std::ignore = engine.process(blockSize); }));
+  }
+  std::println(" {}: {:.4f} ms on the message thread, graphs built: {}", name,
+               posting, witness.graphsPrepared() - before);
+  reportTiming("blocks of the two bars after it (one thread)",
+               summarise(blocks));
+}
+
+void measureSession(Engine &engine, const internal::SequencerPlugin &witness,
+                    Document &document, const LargeProject &large) {
+  std::println("\nthe session:");
+  ChangeSet changes;
+  double documentTime = milliseconds([&] {
+    changes = performOrFail(
+        document,
+        AddScene{.name = "bench", .index = document.project().scenes.size()});
+  });
+  std::uint64_t before = witness.graphsPrepared();
+  double engineTime =
+      milliseconds([&] { engine.applyChanges(document.project(), changes); });
+  std::println(" a scene added: document {:.2f} ms, Engine::applyChanges "
+               "{:.2f} ms, graphs built: {}",
+               documentTime, engineTime, witness.graphsPrepared() - before);
+  const SceneId scene = document.project().scenes.back().id;
+
+  std::vector<Command> commands;
+  for (const TrackId track : large.midiTracks) {
+    Clip clip = makeMidiClip(beat(0), beats(4), {});
+    for (std::uint8_t note = 0; note < 8; ++note) {
+      std::get<MidiContent>(clip.content)
+          .notes.push_back(makeNote(static_cast<std::uint8_t>(60 + note),
+                                    beat(note / 2), beats(1), 90));
+    }
+    clip.loop = {.enabled = true, .start = TickPosition(), .length = beats(4)};
+    const auto &slots = findTrack(document.project(), track)->slots;
+    commands.emplace_back(AddClip{.container = slots.back().id, .clip = clip});
+  }
+  documentTime = milliseconds([&] {
+    const auto done = document.perform("bench", commands);
+    REQUIRE(done.has_value());
+    changes = done.value_or(ChangeSet{});
+  });
+  before = witness.graphsPrepared();
+  engineTime =
+      milliseconds([&] { engine.applyChanges(document.project(), changes); });
+  std::println(" a slot clip in every MIDI track ({}), one transaction: "
+               "document {:.2f} ms, Engine::applyChanges {:.2f} ms, graphs "
+               "built: {}",
+               large.midiTracks.size(), documentTime, engineTime,
+               witness.graphsPrepared() - before);
+
+  timeRequest(engine, witness, "scene launched (every MIDI track switches)",
+              [&] { engine.launchScene(document.project(), scene); });
+  const auto &firstSlot =
+      findTrack(document.project(), large.midiTracks.front())->slots.back();
+  REQUIRE(firstSlot.clip.has_value());
+  const ClipId first = firstSlot.clip.value_or(Clip{}).id;
+  timeRequest(engine, witness, "one clip launched again",
+              [&] { engine.launchClip(document.project(), first); });
+  timeEdit(
+      engine, witness, document,
+      noteAddedAndRemoved("a note of a playing slot clip, added and removed",
+                          document, first, 100, beat(1)));
+  timeRequest(engine, witness, "every clip stopped",
+              [&] { engine.stopAllClips(document.project()); });
+  timeRequest(engine, witness, "back to arrangement, every track", [&] {
+    engine.backToArrangement(document.project(), std::nullopt);
+  });
+  std::println(" session state of every track read: {:.4f} ms",
+               milliseconds([&] { std::ignore = engine.sessionState(); }));
+}
+
 void benchmark(const char *name, const LargeProjectShape &shape) {
   EngineFixture fixture(name);
   Document document;
@@ -136,6 +232,29 @@ void benchmark(const char *name, const LargeProjectShape &shape) {
   for (const BenchEdit &benchEdit : benchEdits(document, large, shape)) {
     timeEdit(fixture.engine, witness, document, benchEdit);
   }
+  measureSession(fixture.engine, witness, document, large);
+  // Every audio clip stretched: a tempo the clips were not made at. The
+  // change makes the stretchers; a run uses them; play() makes the used
+  // ones anew (audio_player.hpp, "Stretching").
+  std::println("\nevery audio clip stretched (121 beats per minute):");
+  const Tempo faster = Tempo::fromHundredths(12'100).value_or(Tempo{});
+  const auto stretching =
+      document.perform("tempo", SetProjectProperty{TempoValue{faster}});
+  REQUIRE(stretching.has_value());
+  std::println("  tempo change, stretchers made: {:.1f} ms", milliseconds([&] {
+                 fixture.engine.applyChanges(document.project(), *stretching);
+               }));
+  std::size_t pools = 0;
+  for (const auto &[id, entry] : projection.tracks()) {
+    pools += entry.stretchers != nullptr ? 1 : 0;
+  }
+  std::ignore = fixture.engine.process(std::int64_t{400} * blockSize);
+  std::println("  play() after a run, {} tracks with stretchers: {:.1f} ms",
+               pools, milliseconds([&] { fixture.engine.play(playFrom); }));
+  std::ignore = fixture.engine.process(std::int64_t{400} * blockSize);
+  std::println("  and again: {:.1f} ms",
+               milliseconds([&] { fixture.engine.play(playFrom); }));
+
   std::uint64_t dropped = 0;
   for (const auto &[id, entry] : projection.tracks()) {
     if (entry.sequencer != nullptr) {

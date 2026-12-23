@@ -28,6 +28,20 @@ namespace lina::bridge {
 [[nodiscard]] model::TickPosition
 tickOfFrame(std::int64_t frame, model::Tempo tempo, std::int64_t sampleRate);
 
+/// Where in its content a slot clip plays `elapsed` ticks after its launch:
+/// from its content start to the loop end, then round the loop range; a clip
+/// that does not loop runs on from its content start. Before the launch, its
+/// content start.
+[[nodiscard]] model::TickPosition clipPosition(const model::Clip &clip,
+                                               std::int64_t elapsed);
+
+/// What the slots of `project` show, given the engine's session state and,
+/// while playing, the playhead. The rules of SlotState in one place.
+[[nodiscard]] SessionView
+sessionView(const model::Project &project,
+            const std::vector<engine::TrackSession> &tracks,
+            std::optional<model::TickPosition> playhead);
+
 /// The interface's view of an engine::Engine.
 ///
 /// It plays to one of two outputs:
@@ -46,7 +60,10 @@ tickOfFrame(std::int64_t frame, model::Tempo tempo, std::int64_t sampleRate);
 ///     transport runs and the playhead moves, and nothing is heard. It is
 ///     the fallback when no sound device can be opened, and what tests use.
 /// Either way, a timer runs only while playing, so that nothing uses
-/// processor time while stopped.
+/// processor time while stopped. While stopped, the silent output runs one
+/// block of silence when the transport stops and after each session request,
+/// as a system device's own blocks do, so that what the engine's session
+/// state says (stopped clips, requests made while stopped) is true at once.
 ///
 /// Tests drive the silent output with advance() and a clock of their own,
 /// and read no clock.
@@ -112,13 +129,29 @@ public:
   state(const model::Project &project) const override;
   [[nodiscard]] std::optional<std::string> takeOutputLoss() override;
 
+  void launchClip(const model::Project &project, model::ClipId clip) override;
+  void launchScene(const model::Project &project,
+                   model::SceneId scene) override;
+  void stopTrack(const model::Project &project, model::TrackId track) override;
+  void stopAllClips(const model::Project &project) override;
+  void backToArrangement(const model::Project &project,
+                         std::optional<model::TrackId> track) override;
+  [[nodiscard]] SessionView
+  session(const model::Project &project) const override;
+
 private:
+  /// Starts the transport at the start marker when it is stopped and there
+  /// is an output, after a launch.
+  void startForLaunch(const model::Project &project, bool wasPlaying);
+
   /// Catches up with real time, by at most a quarter of a second at once;
   /// beyond that the time is skipped, as a sound device would drop out.
   void pace();
   /// Stops the transport when the system output has failed or has run no
   /// block for stallLimit, and keeps the reason.
   void watch();
+  /// On the silent output while stopped: one block, which the session sees.
+  void settle();
   /// Keeps the reason when the engine reports a failure not told yet, and
   /// says whether it did.
   bool noteFailure();
@@ -127,6 +160,8 @@ private:
   Clock clock_;
   QTimer timer_;
   std::int64_t sampleRate_{0};
+  /// The silent output's block size.
+  std::int64_t blockSize_{0};
   /// Real time from which pacing counts, and the frames it has run since.
   /// Frames run by advance() from outside do not count.
   std::chrono::nanoseconds paceBase_{0};

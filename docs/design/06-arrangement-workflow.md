@@ -38,6 +38,8 @@ play from left to right. It is also what gets exported.
 4. **(R1)** Extending the end of a clip whose loop switch is on repeats its loop range to fill
    the new length. *Proposed.*
 5. **(R1)** Every audio clip edge gets a very short automatic fade so that cuts do not click.
+   As built 2026-12-07: 2 ms in and out. An edit that changes a clip while it plays crossfades
+   from the old clip to the new over the same 2 ms.
 6. **(R1)** Dropping an audio file on an audio track creates a clip at the drop position.
 7. **(R1)** An empty MIDI clip can be created over a selected time range on a MIDI track.
 8. **(R1)** Edit snapping (doc 04) applies to all of the above and can be bypassed while
@@ -95,7 +97,8 @@ play from left to right. It is also what gets exported.
 1. **(R1)** Export renders the arrangement to an audio file: either the loop range, or from the
    start to the end of the last clip plus a user-set tail for reverbs and delays to ring out.
 2. **(R1)** Export always renders the arrangement. Session clips, and any tracks currently
-   suspended by them, do not change what is exported. *Proposed.*
+   suspended by them, do not change what is exported, and exporting does not change what the
+   session plays afterwards. Decided 2026-12-07.
 3. **(R1)** Choices: file format (at least uncompressed WAV and lossless FLAC), sample rate, bit
    depth, with dithering applied when reducing bit depth.
 4. **(R1)** Export runs offline, as fast as the machine allows, and its result does not depend on

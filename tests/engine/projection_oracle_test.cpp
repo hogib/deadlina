@@ -76,12 +76,27 @@ struct Tally {
   std::size_t liveAudible{0};
   std::size_t mostTracks{0};
   std::size_t mostClips{0};
+  /// MIDI clips in slots, which the projection hands to the sequencers.
+  std::size_t mostSlotClips{0};
 };
 
 std::size_t arrangementClipCount(const Project &project) {
   std::size_t count = 0;
   for (const Track &track : project.tracks) {
     count += track.arrangement.size();
+  }
+  return count;
+}
+
+std::size_t midiSlotClipCount(const Project &project) {
+  std::size_t count = 0;
+  for (const Track &track : project.tracks) {
+    for (const Slot &slot : track.slots) {
+      count += slot.clip.has_value() &&
+                       std::holds_alternative<MidiContent>(slot.clip->content)
+                   ? 1
+                   : 0;
+    }
   }
   return count;
 }
@@ -283,6 +298,47 @@ bool hasPlainNote(const Project &project) {
   });
 }
 
+/// MIDI tracks with a column of MIDI clips in slots, looping and not, for
+/// the generator to move, edit and remove.
+Project sessionProject() {
+  using namespace lina::model::testing;
+  Document document;
+  const auto added = [&](const Command &command) {
+    const auto changes = document.perform("base", command);
+    REQUIRE(changes.has_value());
+    return *changes;
+  };
+  for (std::size_t scene = 0; scene < 4; ++scene) {
+    added(AddScene{.name = "scene", .index = scene});
+  }
+  for (int count = 0; count < 3; ++count) {
+    const TrackId track = created<ObjectKind::Track>(
+        added(AddTrack{.kind = TrackKind::Midi, .name = "base", .index = 0}));
+    const auto &slots = findTrack(document.project(), track)->slots;
+    std::vector<SlotId> ids;
+    ids.reserve(slots.size());
+    for (const Slot &slot : slots) {
+      ids.push_back(slot.id);
+    }
+    for (std::size_t index = 0; index < ids.size(); ++index) {
+      Clip clip =
+          makeMidiClip(beat(0), beats(8),
+                       {
+                           makeNote(60, beat(0), beats(1), 100),
+                           makeNote(64, beat(static_cast<std::int64_t>(index)),
+                                    beats(2), 90),
+                       });
+      clip.loop = {
+          .enabled = index % 2 == 0,
+          .start = beat(1),
+          .length = beats(static_cast<std::int64_t>(2 + index)),
+      };
+      added(AddClip{.container = ids.at(index), .clip = clip});
+    }
+  }
+  return document.project();
+}
+
 /// A document, the engine that follows its change sets, and the engine that
 /// is rebuilt from the document for every comparison. Each sequence gets
 /// engines of its own: the engine underneath lets go of deleted plugins only
@@ -317,6 +373,8 @@ struct Oracle {
                                         document.project().returns.size());
     tally->mostClips =
         std::max(tally->mostClips, arrangementClipCount(document.project()));
+    tally->mostSlotClips =
+        std::max(tally->mostSlotClips, midiSlotClipCount(document.project()));
     if (incremental != fromScratch) {
       FAIL("after " << what << ", the edit kept in step differs from the "
                     << "edit built from scratch at "
@@ -544,6 +602,23 @@ std::int64_t settledFrame(Engine &engine, std::int64_t lastEdit, int block) {
       }
     }
   }
+  // An audio clip that an edit made anew under the playhead fades over to
+  // its new voice within the ramp above, except a stretched one: its new
+  // stretcher started from another state than a render from the start, and
+  // the two do not meet again before the clip ends.
+  for (const auto &[id, track] : projection.tracks()) {
+    const auto plan =
+        track.player == nullptr ? nullptr : track.player->published();
+    if (plan == nullptr) {
+      continue;
+    }
+    for (const internal::ClipPlan &clip : plan->arrangement()) {
+      if (clip.playback.rendering == internal::Rendering::Stretched &&
+          clip.startFrame < lastEdit + block && clip.endFrame > lastEdit) {
+        settled = std::max(settled, clip.endFrame + 1);
+      }
+    }
+  }
   return settled;
 }
 
@@ -680,6 +755,24 @@ TEST_CASE("an edit kept in step with generated commands reads the same as "
     runSequence(environment, tally, static_cast<std::uint64_t>(seed), steps, 0);
   }
   checkTally(tally, steps * seeds);
+  CHECK(tally.compared == (static_cast<std::size_t>(steps) + 1) *
+                              static_cast<std::size_t>(seeds));
+
+  CHECK(environment.assertions.count() == 0);
+}
+
+TEST_CASE("slot clips kept in step with generated commands read the same "
+          "as ones built from scratch",
+          "[projection][oracle][session]") {
+  const Environment environment("projection-oracle-session");
+  Tally tally;
+  constexpr int steps = 150;
+  const int seeds = 3 * soakFactor();
+  for (int seed = 201; seed < 201 + seeds; ++seed) {
+    runSequence(environment, tally, static_cast<std::uint64_t>(seed), steps, 0,
+                sessionProject());
+  }
+  CHECK(tally.mostSlotClips >= 12);
   CHECK(tally.compared == (static_cast<std::size_t>(steps) + 1) *
                               static_cast<std::size_t>(seeds));
   CHECK(environment.assertions.count() == 0);

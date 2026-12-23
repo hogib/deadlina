@@ -110,6 +110,9 @@ struct ImportedMedia {
   std::uint64_t sizeBytes{0};
   // SHA-256 of the content, 64 lower-case hexadecimal digits.
   std::string contentHash;
+
+  friend bool operator==(const ImportedMedia &,
+                         const ImportedMedia &) = default;
 };
 
 // The name a file gets inside media/: its own name with the first eight digits
@@ -129,6 +132,9 @@ public:
   // --- Layout ---
 
   [[nodiscard]] const std::filesystem::path &root() const { return root_; }
+  // The file system the folder works through, for writing next to it; a
+  // folder held as const gives none.
+  [[nodiscard]] FileSystem &fileSystem() { return *fileSystem_; }
   [[nodiscard]] std::filesystem::path documentPath() const;
   [[nodiscard]] std::filesystem::path viewPath() const;
   [[nodiscard]] std::filesystem::path mediaFolder() const;

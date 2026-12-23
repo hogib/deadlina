@@ -18,16 +18,21 @@ juce::ValueTree SequencerPlugin::create() {
 }
 
 void SequencerPlugin::publish(std::vector<SequencedClip> clips,
-                              double sampleRate) {
-  publish(std::move(clips), sampleRate, false);
+                              double sampleRate,
+                              std::shared_ptr<const SessionContent> session) {
+  publish(std::move(clips), sampleRate, std::move(session), false);
 }
 
 void SequencerPlugin::publish(std::vector<SequencedClip> clips,
-                              double sampleRate, bool newOutlet) {
+                              double sampleRate,
+                              std::shared_ptr<const SessionContent> session,
+                              bool newOutlet) {
   auto publication = std::make_unique<Publication>();
   publication->sequence = std::make_shared<const TrackSequence>(
       ++lastNumber_, sampleRate, std::move(clips));
-  const std::size_t room = roomFor(*publication->sequence);
+  publication->session = std::move(session);
+  const std::size_t room =
+      roomFor(*publication->sequence, publication->session.get());
   if (newOutlet || published_.empty() ||
       published_.back()->outlet->capacity() < room) {
     // The audio thread starts on the new outlet with this publication; the
@@ -56,6 +61,11 @@ std::shared_ptr<const TrackSequence> SequencerPlugin::published() const {
   return published_.empty() ? nullptr : published_.back()->sequence;
 }
 
+std::shared_ptr<const SessionContent>
+SequencerPlugin::publishedSession() const {
+  return published_.empty() ? nullptr : published_.back()->session;
+}
+
 void SequencerPlugin::requestStart() { startPending_.store(true); }
 
 std::uint64_t SequencerPlugin::blocksDropped() const {
@@ -79,8 +89,13 @@ bool SequencerPlugin::buffersAccountedFor() const {
          outlet()->accountedCount() == outlet()->ownedCount();
 }
 
-std::size_t SequencerPlugin::roomFor(const TrackSequence &sequence) const {
-  constexpr std::size_t fixed = (2 * midiPitchCount) + incomingRoom;
+std::size_t SequencerPlugin::roomFor(const TrackSequence &sequence,
+                                     const SessionContent *session) const {
+  // The arrangement's block (planBound()): ending what sounds and chasing,
+  // besides its events. A track with slot clips can switch sources twice in
+  // a block, ending every pitch each time, and play two clips.
+  const bool slots = session != nullptr && !session->patterns.empty();
+  const std::size_t fixed = ((slots ? 4 : 2) * midiPitchCount) + incomingRoom;
   std::size_t events = 0;
   for (const SequencedClip &clip : sequence.clips()) {
     events += clip.playback->events().events.size();
@@ -89,6 +104,17 @@ std::size_t SequencerPlugin::roomFor(const TrackSequence &sequence) const {
   // when the room there is takes all of them.
   if (fixed + events > room()) {
     events = sequence.densestStretch(blockFrames_);
+  }
+  if (slots) {
+    // The ticks one block can span, with one to spare for rounding.
+    const std::int64_t ticks = session->time.firstTickFrom(blockFrames_) + 2;
+    std::size_t densest = 0;
+    for (const auto &pattern : session->patterns) {
+      densest = std::max(densest, pattern->densestStart(ticks));
+    }
+    // A note-on and a note-off for each start, of the two clips a block can
+    // hold.
+    events += 4 * densest;
   }
   const std::size_t needed =
       (fixed + events + roomStep - 1) / roomStep * roomStep;
@@ -119,17 +145,21 @@ void SequencerPlugin::initialise(const te::PluginInitialisationInfo &info) {
     // graph.
     if (!published_.empty()) {
       const auto newest = published_.back()->sequence;
-      publish(newest->clips(), newest->sampleRate(), true);
+      publish(newest->clips(), newest->sampleRate(), published_.back()->session,
+              true);
     }
     return;
   }
   // No graph holds the plugin: the audio thread does not run it.
   inGraph_ = true;
   player_.reset();
+  slots_.reset();
+  sounding_ = LaneSource::Silence;
   retire();
   if (auto *current = outlet()) {
-    current->prepare(
-        std::max(current->capacity(), roomFor(*published_.back()->sequence)));
+    current->prepare(std::max(current->capacity(),
+                              roomFor(*published_.back()->sequence,
+                                      published_.back()->session.get())));
   }
 }
 
@@ -147,6 +177,8 @@ void SequencerPlugin::deinitialise() {
   // buffers that were the sequencer's.
   inGraph_ = false;
   player_.reset();
+  slots_.reset();
+  sounding_ = LaneSource::Silence;
   retire();
   if (auto *current = outlet()) {
     current->release();
@@ -176,6 +208,7 @@ void SequencerPlugin::applyToBuffer(const te::PluginRenderContext &context)
   }
   if (out->isAllNotesOff) {
     player_.forgetAll();
+    slots_.reset();
   }
   if (const Publication *latest = take()) {
     play(*latest, context, *out);
@@ -198,20 +231,66 @@ void SequencerPlugin::play(const Publication &latest,
       .playing = playing,
       .starting = playing && startPending_.exchange(false),
   };
+  // What slot clips hold is in ticks: they are placed at the rate the plugin
+  // runs at, also while the newest content was made for another.
+  const SessionContent *session =
+      sampleRate > 0.0 ? latest.session.get() : nullptr;
+  if (session == nullptr) {
+    send(latest, sequence, block, Scheduled(), out);
+    return;
+  }
+  const TimeMap time = session->time.atRate(sampleRate);
+  const LanePlan &plan = lane_.advance(
+      {
+          .start = block.start,
+          .length = block.length,
+          .playing = block.playing,
+          .starting = block.starting,
+      },
+      time, session->timings);
+  send(latest, sequence, block,
+       {.plan = &plan, .session = session, .time = &time}, out);
+}
 
-  const std::size_t ours = player_.bound(sequence, block);
+void SequencerPlugin::send(const Publication &latest,
+                           const TrackSequence *sequence,
+                           const SequencerBlock &block,
+                           const Scheduled &scheduled,
+                           te::MidiMessageArray &out) [[clang::nonblocking]] {
+  const double sampleRate = sampleRate_.load(std::memory_order_relaxed);
+  const LanePlan *plan = scheduled.plan;
+  const std::size_t ours = plan == nullptr
+                               ? player_.bound(sequence, block)
+                               : planBound(*plan, sequence, *scheduled.session,
+                                           *scheduled.time, block);
   if (ours == 0) {
     // Nothing to send; the record moves on with the block.
-    player_.play(sequence, block, out, sampleRate);
+    if (plan == nullptr) {
+      player_.play(sequence, block, out, sampleRate);
+    } else {
+      playPlan(latest, *plan, sequence, *scheduled.session, *scheduled.time,
+               block, out);
+    }
     return;
   }
   auto *buffer =
       latest.outlet->acquire(static_cast<std::size_t>(out.size()) + ours);
   if (buffer == nullptr) {
-    if (player_.soundingCount() > 0) {
+    if (player_.soundingCount() + slots_.soundingCount() > 0) {
       out.isAllNotesOff = true;
     }
     player_.skip(sequence, block);
+    slots_.reset();
+    if (plan != nullptr) {
+      // Every plan covers its block with one segment at least.
+      const LaneSegment &last = plan->segments.at(plan->count - 1);
+      sounding_ = last.source;
+      if (last.source != LaneSource::Arrangement) {
+        // The arrangement did not follow on: it begins again when it is
+        // taken up.
+        player_.reset();
+      }
+    }
     blocksDropped_.fetch_add(1, std::memory_order_relaxed);
     return;
   }
@@ -219,11 +298,115 @@ void SequencerPlugin::play(const Publication &latest,
     buffer->add(std::move(message));
   }
   buffer->isAllNotesOff = out.isAllNotesOff;
-  player_.play(sequence, block, *buffer, sampleRate);
+  if (plan == nullptr) {
+    player_.play(sequence, block, *buffer, sampleRate);
+  } else {
+    playPlan(latest, *plan, sequence, *scheduled.session, *scheduled.time,
+             block, *buffer);
+  }
   // What came in and what the sequencer adds, in order of time, a note-off
   // before a note-on at the same time. The sort does not allocate.
   buffer->sortByTimestamp();
   latest.outlet->handOver(out);
+}
+
+std::size_t
+SequencerPlugin::planBound(const LanePlan &plan, const TrackSequence *sequence,
+                           const SessionContent &session, const TimeMap &time,
+                           const SequencerBlock &block) const
+    [[clang::nonblocking]] {
+  if (!plan.playing) {
+    return player_.soundingCount() + slots_.soundingCount();
+  }
+  // As playPlan() goes: what the old source sounds is ended where another
+  // takes over, at the block's start what sounds now, later every pitch at
+  // most. A block that goes on with what played before costs what it did
+  // before the session existed.
+  std::size_t count = 0;
+  LaneSource current = sounding_;
+  bool atStart = true;
+  for (const LaneSegment &segment : plan.view()) {
+    const bool change = segment.begins || segment.source != current;
+    if (change && current == LaneSource::Arrangement) {
+      count += atStart ? player_.soundingCount() : midiPitchCount;
+    } else if (change && current == LaneSource::Clip) {
+      count += atStart ? slots_.soundingCount() : midiPitchCount;
+    }
+    if (segment.source == LaneSource::Arrangement) {
+      count += player_.bound(sequence, {
+                                           .start = segment.from,
+                                           .length = segment.to - segment.from,
+                                           .playing = true,
+                                           .starting = segment.begins,
+                                           .offset = segment.from - block.start,
+                                       });
+    } else if (segment.source == LaneSource::Clip) {
+      // Notes that sound on from before end once, here or in the stretch.
+      count += 2 * session.patterns.at(segment.clipIndex)
+                       ->startsIn(segment.launchTick, segment.from, segment.to,
+                                  time);
+      count += change ? 0 : slots_.soundingCount();
+    }
+    current = segment.source;
+    atStart = false;
+  }
+  return count;
+}
+
+void SequencerPlugin::endCurrent(std::int64_t frame,
+                                 const SequencerBlock &block, double sampleRate,
+                                 te::MidiMessageArray &out)
+    [[clang::nonblocking]] {
+  if (sounding_ == LaneSource::Arrangement) {
+    player_.stop(out, frame - block.start, sampleRate);
+  } else if (sounding_ == LaneSource::Clip) {
+    slots_.endAll(frame, block.start, sampleRate, out);
+  }
+}
+
+void SequencerPlugin::playPlan(const Publication &latest, const LanePlan &plan,
+                               const TrackSequence *sequence,
+                               const SessionContent &session,
+                               const TimeMap &time, const SequencerBlock &block,
+                               te::MidiMessageArray &out)
+    [[clang::nonblocking]] {
+  const double sampleRate = time.sampleRate();
+  if (!plan.playing) {
+    player_.play(sequence, block, out, sampleRate);
+    slots_.endAll(block.start, block.start, sampleRate, out);
+    sounding_ = LaneSource::Silence;
+    return;
+  }
+  for (const LaneSegment &segment : plan.view()) {
+    // A launched clip, and the arrangement taken up, always begin; a clip
+    // that ends or stops gives way to silence.
+    if (segment.begins || segment.source != sounding_) {
+      endCurrent(segment.from, block, sampleRate, out);
+      sounding_ = segment.source;
+      slots_.begin(latest.sequence->number());
+    }
+    if (segment.source == LaneSource::Arrangement) {
+      player_.play(sequence,
+                   {
+                       .start = segment.from,
+                       .length = segment.to - segment.from,
+                       .playing = true,
+                       .starting = segment.begins,
+                       .offset = segment.from - block.start,
+                   },
+                   out, sampleRate);
+    } else if (segment.source == LaneSource::Clip) {
+      slots_.play(*session.patterns.at(segment.clipIndex),
+                  {
+                      .from = segment.from,
+                      .to = segment.to,
+                      .bufferStart = block.start,
+                      .launch = segment.launchTick,
+                      .version = latest.sequence->number(),
+                  },
+                  time, out);
+    }
+  }
 }
 
 } // namespace lina::engine::internal

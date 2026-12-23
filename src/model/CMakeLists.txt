@@ -13,4 +13,5 @@ lina_add_library(lina_model
     document.cpp
     project.cpp
     rules.cpp
+    source_tempo.cpp
     time.cpp)

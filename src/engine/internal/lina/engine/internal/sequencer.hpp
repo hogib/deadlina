@@ -47,12 +47,30 @@
 // the same is not sent at all: the instrument is told to end every note, the
 // sequencer forgets what it started, and the block is counted
 // (blocksDropped()). A note may then be missing; none is left hanging.
+//
+// The session (docs/design/05-session-workflow.md). With each sequence goes
+// the track's slot clips (SessionContent). Every block the plugin asks the
+// track's scheduler (LaneDriver, session_control.hpp) what the track plays,
+// and plays each segment of the plan: the arrangement through NotePlayer, a
+// launched slot clip through SlotNotePlayer (slot_notes.hpp). Where one
+// source gives way to another, the notes of the old one are ended on the
+// frame the new one starts. A block that goes on with the source of the
+// block before needs exactly the room it needed before the session
+// existed; a track with slot clips gets room for two changes of source and
+// two clips in a block. Slot clips are in ticks: they are placed at the rate
+// the plugin runs at, so the scheduler goes on (and sees the transport
+// stop) also while the newest sequence was made for another rate and the
+// arrangement is silent. A publication without session content plays the
+// arrangement alone.
 #ifndef LINA_ENGINE_INTERNAL_SEQUENCER_HPP
 #define LINA_ENGINE_INTERNAL_SEQUENCER_HPP
 
 #include "lina/engine/internal/midi_outlet.hpp"
 #include "lina/engine/internal/note_player.hpp"
 #include "lina/engine/internal/sequence.hpp"
+#include "lina/engine/internal/session_control.hpp"
+#include "lina/engine/internal/session_pattern.hpp"
+#include "lina/engine/internal/slot_notes.hpp"
 
 #include <tracktion_engine/tracktion_engine.h>
 
@@ -63,6 +81,16 @@
 #include <vector>
 
 namespace lina::engine::internal {
+
+/// The MIDI clips in a track's slots, under one time map. Never changed once
+/// made.
+struct SessionContent {
+  TimeMap time;
+  /// Sorted by clip.
+  std::vector<SlotClipTiming> timings;
+  /// What each clip of `timings` plays, in the same order.
+  std::vector<std::shared_ptr<const SessionPattern>> patterns;
+};
 
 class SequencerPlugin final : public tracktion::Plugin {
 public:
@@ -95,8 +123,13 @@ public:
   // --- Main thread ---
 
   /// From the next block on, the track plays `clips`, worked out for
-  /// `sampleRate`.
-  void publish(std::vector<SequencedClip> clips, double sampleRate);
+  /// `sampleRate`, and has the slot clips of `session` (null for none).
+  void publish(std::vector<SequencedClip> clips, double sampleRate,
+               std::shared_ptr<const SessionContent> session = nullptr);
+  /// What was published last of the session; null for none.
+  [[nodiscard]] std::shared_ptr<const SessionContent> publishedSession() const;
+  /// The track's scheduler. attach() it before a graph holds the plugin.
+  [[nodiscard]] LaneDriver &lane() { return lane_; }
   /// What was published last; null before the first publication.
   [[nodiscard]] std::shared_ptr<const TrackSequence> published() const;
   /// Playback begins: the first playing block chases. Call while no graph
@@ -134,13 +167,14 @@ public:
 private:
   struct Publication {
     std::shared_ptr<const TrackSequence> sequence;
+    std::shared_ptr<const SessionContent> session;
     std::shared_ptr<MidiOutlet> outlet;
   };
 
   /// Publishes with a new outlet when `newOutlet` is set or the room asks
   /// for one.
   void publish(std::vector<SequencedClip> clips, double sampleRate,
-               bool newOutlet);
+               std::shared_ptr<const SessionContent> session, bool newOutlet);
   /// Frees the publications the audio thread does not read.
   void retire();
   /// Loads the current publication and marks it in use; null when there is
@@ -150,8 +184,38 @@ private:
   void play(const Publication &latest,
             const tracktion::PluginRenderContext &context,
             tracktion::MidiMessageArray &out) [[clang::nonblocking]];
-  /// The room a block's buffer needs for `sequence`.
-  [[nodiscard]] std::size_t roomFor(const TrackSequence &sequence) const;
+  /// What the track's scheduler made of a block: its plan, with the slot
+  /// clips and time map it was made from. All null for a publication
+  /// without session content.
+  struct Scheduled {
+    const LanePlan *plan{nullptr};
+    const SessionContent *session{nullptr};
+    const TimeMap *time{nullptr};
+  };
+
+  /// The block's messages, sent through a buffer of the outlet, or the
+  /// block dropped for want of room.
+  void send(const Publication &latest, const TrackSequence *sequence,
+            const SequencerBlock &block, const Scheduled &scheduled,
+            tracktion::MidiMessageArray &out) [[clang::nonblocking]];
+  /// The block, played from `latest` with the plan of the track's
+  /// scheduler.
+  void playPlan(const Publication &latest, const LanePlan &plan,
+                const TrackSequence *sequence, const SessionContent &session,
+                const TimeMap &time, const SequencerBlock &block,
+                tracktion::MidiMessageArray &out) [[clang::nonblocking]];
+  /// The most messages playPlan() sends.
+  [[nodiscard]] std::size_t
+  planBound(const LanePlan &plan, const TrackSequence *sequence,
+            const SessionContent &session, const TimeMap &time,
+            const SequencerBlock &block) const [[clang::nonblocking]];
+  /// Ends what `sounding_` sounds on `frame`.
+  void endCurrent(std::int64_t frame, const SequencerBlock &block,
+                  double sampleRate, tracktion::MidiMessageArray &out)
+      [[clang::nonblocking]];
+  /// The room a block's buffer needs for `sequence` and `session`.
+  [[nodiscard]] std::size_t roomFor(const TrackSequence &sequence,
+                                    const SessionContent *session) const;
   /// The newest publication's outlet, or null.
   [[nodiscard]] MidiOutlet *outlet() const;
 
@@ -173,6 +237,10 @@ private:
 
   // Audio thread, or main thread while no graph holds the plugin.
   NotePlayer player_;
+  SlotNotePlayer slots_;
+  /// What the track played last, whose notes a change of source ends.
+  LaneSource sounding_{LaneSource::Silence};
+  LaneDriver lane_;
 };
 
 } // namespace lina::engine::internal

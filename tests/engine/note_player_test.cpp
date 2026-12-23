@@ -7,11 +7,15 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "lina/engine/internal/note_player.hpp"
+#include "lina/engine/internal/slot_notes.hpp"
+#include "support/builders.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -324,4 +328,141 @@ TEST_CASE("the bound covers the worst a block can need", "[note-player]") {
   CHECK(player.bound(&sequence, playingBlock(1'001, 1'000)) == 1);
   // Not following on: an end for every note started, and the events.
   CHECK(player.bound(&sequence, playingBlock(1'200, 400)) == 2);
+}
+
+TEST_CASE("a later part of a block is played on its own frames, and stopping "
+          "ends everything on a frame of the block",
+          "[note-player]") {
+  const TrackSequence sequence = twoClips(1);
+  NotePlayer player;
+  // The arrangement taken up at 250, 50 frames into a block that began at
+  // 200: what it chases lands on frame 50 of the buffer.
+  CHECK(play(player, &sequence,
+             {.start = 250,
+              .length = 100,
+              .playing = true,
+              .starting = true,
+              .offset = 50}) == "on 60 v100 @50, on 62 v90 @50, off 62 @100, ");
+  te::MidiMessageArray out;
+  out.reserve(static_cast<int>(player.soundingCount()));
+  player.stop(out, 77, rate);
+  CHECK(text(out) == "off 60 @77, ");
+  CHECK(player.soundingCount() == 0);
+  // Nothing follows on: the next block plays only its own events, and ends
+  // nothing it did not start.
+  CHECK(play(player, &sequence, playingBlock(1'000, 10)) == "on 60 v50 @0, ");
+}
+
+namespace {
+
+using lina::model::LoopSettings;
+using lina::model::Tempo;
+using lina::model::TickPosition;
+using lina::model::testing::beat;
+using lina::model::testing::beats;
+using lina::model::testing::makeNote;
+
+/// Plays one stretch of a slot clip into a buffer that starts on frame
+/// `bufferStart`; checks that bound() was kept.
+std::string playSlot(SlotNotePlayer &player, const SessionPattern &pattern,
+                     const SlotStretch &stretch) {
+  const TimeMap time(Tempo{}, rate);
+  te::MidiMessageArray out;
+  const std::size_t bound = player.bound(pattern, stretch, time);
+  out.reserve(static_cast<int>(bound));
+  player.play(pattern, stretch, time, out);
+  CHECK(static_cast<std::size_t>(out.size()) <= bound);
+  return text(out);
+}
+
+/// A one-beat loop holding pitch 60 for half a beat and pitch 64 for the
+/// whole beat, which repeats on the next beat.
+SessionPattern loopingBeat(std::uint8_t velocity = 100) {
+  MidiClipContent clip;
+  clip.extent.length = beats(1);
+  clip.loop = LoopSettings{
+      .enabled = true,
+      .start = TickPosition(),
+      .length = beats(1),
+  };
+  clip.notes = {
+      makeNote(60, beat(0), {lina::model::ticksPerQuarter / 2}, velocity),
+      makeNote(64, beat(0), beats(1), velocity),
+  };
+  return SessionPattern(clip);
+}
+
+} // namespace
+
+TEST_CASE("a launched slot clip starts and ends its notes on their frames, "
+          "a note of a pitch ending where the next one starts",
+          "[note-player][slot-notes]") {
+  const SessionPattern pattern = loopingBeat();
+  SlotNotePlayer player;
+  player.begin(1);
+  // Launched on tick 0; a beat is 24000 frames. Messages are timed from the
+  // frame the buffer starts on.
+  CHECK(playSlot(player, pattern,
+                 {.from = 0,
+                  .to = 100,
+                  .bufferStart = 0,
+                  .launch = 0,
+                  .version = 1}) == "on 60 v100 @0, on 64 v100 @0, ");
+  CHECK(player.soundingCount() == 2);
+  CHECK(playSlot(player, pattern,
+                 {.from = 11'990,
+                  .to = 12'010,
+                  .bufferStart = 11'990,
+                  .launch = 0,
+                  .version = 1}) == "off 60 @10, ");
+  CHECK(playSlot(player, pattern,
+                 {.from = 23'990,
+                  .to = 24'010,
+                  .bufferStart = 23'990,
+                  .launch = 0,
+                  .version = 1}) ==
+        "on 60 v100 @10, off 64 @10, on 64 v100 @10, ");
+  te::MidiMessageArray out;
+  out.reserve(static_cast<int>(player.soundingCount()));
+  player.endAll(24'500, 24'010, rate, out);
+  CHECK(text(out) == "off 60 @490, off 64 @490, ");
+  CHECK(player.soundingCount() == 0);
+}
+
+TEST_CASE("after an edit of a playing slot clip, a note it no longer holds "
+          "ends on the playhead and a held one runs to its new end",
+          "[note-player][slot-notes]") {
+  const SessionPattern before = loopingBeat();
+  SlotNotePlayer player;
+  player.begin(1);
+  std::ignore = playSlot(
+      player, before,
+      {.from = 0, .to = 100, .bufferStart = 0, .launch = 0, .version = 1});
+  // Pitch 60 is gone; 64 is now a quarter long, so it ends at 6000.
+  MidiClipContent clip;
+  clip.extent.length = beats(1);
+  clip.loop = LoopSettings{
+      .enabled = true,
+      .start = TickPosition(),
+      .length = beats(1),
+  };
+  clip.notes = {makeNote(64, beat(0), {lina::model::ticksPerQuarter / 4}, 100)};
+  const SessionPattern after(clip);
+  CHECK(playSlot(player, after,
+                 {.from = 1'000,
+                  .to = 7'000,
+                  .bufferStart = 1'000,
+                  .launch = 0,
+                  .version = 2}) == "off 60 @0, off 64 @5000, ");
+  // Nothing was started under the playhead, and a stretch that begins
+  // after the notes' ends finds nothing to end.
+  CHECK(player.soundingCount() == 0);
+  player.reset();
+  CHECK(playSlot(player, after,
+                 {.from = 7'000,
+                  .to = 8'000,
+                  .bufferStart = 7'000,
+                  .launch = 0,
+                  .version = 3})
+            .empty());
 }

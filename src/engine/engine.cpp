@@ -5,6 +5,7 @@
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/engine_plugins.hpp"
 #include "lina/engine/internal/projection.hpp"
+#include "lina/engine/internal/session_control.hpp"
 #include "lina/engine/internal/system_devices.hpp"
 #include "lina/engine/internal/tracktion_access.hpp"
 
@@ -373,6 +374,27 @@ private:
   juce::String message_;
 };
 
+/// The boundaries of a launch quantisation: multiples of this many ticks;
+/// one tick for "none".
+std::int64_t gridTicks(model::LaunchQuantisation quantisation,
+                       const model::Project &project) {
+  const auto interval =
+      model::launchInterval(quantisation, project.timeSignature);
+  return interval.has_value() ? interval->ticks : 1;
+}
+
+/// The audio or MIDI track `track`, or std::invalid_argument.
+const model::Track &clipTrack(const model::Project &project,
+                              model::TrackId track) {
+  const auto found =
+      std::ranges::find(project.tracks, track, &model::Track::id);
+  if (found == project.tracks.end()) {
+    throw std::invalid_argument(
+        "the session needs an audio or MIDI track of the project");
+  }
+  return *found;
+}
+
 /// How many frames a render to a file holds in memory at a time.
 constexpr std::int64_t fileRenderChunkFrames = 65536;
 
@@ -381,7 +403,7 @@ constexpr std::int64_t fileRenderChunkFrames = 65536;
 struct Engine::Impl {
   explicit Impl(const EngineConfig &config)
       : storage(prepareStorageFolder(config.storageFolder)),
-        projection(devices),
+        projection(devices, session),
         engine(std::make_unique<FolderPropertyStorage>(storage), nullptr,
                std::make_unique<Behaviour>(std::max(1, config.audioThreads))),
         edit(createEdit(engine, storage)) {
@@ -389,6 +411,8 @@ struct Engine::Impl {
     plugins.createBuiltInType<internal::StripGainPlugin>();
     plugins.createBuiltInType<internal::PlaceholderPlugin>();
     plugins.createBuiltInType<internal::SequencerPlugin>();
+    plugins.createBuiltInType<internal::AudioPlayerPlugin>();
+    plugins.createBuiltInType<internal::SessionCuePlugin>();
     projection.attach(*edit);
   }
 
@@ -432,11 +456,23 @@ struct Engine::Impl {
   /// the std::logic_error thrown when there is none.
   [[nodiscard]] StreamFormat requireDevice(const char *caller) const;
   [[nodiscard]] bool hasManual() const { return hosted && !systemDevice; }
+  /// The transport plays and the system device, if open, has not failed.
+  [[nodiscard]] bool playing() const {
+    return edit->getTransport().isPlaying() && !callback.failed();
+  }
 
   class RenderDevice;
 
+  /// A request for `track` while the engine plays, or not, as now
+  /// (Engine::isPlaying()).
+  [[nodiscard]] internal::SessionControl::Post
+  request(model::TrackId track, internal::LaneAction action, model::ClipId clip,
+          std::int64_t grid) const;
+
   juce::File storage;
   internal::DeviceRegistry devices;
+  /// Read by the runner and the projection's players, so made before them.
+  internal::SessionControl session;
   /// The engine objects it holds are let go before the edit is destroyed
   /// (~Engine).
   internal::Projection projection;
@@ -445,7 +481,7 @@ struct Engine::Impl {
   /// The format of the hosted device while it is set up: the manual
   /// device's, the system device's or a render's.
   std::optional<StreamFormat> hosted;
-  internal::BlockRunner runner;
+  internal::BlockRunner runner{session};
   SystemCallback callback{runner};
   internal::SystemDeviceSource source;
   bool sourceChosen = false;
@@ -466,6 +502,10 @@ public:
     if (impl.systemDevice) {
       impl.detachSystem();
     }
+    // A render plays the arrangement alone and leaves the session as it
+    // was (Engine::renderOffline()). Only once the system device has
+    // stopped: until then its blocks play the session live.
+    impl.session.setRendering(true);
     impl.closeHosted();
     impl.openHosted(format, 0);
   }
@@ -479,6 +519,8 @@ private:
         : impl_(&impl), previous_(impl.hosted),
           latency_(impl.systemOpen ? impl.systemOpen->outputLatency : 0) {}
     ~Restore() {
+      // Before any device runs a block again.
+      impl_->session.setRendering(false);
       try {
         impl_->closeHosted();
         if (previous_) {
@@ -686,6 +728,22 @@ void Engine::Impl::start(const StreamFormat &format, std::int64_t startFrame) {
   runner.startRun(context->getNodePlayHead(), startFrame);
 }
 
+internal::SessionControl::Post
+Engine::Impl::request(model::TrackId track, internal::LaneAction action,
+                      model::ClipId clip, std::int64_t grid) const {
+  return {
+      .track = track,
+      .intent =
+          {
+              .serial = 0,
+              .action = action,
+              .clip = clip,
+              .gridTicks = grid,
+              .forNextStart = !playing(),
+          },
+  };
+}
+
 StreamFormat Engine::Impl::requireDevice(const char *caller) const {
   if (!hosted) {
     throw std::logic_error(std::string(caller) + " needs a device");
@@ -815,9 +873,7 @@ void Engine::stop() {
   impl_->edit->getTransport().stop(false, false);
 }
 
-bool Engine::isPlaying() const {
-  return impl_->edit->getTransport().isPlaying() && !impl_->callback.failed();
-}
+bool Engine::isPlaying() const { return impl_->playing(); }
 
 Playhead Engine::playhead() const {
   return impl_->runner.playhead(isPlaying());
@@ -933,6 +989,130 @@ Engine::renderToWavFile(const RenderRequest &request,
     return std::unexpected(cannotWrite(target, error.message()));
   }
   return {};
+}
+
+void Engine::launchClip(const model::Project &project, model::ClipId clip) {
+  requireMessageThread("Engine::launchClip");
+  const model::ClipLocation found = model::findClip(project, clip);
+  if (found.clip == nullptr || found.slot == nullptr) {
+    throw std::invalid_argument(
+        "Engine::launchClip needs a clip in a slot of the project");
+  }
+  const std::array posts{
+      impl_->request(found.track->id, internal::LaneAction::Launch, clip,
+                     gridTicks(found.clip->launchQuantisation.value_or(
+                                   project.launchQuantisation),
+                               project)),
+  };
+  impl_->session.post(posts);
+}
+
+void Engine::launchScene(const model::Project &project, model::SceneId scene) {
+  requireMessageThread("Engine::launchScene");
+  if (model::findScene(project, scene) == nullptr) {
+    throw std::invalid_argument(
+        "Engine::launchScene needs a scene of the project");
+  }
+  // Per-clip launch quantisation is ignored, so that the row starts
+  // together (doc 05, "Scenes", rule 1).
+  const std::int64_t grid = gridTicks(project.launchQuantisation, project);
+  // Every audio and MIDI track has a slot per scene, in scene order.
+  const auto index = static_cast<std::size_t>(
+      std::ranges::find(project.scenes, scene, &model::Scene::id) -
+      project.scenes.begin());
+  std::vector<internal::SessionControl::Post> posts;
+  posts.reserve(project.tracks.size());
+  for (const model::Track &track : project.tracks) {
+    const model::Slot &slot = track.slots.at(index);
+    posts.push_back(slot.clip.has_value()
+                        ? impl_->request(track.id, internal::LaneAction::Launch,
+                                         slot.clip->id, grid)
+                        : impl_->request(track.id, internal::LaneAction::Stop,
+                                         model::ClipId(), grid));
+  }
+  impl_->session.post(posts);
+}
+
+void Engine::stopTrack(const model::Project &project, model::TrackId track) {
+  requireMessageThread("Engine::stopTrack");
+  const std::array posts{
+      impl_->request(clipTrack(project, track).id, internal::LaneAction::Stop,
+                     model::ClipId(),
+                     gridTicks(project.launchQuantisation, project)),
+  };
+  impl_->session.post(posts);
+}
+
+void Engine::stopAllClips(const model::Project &project) {
+  requireMessageThread("Engine::stopAllClips");
+  const std::int64_t grid = gridTicks(project.launchQuantisation, project);
+  std::vector<internal::SessionControl::Post> posts;
+  posts.reserve(project.tracks.size());
+  for (const model::Track &track : project.tracks) {
+    posts.push_back(impl_->request(track.id, internal::LaneAction::Stop,
+                                   model::ClipId(), grid));
+  }
+  impl_->session.post(posts);
+}
+
+void Engine::backToArrangement(const model::Project &project,
+                               std::optional<model::TrackId> track) {
+  requireMessageThread("Engine::backToArrangement");
+  if (track) {
+    std::ignore = clipTrack(project, *track);
+  }
+  std::vector<internal::SessionControl::Post> posts;
+  for (const model::Track &each : project.tracks) {
+    if (!track || each.id == *track) {
+      posts.push_back(impl_->request(each.id,
+                                     internal::LaneAction::BackToArrangement,
+                                     model::ClipId(), 1));
+    }
+  }
+  impl_->session.post(posts);
+}
+
+std::uint64_t Engine::sessionRequests() const {
+  return impl_->session.latestSerial();
+}
+
+std::vector<TrackSession> Engine::sessionState() const {
+  std::vector<TrackSession> tracks;
+  if (!impl_->projection.isBuilt()) {
+    return tracks;
+  }
+  for (const auto &[id, entry] : impl_->projection.tracks()) {
+    // The scheduler is the sequencer's on a MIDI track and the cue
+    // plugin's on an audio track; a return track has none.
+    const internal::LaneDriver *driver = nullptr;
+    if (entry.sequencer != nullptr) {
+      driver = &entry.sequencer->lane();
+    } else if (entry.cues != nullptr) {
+      driver = &entry.cues->lane();
+    } else {
+      continue;
+    }
+    const internal::LaneState lane = driver->state();
+    TrackSession track{
+        .track = id,
+        .suspended = lane.suspended,
+        .playing = lane.playing,
+        .launchedAt = {lane.launchTick},
+        .queuedLaunch = std::nullopt,
+        .queuedStop = lane.queued == internal::LaneState::Queued::Stop,
+        .boundary = std::nullopt,
+        .remembered = lane.remembered,
+        .request = lane.seen,
+    };
+    if (lane.queued == internal::LaneState::Queued::Launch) {
+      track.queuedLaunch = lane.queuedClip;
+    }
+    if (lane.boundaryTick) {
+      track.boundary = model::TickPosition{*lane.boundaryTick};
+    }
+    tracks.push_back(track);
+  }
+  return tracks;
 }
 
 namespace internal {

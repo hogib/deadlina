@@ -22,7 +22,8 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
 | Qt 6.12 LTS (Core, Gui, Qml, Quick, QuickControls2, QuickTest) | System packages | Decided as a dependency |
 | Catch2 | System package if present, otherwise fetched by CMake at v3.16.1, pinned by commit | Approved in `CLAUDE.md` |
 | nlohmann/json | System package, 3.12 or newer; parsing only (doc 16) | Approved 2026-11-13 |
-| SoundTouch | Bundled with Tracktion Engine | Decided 2026-11-13 as the time-stretch backend |
+| SoundTouch | Bundled with Tracktion Engine | Decided 2026-11-13 as the time-stretch backend. LINA calls its time-domain stretcher and its tempo detector directly, declared in the namespace the engine compiles them into |
+| libsamplerate (2-clause BSD) | Bundled with Tracktion Engine | Approved 2026-12-06 for direct use: `lina_media` converts the sample rate of imported files with it (doc 07) |
 | ALSA library (libasound) | System package; JUCE links it too | Approved 2026-12-06 for direct use: `lina_engine` reads ALSA's device name hints to find the shared default output (doc 13, "Engine bring-up", item 8) |
 
 - JUCE and Tracktion compile once into a static library with their warnings silenced, and are
@@ -45,7 +46,8 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
   starts, and that check aborts on it. All other UBSan checks and ASan stay on for third-party
   code, and LINA's own code keeps every check.
 - Build options set for JUCE: web browser and curl off, JACK off for now, VST3 and LV2 hosting
-  on, LADSPA off. JUCE's application and plugin wrappers are not built.
+  on, LADSPA off, its MP3 decoder on (an import format, doc 07; FLAC and Ogg Vorbis are on by
+  default). JUCE's application and plugin wrappers are not built.
 - In debug builds JUCE assertions are routed through its logger, so that tests can fail when one
   fires. In release builds assertions are compiled out, and a test's "no assertion fired" check
   proves nothing there.
@@ -60,6 +62,16 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
     fails; its thread just ends. A lost device is noticed only by its blocks standing still.
   - JUCE 8.0.6's ALSA `open()` waits up to about 5 seconds, sleeping in steps of 5 ms, for the
     first callback of a device that does not start.
+- **Known third-party issues** (recorded 2026-12-07):
+  - SoundTouch's tempo detector (the version bundled with Tracktion v3.2.0) reads past its
+    buffer when picking the peak of material without a pulse, such as a drone; AddressSanitizer
+    found it. LINA takes the detector's correlation and picks the peak with its own code, which
+    keeps every index inside the window.
+  - SoundTouch's pitch stage designs a new filter, allocating, whenever the pitch changes, so
+    LINA does not use it and moves the pitch with its own resampler. Its stretcher reports 0
+    for its sequence and seek lengths in automatic mode; LINA works them out from the latency,
+    batch size and overlap it does report, to size the buffers and centre the timing (doc 13,
+    "The projection as built", 6).
 - Starting an engine with LV2 hosting on makes JUCE read every LV2 bundle installed on the
   machine. Engine tests point `HOME` at a scratch folder so the user's own plugins stay out; the
   system-wide LV2 folders cannot be redirected, so tests must not depend on what is found there.
@@ -139,6 +151,10 @@ reconsidered if its quality turns out not to be good enough.
 - `LINA_UPDATE_AUDIO_REFS=1` rewrites the reference audio and fails the test on purpose.
   `tests/audio-refs/tone.flac` was made with `flac --best` from a 0.25 second 1 kHz tone at
   48 kHz, 16 bit; JUCE's bundled FLAC encoder trips UBSan and is not used in tests.
+  `tone-44k.mp3` and `tone-44k.ogg` are 0.25 seconds of a 1 kHz sine at 44.1 kHz, stereo, made
+  with ffmpeg and encoded with LAME and libvorbis; the exact commands are in
+  `tests/media/import_test.cpp`. `follow-tempo.wav` and `projection-mix.wav` are written by the
+  tests themselves under `LINA_UPDATE_AUDIO_REFS=1`.
 - ThreadSanitizer: one suppression, in the engine tests' support code, for a write-only static
   inside JUCE's memory-mapped reader that two engines in one process both touch. The interface
   tests have their own file, `tests/ui/tsan-suppressions.txt`, for races TSan reports inside Qt
@@ -215,11 +231,12 @@ CMakeLists.txt  CMakePresets.json  .clang-format  .clang-tidy
 cmake/                               (CMake modules: third-party library, Qt, warnings, sanitizers)
 tools/                               (grid, flat, pawl: see "Tools")
 .github/workflows/ci.yml
-src/model/  src/format/  src/engine/  src/bridge/  src/ui/  src/app/
+src/model/  src/format/  src/media/  src/engine/  src/bridge/  src/ui/  src/app/
   <library>/include/lina/<library>/  (public headers)
   engine/internal/                   (headers for code inside the engine tier and its tests)
+  media/internal/                    (headers for code inside the media library and its tests)
 qml/
-tests/model/  tests/format/  tests/engine/  tests/bridge/  tests/ui/  tests/golden/
+tests/model/  tests/format/  tests/media/  tests/engine/  tests/bridge/  tests/ui/  tests/golden/
 tests/audio-refs/
   model/support/                     (command generator and change-set oracle, also for WP4)
   engine/support/                    (test instrument and effect, edit building, scratch folders)

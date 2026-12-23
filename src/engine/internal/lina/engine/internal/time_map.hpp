@@ -32,17 +32,35 @@ public:
   /// `sampleRate` must be positive.
   TimeMap(model::Tempo tempo, double sampleRate);
 
+  /// The same tempo at another rate, which must be positive; for the audio
+  /// thread, which cannot be handed an exception.
+  [[nodiscard]] TimeMap atRate(double sampleRate) const [[clang::nonblocking]] {
+    TimeMap other = *this;
+    other.sampleRate_ = sampleRate;
+    return other;
+  }
+
   [[nodiscard]] model::Tempo tempo() const { return tempo_; }
   [[nodiscard]] double sampleRate() const { return sampleRate_; }
 
   /// Seconds from the start of the arrangement, or the length in seconds of
   /// that many ticks.
-  [[nodiscard]] double seconds(std::int64_t ticks) const;
+  [[nodiscard]] double seconds(std::int64_t ticks) const [[clang::nonblocking]];
 
   /// The sample frame nearest to a tick; a tick exactly between two frames
   /// goes to the later one. Exact for a whole-number sample rate. For any
   /// other rate it is the rounded product of seconds() and the rate.
-  [[nodiscard]] std::int64_t frame(std::int64_t ticks) const;
+  [[nodiscard]] std::int64_t frame(std::int64_t ticks) const
+      [[clang::nonblocking]];
+
+  /// The first tick, not below zero, whose frame (frame()) is `frame` or
+  /// later. A tick lies on a frame in [from, to) exactly when it lies in
+  /// [firstTickFrom(from), firstTickFrom(to)). For a stretch of frames on
+  /// the audio thread: what lies in it is found in ticks, where the
+  /// document's times are. `frame` must be below horizonFrame() plus one
+  /// second.
+  [[nodiscard]] std::int64_t firstTickFrom(std::int64_t frame) const
+      [[clang::nonblocking]];
 
   /// The first frame the engine does not play (see horizonSeconds).
   [[nodiscard]] std::int64_t horizonFrame() const;

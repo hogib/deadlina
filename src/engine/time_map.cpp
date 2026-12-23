@@ -3,6 +3,7 @@
 
 #include "lina/engine/internal/wide_math.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -36,7 +37,7 @@ TimeMap::TimeMap(model::Tempo tempo, double sampleRate)
   }
 }
 
-double TimeMap::seconds(std::int64_t ticks) const {
+double TimeMap::seconds(std::int64_t ticks) const [[clang::nonblocking]] {
   const Wide numerator = Wide{ticks} * secondsNumerator;
   const Wide denominator = secondsDenominator(tempo_);
   // The whole seconds are exact; the remainder is below one second and its
@@ -47,7 +48,7 @@ double TimeMap::seconds(std::int64_t ticks) const {
          (static_cast<double>(rest) / static_cast<double>(denominator));
 }
 
-std::int64_t TimeMap::frame(std::int64_t ticks) const {
+std::int64_t TimeMap::frame(std::int64_t ticks) const [[clang::nonblocking]] {
   const double wholeRate = std::floor(sampleRate_);
   if (wholeRate != sampleRate_) {
     return static_cast<std::int64_t>(
@@ -57,6 +58,28 @@ std::int64_t TimeMap::frame(std::int64_t ticks) const {
       Wide{ticks} * secondsNumerator * static_cast<std::int64_t>(wholeRate);
   return static_cast<std::int64_t>(
       roundedQuotient(numerator, secondsDenominator(tempo_)));
+}
+
+std::int64_t TimeMap::firstTickFrom(std::int64_t frame) const
+    [[clang::nonblocking]] {
+  if (frame <= 0) {
+    return 0;
+  }
+  // A guess within a tick or so of the answer, from the inverse of frame():
+  // ticks = frames * 63 * hundredths / (25 * rate). The steps below make it
+  // exact against frame() itself, which is monotonic.
+  const double perFrame = static_cast<double>(secondsDenominator(tempo_)) /
+                          (static_cast<double>(secondsNumerator) * sampleRate_);
+  auto tick = static_cast<std::int64_t>(static_cast<double>(frame) * perFrame);
+  tick = std::max<std::int64_t>(tick, 0);
+  while (this->frame(tick) < frame) {
+    ++tick;
+  }
+  // Tick 0 is on frame 0, before `frame`: the step stops above it.
+  while (this->frame(tick - 1) >= frame) {
+    --tick;
+  }
+  return tick;
 }
 
 std::int64_t TimeMap::horizonFrame() const {

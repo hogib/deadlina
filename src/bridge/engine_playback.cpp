@@ -58,6 +58,75 @@ model::TickPosition tickOfFrame(std::int64_t frame, model::Tempo tempo,
   return {static_cast<std::int64_t>(roundedQuotient(numerator, denominator))};
 }
 
+model::TickPosition clipPosition(const model::Clip &clip,
+                                 std::int64_t elapsed) {
+  const std::int64_t contentStart = clip.extent.contentStart.ticks;
+  const std::int64_t loopEnd = clip.loop.start.ticks + clip.loop.length.ticks;
+  elapsed = std::max<std::int64_t>(elapsed, 0);
+  if (!clip.loop.enabled || contentStart >= loopEnd ||
+      contentStart + elapsed < loopEnd) {
+    return {contentStart + elapsed};
+  }
+  const std::int64_t intoLoop = contentStart + elapsed - loopEnd;
+  return {clip.loop.start.ticks + (intoLoop % clip.loop.length.ticks)};
+}
+
+namespace {
+
+/// What one slot shows, given its track's session state.
+SlotView slotView(const model::Slot &slot, const engine::TrackSession &state,
+                  std::optional<model::TickPosition> playhead) {
+  SlotView shown{
+      .slot = slot.id,
+      .state = SlotState::Empty,
+      .position = {},
+  };
+  if (!slot.clip.has_value()) {
+    return shown;
+  }
+  const model::ClipId clip = slot.clip->id;
+  // A launch waits for its boundary, also of the clip that plays.
+  if (state.queuedLaunch == clip) {
+    shown.state = SlotState::Queued;
+  } else if (state.playing != clip) {
+    shown.state = SlotState::Stopped;
+  } else if (state.queuedStop) {
+    shown.state = SlotState::Stopping;
+  } else {
+    shown.state = SlotState::Playing;
+  }
+  if (state.playing == clip && playhead) {
+    shown.position =
+        clipPosition(*slot.clip, playhead->ticks - state.launchedAt.ticks);
+  }
+  return shown;
+}
+
+} // namespace
+
+SessionView sessionView(const model::Project &project,
+                        const std::vector<engine::TrackSession> &tracks,
+                        std::optional<model::TickPosition> playhead) {
+  SessionView view;
+  for (const model::Track &track : project.tracks) {
+    const auto found =
+        std::ranges::find(tracks, track.id, &engine::TrackSession::track);
+    const engine::TrackSession state =
+        found != tracks.end() ? *found : engine::TrackSession{};
+    TrackSessionView column{
+        .track = track.id,
+        .suspended = state.suspended,
+        .slots = {},
+    };
+    view.anySuspended = view.anySuspended || state.suspended;
+    for (const model::Slot &slot : track.slots) {
+      column.slots.push_back(slotView(slot, state, playhead));
+    }
+    view.tracks.push_back(std::move(column));
+  }
+  return view;
+}
+
 EnginePlayback::EnginePlayback(engine::Engine &engine, QObject *parent)
     : QObject(parent), engine_(&engine) {
   timer_.setInterval(paceInterval);
@@ -81,6 +150,7 @@ void EnginePlayback::openSilentOutput(const engine::StreamFormat &format,
   stop();
   engine_->openManualDevice(format);
   sampleRate_ = rate;
+  blockSize_ = format.blockSize;
   clock_ = std::move(clock);
 }
 
@@ -166,6 +236,14 @@ void EnginePlayback::stop() {
   // the transport underneath is stopped all the same.
   if (hasOutput()) {
     engine_->stop();
+    settle();
+  }
+}
+
+void EnginePlayback::settle() {
+  if (engine_->hasManualDevice() && !engine_->isPlaying()) {
+    // The audio goes nowhere: see the header.
+    static_cast<void>(engine_->process(blockSize_));
   }
 }
 
@@ -227,6 +305,50 @@ bool EnginePlayback::noteFailure() {
   failureTold_ = true;
   loss_ = std::move(failure);
   return true;
+}
+
+void EnginePlayback::startForLaunch(const model::Project &project,
+                                    bool wasPlaying) {
+  if (!wasPlaying && hasOutput()) {
+    play(project, project.startMarker);
+  }
+}
+
+void EnginePlayback::launchClip(const model::Project &project,
+                                model::ClipId clip) {
+  const bool wasPlaying = engine_->isPlaying();
+  engine_->launchClip(project, clip);
+  startForLaunch(project, wasPlaying);
+}
+
+void EnginePlayback::launchScene(const model::Project &project,
+                                 model::SceneId scene) {
+  const bool wasPlaying = engine_->isPlaying();
+  engine_->launchScene(project, scene);
+  startForLaunch(project, wasPlaying);
+}
+
+void EnginePlayback::stopTrack(const model::Project &project,
+                               model::TrackId track) {
+  engine_->stopTrack(project, track);
+  settle();
+}
+
+void EnginePlayback::stopAllClips(const model::Project &project) {
+  engine_->stopAllClips(project);
+  settle();
+}
+
+void EnginePlayback::backToArrangement(const model::Project &project,
+                                       std::optional<model::TrackId> track) {
+  engine_->backToArrangement(project, track);
+  settle();
+}
+
+SessionView EnginePlayback::session(const model::Project &project) const {
+  const PlaybackState now = state(project);
+  return sessionView(project, engine_->sessionState(),
+                     now.playing ? std::optional(now.position) : std::nullopt);
 }
 
 std::optional<std::string> EnginePlayback::takeOutputLoss() {

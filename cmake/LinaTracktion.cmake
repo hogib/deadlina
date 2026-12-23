@@ -45,6 +45,10 @@ target_compile_definitions(lina_tracktion
     JUCE_PLUGINHOST_LV2=1
     JUCE_PLUGINHOST_LADSPA=0
     TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
+    # docs/design/07-audio-clips-and-tempo-sync.md, "Importing and displaying audio": MP3 is
+    # an import format (decided 2026-12-06). JUCE's own decoder; FLAC and Ogg Vorbis are on
+    # by default.
+    JUCE_USE_MP3AUDIOFORMAT=1
     # Failed JUCE assertions are written to juce::Logger, so that tests can fail on them.
     # Debug only: optimised builds compile assertions out, and turning them on there does not
     # build (Tracktion v3.2.0 asserts on a variable that exists only in debug builds,

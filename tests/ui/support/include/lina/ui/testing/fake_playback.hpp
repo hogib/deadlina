@@ -25,6 +25,15 @@ public:
   [[nodiscard]] bridge::PlaybackState
   state(const model::Project &project) const override;
   [[nodiscard]] std::optional<std::string> takeOutputLoss() override;
+  void launchClip(const model::Project &project, model::ClipId clip) override;
+  void launchScene(const model::Project &project,
+                   model::SceneId scene) override;
+  void stopTrack(const model::Project &project, model::TrackId track) override;
+  void stopAllClips(const model::Project &project) override;
+  void backToArrangement(const model::Project &project,
+                         std::optional<model::TrackId> track) override;
+  [[nodiscard]] bridge::SessionView
+  session(const model::Project &project) const override;
 
   // --- What the test sets ---
 
@@ -37,6 +46,8 @@ public:
   int projectFailures{0};
   /// Why the output was lost, until taken.
   std::optional<std::string> loss;
+  /// What session() gives.
+  bridge::SessionView sessionShown;
 
   // --- What the fake was told ---
 
@@ -50,6 +61,11 @@ public:
   bool playing{false};
   /// Every call of stop(), whether or not it was playing.
   int stops{0};
+  /// Every session request, in order, as text: "launch clip 7", "launch
+  /// scene 3", "stop track 2", "stop all", "back to arrangement 2", "back to
+  /// arrangement all". A launch while stopped also plays from the start
+  /// marker, as the engine's playback does.
+  std::vector<std::string> sessionRequests;
 };
 
 } // namespace lina::ui::testing

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <mutex>
 #include <span>
 #include <stdexcept>
@@ -24,6 +25,8 @@ struct FakeSoundSystem::State {
   int made = 0;
   /// The device that is open, if any; it says so itself.
   FakeDevice *open = nullptr;
+  /// What the last block run by a stop played.
+  AudioBuffer lastBlockBeforeStop;
 };
 
 /// An output device of the fake. Holds the shared state so that it may
@@ -112,6 +115,9 @@ public:
     juce::AudioIODeviceCallback *previous = nullptr;
     {
       const std::scoped_lock lock(state_->mutex);
+      if (spec_.blockOnStop > 0 && callback_ != nullptr) {
+        runLastBlock();
+      }
       previous = std::exchange(callback_, nullptr);
     }
     if (previous != nullptr) {
@@ -156,6 +162,10 @@ public:
   }
 
 private:
+  /// One callback of FakeDeviceSpec::blockOnStop frames, kept in the state.
+  /// Called with the state's mutex held.
+  void runLastBlock();
+
   std::shared_ptr<FakeSoundSystem::State> state_;
   FakeDeviceSpec spec_;
   double sampleRate_ = 0.0;
@@ -244,6 +254,21 @@ struct Outputs {
 
 } // namespace
 
+void FakeDevice::runLastBlock() {
+  Outputs outputs(spec_, spec_.blockOnStop);
+  callback_->audioDeviceIOCallbackWithContext(
+      nullptr, 0, outputs.pointers.data(),
+      static_cast<int>(outputs.pointers.size()), spec_.blockOnStop, {});
+  AudioBuffer &last = state_->lastBlockBeforeStop;
+  last.sampleRate = sampleRate_;
+  last.channels.assign(
+      outputs.channels.begin(),
+      std::next(outputs.channels.begin(),
+                std::min<std::ptrdiff_t>(
+                    Engine::outputChannelCount,
+                    static_cast<std::ptrdiff_t>(outputs.channels.size()))));
+}
+
 FakeSoundSystem::FakeSoundSystem(std::vector<FakeDeviceSpec> devices)
     : state_(std::make_shared<State>()) {
   state_->specs = std::move(devices);
@@ -295,6 +320,11 @@ std::optional<FakeSoundSystem::Opened> FakeSoundSystem::opened() const {
 int FakeSoundSystem::devicesMade() const {
   const std::scoped_lock lock(state_->mutex);
   return state_->made;
+}
+
+AudioBuffer FakeSoundSystem::lastBlockBeforeStop() const {
+  const std::scoped_lock lock(state_->mutex);
+  return state_->lastBlockBeforeStop;
 }
 
 std::vector<std::vector<float>> FakeSoundSystem::runCallback(int frames) {

@@ -25,48 +25,6 @@ std::int64_t fromWord(std::uint64_t word) [[clang::nonblocking]] {
 
 } // namespace
 
-void Seqlock::beginStore() [[clang::nonblocking]] {
-  sequence_.store(sequence_.load(std::memory_order_relaxed) + 1,
-                  std::memory_order_relaxed);
-  std::atomic_thread_fence(std::memory_order_release);
-}
-
-void Seqlock::endStore() [[clang::nonblocking]] {
-  sequence_.store(sequence_.load(std::memory_order_relaxed) + 1,
-                  std::memory_order_release);
-}
-
-void Seqlock::store(const Words &words) [[clang::nonblocking]] {
-  beginStore();
-  for (std::size_t index = 0; index < words.size(); ++index) {
-    words_.at(index).store(words.at(index), std::memory_order_relaxed);
-  }
-  endStore();
-}
-
-std::optional<Seqlock::Words> Seqlock::tryLoad() const [[clang::nonblocking]] {
-  Words words{};
-  const std::uint64_t before = sequence_.load(std::memory_order_acquire);
-  for (std::size_t index = 0; index < words.size(); ++index) {
-    words.at(index) = words_.at(index).load(std::memory_order_relaxed);
-  }
-  std::atomic_thread_fence(std::memory_order_acquire);
-  const std::uint64_t after = sequence_.load(std::memory_order_relaxed);
-  // Whole: no write began or ended in between, and none was under way.
-  if (((before ^ after) | (before & 1U)) != 0) {
-    return std::nullopt;
-  }
-  return words;
-}
-
-Seqlock::Words Seqlock::load() const [[clang::nonblocking]] {
-  for (;;) {
-    if (const auto words = tryLoad()) {
-      return *words;
-    }
-  }
-}
-
 void BlockRunner::attach(tracktion::HostedAudioDeviceInterface &host,
                          int blockSize, std::int64_t outputLatency) {
   host_ = &host;
@@ -109,6 +67,7 @@ void BlockRunner::runBlock(std::span<float *const, channelCount> channels,
   if (const auto request = requested_.tryLoad()) {
     request_ = *request;
   }
+  session_->beginBlock();
   juce::AudioBuffer<float> block(channels.data(), channelCount, frames);
   // The hosted device hands its MIDI output back in this buffer; none of it
   // is meant as the next block's input.

@@ -4,6 +4,7 @@
 
 #include "lina/engine/audio_buffer.hpp"
 #include "lina/engine/project_report.hpp"
+#include "lina/engine/session.hpp"
 #include "lina/model/change_set.hpp"
 #include "lina/model/project.hpp"
 
@@ -165,10 +166,14 @@ public:
   ///
   /// What is played of a document: the tempo, audio, MIDI and return tracks
   /// and the master with volume, pan, mute, solo and sends, devices whose
-  /// plugin the engine knows (any other passes its input through), and
-  /// arrangement clips. Audio clips play at the speed of their file,
-  /// whether or not they ask to follow the tempo. Session clips, automation
-  /// and controller data are not played yet.
+  /// plugin the engine knows (any other passes its input through),
+  /// arrangement clips, and clips in slots when they are launched
+  /// (launchClip()). Audio clips are played by LINA's own audio player,
+  /// following the tempo as they ask (stretched, repitched, transposed),
+  /// with short fades at their edges and crossfades at loop joins that step
+  /// (docs/design/06 and 07); an audio clip in a slot is cued to it by the
+  /// track's session scheduler. Automation and controller data are not
+  /// played yet.
   ///
   /// With a device open, the playback graph is brought up to date before
   /// this returns, as after applyChanges().
@@ -206,10 +211,10 @@ public:
   /// not throw, until a failure leaves the engine without one.
   [[nodiscard]] bool hasProject() const;
 
-  /// The media references of arrangement clips whose file is not as the
-  /// document says: missing, not audio, in a format that is not played, or
-  /// at another sample rate than the reference states. A file is looked at
-  /// when a clip first uses its path, not again later.
+  /// The media references of audio clips, in the arrangement and in slots,
+  /// whose file is not as the document says: missing, not audio, in a format
+  /// that is not played, or at another sample rate than the reference states. A
+  /// file is looked at when a clip first uses its path, not again later.
   [[nodiscard]] std::vector<MediaReport> mediaProblems() const;
 
   /// The MIDI clips of the arrangement that would play more notes than the
@@ -346,6 +351,11 @@ public:
   /// `startFrame`: a note that is held across it starts again there, and the
   /// tail of a delay or reverb fed before it is absent.
   ///
+  /// A render ignores the session: it plays the arrangement of every track,
+  /// as if no slot clip were playing and no track had been taken over, and
+  /// leaves the session's state as it was (remembered clips, suspended
+  /// tracks, waiting requests). Decided 2026-12-07.
+  ///
   /// Works with and without a device open, of either kind, and whatever its
   /// format is. Afterwards playback is stopped. A manual device that was
   /// open is open again with its own format, as after openManualDevice(): a
@@ -370,6 +380,69 @@ public:
   [[nodiscard]] std::expected<void, std::string>
   renderToWavFile(const RenderRequest &request,
                   const std::filesystem::path &file);
+
+  // --- The session (docs/design/05-session-workflow.md) ---
+  //
+  // Requests to launch and stop slot clips. Each is posted to the audio
+  // thread and taken by the first block that runs after it; none waits for
+  // it. `project` is the document as it is now, as the engine was last given
+  // it (setProject(), applyChanges()); launch quantisation and the time
+  // signature are read from it. A request names objects of the document; one
+  // that is not there, or of the wrong kind, throws std::invalid_argument.
+  //
+  // While the transport plays, a launch or stop takes effect on the first
+  // launch boundary at or after the first frame of the block that takes it:
+  // a multiple of the launch quantisation interval from the start of the
+  // arrangement, under the time signature (docs/design/04, "Quantisation
+  // grids"). The boundary is kept in ticks: a change of tempo before it
+  // moves it with the music. While the transport is stopped, a request is
+  // about the next start: a launch makes its clip start on the first frame
+  // played, a stop forgets the clip that would (doc 05, "Transport stop and
+  // restart"). Starting the transport for a launch made while stopped (doc
+  // 05, "Launching and stopping", rule 7) is for the caller.
+  //
+  // Audio and MIDI tracks take requests by the same rules; return tracks
+  // and the master have no slots.
+
+  /// Launches a clip in a slot, on its own launch quantisation or the
+  /// project's. Launching the clip that is queued changes nothing; launching
+  /// the clip that plays starts it again.
+  void launchClip(const model::Project &project, model::ClipId clip);
+
+  /// Launches every clip in the scene's row on one boundary of the
+  /// project's launch quantisation; tracks whose slot in the scene is empty
+  /// stop (doc 05, "Scenes"). One request for every track, taken by all of
+  /// them in the same block.
+  void launchScene(const model::Project &project, model::SceneId scene);
+
+  /// Stops the clip that plays on an audio or MIDI track at the next
+  /// boundary of the project's launch quantisation, and cancels a queued
+  /// launch at once.
+  void stopTrack(const model::Project &project, model::TrackId track);
+
+  /// stopTrack() for every audio and MIDI track, in one request. While
+  /// stopped, nothing starts again with the transport.
+  void stopAllClips(const model::Project &project);
+
+  /// Hands one track (or with no track, every track) back to its
+  /// arrangement, at once: the clip that plays stops and the arrangement
+  /// plays from where the playhead is (doc 05, "Session and arrangement on
+  /// the same track", rule 4).
+  void backToArrangement(const model::Project &project,
+                         std::optional<model::TrackId> track);
+
+  /// The number of the latest session request; 0 before the first. Every
+  /// request up to it has reached a track once its TrackSession::request is
+  /// at least that.
+  [[nodiscard]] std::uint64_t sessionRequests() const;
+
+  /// The session state of every audio and MIDI track, in order of
+  /// identity, as the audio thread last left it, cheap enough for every
+  /// frame of the interface. It is read through seqlocks: the read retries
+  /// while a block writes a track's state, and the audio thread never waits
+  /// for it. Empty without a project. A track changes only when blocks run:
+  /// on the manual device, when process() is called.
+  [[nodiscard]] std::vector<TrackSession> sessionState() const;
 
 private:
   friend struct internal::TracktionAccess;

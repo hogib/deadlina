@@ -39,6 +39,8 @@
 #define LINA_ENGINE_INTERNAL_BLOCK_RUNNER_HPP
 
 #include "lina/engine/engine.hpp"
+#include "lina/engine/internal/seqlock.hpp"
+#include "lina/engine/internal/session_control.hpp"
 
 #include <tracktion_engine/tracktion_engine.h>
 #include <tracktion_graph/tracktion_graph.h>
@@ -52,35 +54,16 @@
 
 namespace lina::engine::internal {
 
-/// Four 64-bit words that one thread writes and another reads, always all
-/// four from the same write. One writer at a time. Writing never waits.
-/// tryLoad() never waits either: it gives nothing while a write is under
-/// way, which is what the device's thread uses. load() tries until it gets
-/// a whole write; only the message thread uses it.
-class Seqlock {
-public:
-  using Words = std::array<std::uint64_t, 4>;
-
-  void store(const Words &words) [[clang::nonblocking]];
-  [[nodiscard]] std::optional<Words> tryLoad() const [[clang::nonblocking]];
-  [[nodiscard]] Words load() const [[clang::nonblocking]];
-
-  /// store() is beginStore(), the words, endStore(). Apart, they let a test
-  /// hold a write open, as a writer that is preempted half-way does.
-  void beginStore() [[clang::nonblocking]];
-  void endStore() [[clang::nonblocking]];
-
-private:
-  std::atomic<std::uint64_t> sequence_{0};
-  std::array<std::atomic<std::uint64_t>, 4> words_{};
-};
-
 /// Runs the engine's blocks for whichever device is open and keeps the
 /// playhead. Set up and taken down on the message thread while no device
 /// thread calls it.
 class BlockRunner {
 public:
   static constexpr int channelCount = Engine::outputChannelCount;
+
+  /// Every block takes the newest session requests of `session` before the
+  /// playback graph runs (session_control.hpp).
+  explicit BlockRunner(SessionControl &session) : session_(&session) {}
 
   /// Blocks go through `host` from now on, at most `blockSize` frames each
   /// (larger ones are split), and the audible frame lags the processed one
@@ -124,6 +107,7 @@ private:
   void copyOut(std::span<float *const> outputs, int offset, int frames,
                bool mute) const [[clang::nonblocking]];
 
+  SessionControl *session_;
   tracktion::HostedAudioDeviceInterface *host_ = nullptr;
   int blockSize_ = 0;
   std::int64_t outputLatency_ = 0;

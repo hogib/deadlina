@@ -435,3 +435,223 @@ TEST_CASE("a system output refused for its format leaves the output that was "
   }
   CHECK(environment.assertions.count() == 0);
 }
+
+namespace {
+
+/// A document with one MIDI track, one audio track and two scenes; the MIDI
+/// track has a looping clip in the first scene's slot.
+struct SessionDocument {
+  SessionDocument() : clip(setUp()) {}
+
+  [[nodiscard]] model::TrackId midi() const {
+    return document.project().tracks.at(0).id;
+  }
+  [[nodiscard]] model::SceneId first() const {
+    return document.project().scenes.at(0).id;
+  }
+
+  model::ChangeSet perform(const model::Command &command) {
+    const auto changes = document.perform("test", command);
+    REQUIRE(changes.has_value());
+    return changes.value_or(model::ChangeSet{});
+  }
+
+  model::Document document;
+  model::ClipId clip;
+
+private:
+  model::ClipId setUp() {
+    perform(model::AddScene{.name = "one", .index = 0});
+    perform(model::AddScene{.name = "two", .index = 1});
+    perform(model::AddTrack{
+        .kind = model::TrackKind::Midi,
+        .name = "midi",
+        .index = 0,
+    });
+    perform(model::AddTrack{
+        .kind = model::TrackKind::Audio,
+        .name = "audio",
+        .index = 1,
+    });
+    model::Clip added;
+    added.extent.length = {4 * quarter};
+    added.loop = {.enabled = true, .start = {quarter}, .length = {2 * quarter}};
+    added.content = model::MidiContent{};
+    const auto changes = perform(model::AddClip{
+        .container = document.project().tracks.at(0).slots.at(0).id,
+        .clip = added,
+    });
+    return changes.firstAdded<model::ObjectKind::Clip>().value_or(
+        model::ClipId{});
+  }
+};
+
+} // namespace
+
+TEST_CASE("where in its content a slot clip plays, from its launch",
+          "[bridge][session]") {
+  model::Clip clip;
+  clip.extent.length = {4 * quarter};
+  clip.extent.contentStart = {quarter / 2};
+  clip.loop = {.enabled = true, .start = {quarter}, .length = {2 * quarter}};
+  using lina::bridge::clipPosition;
+  CHECK(clipPosition(clip, -10) == model::TickPosition{quarter / 2});
+  CHECK(clipPosition(clip, quarter) == model::TickPosition{(3 * quarter) / 2});
+  // At the loop end it comes round to the loop start, and so on.
+  CHECK(clipPosition(clip, (5 * quarter) / 2) == model::TickPosition{quarter});
+  CHECK(clipPosition(clip, ((5 * quarter) / 2) + (2 * quarter) + 7) ==
+        model::TickPosition{quarter + 7});
+  // A content start at or behind the loop end runs straight on, as with
+  // the loop off.
+  clip.extent.contentStart = {3 * quarter};
+  CHECK(clipPosition(clip, 9 * quarter) == model::TickPosition{12 * quarter});
+  clip.extent.contentStart = {quarter / 2};
+  clip.loop.enabled = false;
+  CHECK(clipPosition(clip, 9 * quarter) ==
+        model::TickPosition{(quarter / 2) + (9 * quarter)});
+}
+
+TEST_CASE("what a slot shows follows the engine's session state",
+          "[bridge][session]") {
+  const SessionDocument session;
+  const model::Project &project = session.document.project();
+  const auto slotOf = [&](const lina::bridge::SessionView &view, int track,
+                          int scene) {
+    return view.tracks.at(static_cast<std::size_t>(track))
+        .slots.at(static_cast<std::size_t>(scene));
+  };
+  using lina::bridge::SlotState;
+  using lina::engine::TrackSession;
+  // Nothing from the engine: clips are stopped, empty slots empty.
+  auto view = lina::bridge::sessionView(project, {}, std::nullopt);
+  REQUIRE(view.tracks.size() == 2);
+  CHECK(view.tracks.at(0).track == session.midi());
+  CHECK(slotOf(view, 0, 0).state == SlotState::Stopped);
+  CHECK(slotOf(view, 0, 0).slot == project.tracks.at(0).slots.at(0).id);
+  CHECK(slotOf(view, 0, 1).state == SlotState::Empty);
+  CHECK(slotOf(view, 1, 0).state == SlotState::Empty);
+  CHECK(!view.anySuspended);
+
+  TrackSession state{
+      .track = session.midi(),
+      .suspended = false,
+      .playing = std::nullopt,
+      .launchedAt = model::TickPosition(),
+      .queuedLaunch = session.clip,
+      .queuedStop = false,
+      .boundary = model::TickPosition{4 * quarter},
+      .remembered = std::nullopt,
+      .request = 1,
+  };
+  view = lina::bridge::sessionView(project, {state}, model::TickPosition{100});
+  CHECK(slotOf(view, 0, 0).state == SlotState::Queued);
+  CHECK(!slotOf(view, 0, 0).position.has_value());
+
+  state.queuedLaunch.reset();
+  state.playing = session.clip;
+  state.launchedAt = {4 * quarter};
+  state.suspended = true;
+  view = lina::bridge::sessionView(project, {state},
+                                   model::TickPosition{(5 * quarter) + 3});
+  CHECK(slotOf(view, 0, 0).state == SlotState::Playing);
+  CHECK(slotOf(view, 0, 0).position == model::TickPosition{quarter + 3});
+  CHECK(view.tracks.at(0).suspended);
+  CHECK(!view.tracks.at(1).suspended);
+  CHECK(view.anySuspended);
+  // Stopped transport: no position.
+  view = lina::bridge::sessionView(project, {state}, std::nullopt);
+  CHECK(!slotOf(view, 0, 0).position.has_value());
+
+  state.queuedStop = true;
+  view = lina::bridge::sessionView(project, {state}, model::TickPosition{0});
+  CHECK(slotOf(view, 0, 0).state == SlotState::Stopping);
+
+  // Launched again while it plays: queued for its boundary, still showing
+  // where it is.
+  state.queuedStop = false;
+  state.queuedLaunch = session.clip;
+  view = lina::bridge::sessionView(project, {state},
+                                   model::TickPosition{(5 * quarter) + 3});
+  CHECK(slotOf(view, 0, 0).state == SlotState::Queued);
+  CHECK(slotOf(view, 0, 0).position == model::TickPosition{quarter + 3});
+}
+
+TEST_CASE("launching while stopped starts the transport at the start marker, "
+          "and the session shows what the engine plays",
+          "[bridge][session]") {
+  const Environment environment("bridge-session");
+  {
+    lina::engine::Engine engine({.storageFolder = environment.scratch / "e"});
+    EnginePlayback playback(engine);
+    SessionDocument session;
+    session.perform(model::SetProjectProperty{
+        model::StartMarkerValue{model::TickPosition{quarter}},
+    });
+    const model::Project &project = session.document.project();
+    playback.setProject(project, environment.scratch);
+    const auto slot = [&] {
+      return playback.session(project).tracks.at(0).slots.at(0);
+    };
+
+    // Without an output a launch is posted, and nothing starts.
+    playback.launchClip(project, session.clip);
+    CHECK(!playback.state(project).playing);
+    playback.stopAllClips(project);
+
+    std::chrono::nanoseconds now{0};
+    playback.openSilentOutput({.sampleRate = 48000.0, .blockSize = 512},
+                              [&now] { return now; });
+    playback.launchClip(project, session.clip);
+    CHECK(playback.state(project) ==
+          PlaybackState{.playing = true, .position = {quarter}});
+    playback.advance(12'000);
+    CHECK(slot().state == lina::bridge::SlotState::Playing);
+    CHECK(slot().position == model::TickPosition{quarter / 2});
+    CHECK(playback.session(project).anySuspended);
+
+    // While playing, a launch does not start the transport again.
+    playback.launchScene(project, session.first());
+    playback.advance(512);
+    CHECK(playback.state(project).position ==
+          tickOfFrame(24'000 + 12'000 + 512, project.tempo, 48'000));
+    playback.stopTrack(project, session.midi());
+    playback.advance(512);
+    CHECK(slot().state == lina::bridge::SlotState::Stopping);
+    // The stop takes effect on the next bar, at frame 96000.
+    playback.advance(60'000);
+    CHECK(slot().state == lina::bridge::SlotState::Stopped);
+    CHECK(playback.session(project).tracks.at(0).suspended);
+    playback.backToArrangement(project, session.midi());
+    playback.advance(512);
+    CHECK(!playback.session(project).anySuspended);
+    playback.backToArrangement(project, std::nullopt);
+
+    // A scene while stopped starts the transport too. Stopped, the slot
+    // shows no progress.
+    playback.stop();
+    CHECK(!slot().position.has_value());
+    playback.launchScene(project, session.first());
+    CHECK(playback.state(project).playing);
+    playback.advance(512);
+    CHECK(slot().state == lina::bridge::SlotState::Playing);
+
+    // Stopping the transport stops the clip (doc 05, "Transport stop and
+    // restart", rule 1), and that shows at once; the track stays taken
+    // over.
+    playback.stop();
+    CHECK(playback.state(project) == PlaybackState{});
+    CHECK(slot().state == lina::bridge::SlotState::Stopped);
+    CHECK(playback.session(project).tracks.at(0).suspended);
+    // A request made while stopped shows at once too.
+    playback.backToArrangement(project, session.midi());
+    CHECK(!playback.session(project).anySuspended);
+    playback.stopTrack(project, session.midi());
+    playback.stopAllClips(project);
+    // Nothing is remembered any more: the transport starts silent there.
+    playback.play(project, {});
+    playback.advance(512);
+    CHECK(slot().state == lina::bridge::SlotState::Stopped);
+    playback.closeOutput();
+  }
+  CHECK(environment.assertions.count() == 0);
+}

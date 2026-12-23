@@ -31,12 +31,15 @@ lina_add_engine_test(lina_engine_render_test engine_render_test.cpp)
 # tested without an engine.
 lina_add_catch_test(lina_engine_unit_tests
   SOURCES
-    audio_parts_test.cpp
+    audio_plan_test.cpp
+    sinc_kernel_test.cpp
     midi_events_test.cpp
     midi_outlet_test.cpp
     mixing_test.cpp
     note_player_test.cpp
     sequence_test.cpp
+    session_lane_test.cpp
+    session_pattern_test.cpp
     system_devices_test.cpp
     time_map_test.cpp
   LIBRARIES lina::engine_internals lina::model_test_support)
@@ -51,9 +54,12 @@ endfunction()
 lina_add_projection_test(lina_projection_test projection_test.cpp)
 lina_add_projection_test(lina_projection_midi_test projection_midi_test.cpp)
 lina_add_projection_test(lina_projection_audio_test projection_audio_test.cpp)
+lina_add_projection_test(lina_projection_player_test projection_player_test.cpp)
 lina_add_projection_test(lina_projection_mixer_test projection_mixer_test.cpp)
 lina_add_projection_test(lina_projection_live_test projection_live_test.cpp)
 lina_add_projection_test(lina_projection_sequencer_test projection_sequencer_test.cpp)
+lina_add_projection_test(lina_projection_session_test projection_session_test.cpp)
+lina_add_projection_test(lina_projection_session_audio_test projection_session_audio_test.cpp)
 
 # The engine on a system device of a fake sound system, and the playhead.
 lina_add_projection_test(lina_engine_system_device_test engine_system_device_test.cpp)

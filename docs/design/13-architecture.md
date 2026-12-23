@@ -36,13 +36,15 @@ Each is a separate CMake target. An arrow means "may include headers of".
 ```
 lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──► lina_model
                 │             │                              ▲
-                └─────────────┴──────────────► lina_format ──┘
+                ├─────────────┴──────────────► lina_format ──┤
+                └────────────► lina_media ──► lina_format ───┘
 ```
 
 | Library | Contains | May use | Must not use |
 |---|---|---|---|
 | `lina_model` | Document types, exact musical time, identities, commands, undo, change sets | C++23 standard library | Qt, JUCE, Tracktion |
 | `lina_format` | Reading and writing the project document, migrations (doc 16) | `lina_model`, a JSON parser | Qt, JUCE, Tracktion |
+| `lina_media` | Importing audio files (decoding, sample-rate conversion), waveform overviews and tempo estimates, run on a worker; adding an imported file to the document by command | `lina_model`, `lina_format`, Tracktion and JUCE linked privately (their decoders, the bundled libsamplerate and SoundTouch's tempo detector) | Qt; Tracktion or JUCE types in its public headers |
 | `lina_engine` | Projection into a Tracktion edit, transport and launch control, recording, rendering, plugin hosting, engine-state snapshots | `lina_model`, Tracktion, JUCE | Qt |
 | `lina_bridge` | Event-loop integration; the interface's view of the engine (`Playback`, `EnginePlayback`) | `lina_model`, `lina_engine`'s public headers, Qt | Tracktion or JUCE types in any header QML can see |
 | `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance), QML and custom scene-graph items | `lina_bridge`, `lina_model`, `lina_format`, Qt Quick | Tracktion, JUCE |
@@ -71,7 +73,7 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 | Main | Qt event loop, which also serves as JUCE's message thread. All document mutation, all Tracktion edit mutation, QML | Nothing here may block for more than a few milliseconds |
 | Qt render | Scene-graph rendering. Reads item state during the sync phase while the main thread is blocked | Never touches the engine |
 | Audio (several) | The sound device's own thread, which runs Tracktion's node graph, and Tracktion's helper threads: playback, plugins, launch timing | No allocation, locks, I/O or logging (`CLAUDE.md`); never touches the document |
-| Workers | Waveform overviews, tempo detection, file copying and hashing, writing saves and recovery copies | Deliver results to the main thread; never mutate the document themselves |
+| Workers | Imports, waveform overviews, tempo detection, file copying and hashing, writing saves and recovery copies; loading the pages of mapped audio files before playback reads them | Deliver results to the main thread; never mutate the document themselves |
 | Recording writer | Writes incoming audio to disk | Tracktion's own |
 
 - **One event loop.** Qt owns it. JUCE's file descriptors are watched with Qt socket notifiers,
@@ -123,11 +125,11 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
    edit built from scratch from the resulting document. This is checked in tests for randomly
    generated command sequences.
 4. Tracktion's own undo manager and file saving are not used.
-5. Policies the engine leaves to the application live here, on top of its launch handles for
-   audio clips; MIDI clips are played and launched by LINA's own sequencer (open question 2): one
-   clip per track, scene launch with empty slots stopping, "stop all", the relaunch set, launch
-   boundaries computed in ticks, rounding record length to quantisation, return-track and send
-   bookkeeping, exclusive solo.
+5. Policies the engine leaves to the application live here. LINA plays and launches every clip
+   itself, MIDI and audio (decided 2026-12-06; "The projection as built", 3, 6 and 10), and
+   Tracktion's launch handles are not used: one clip per track, scene launch with empty slots
+   stopping, "stop all", the relaunch set, launch boundaries computed in ticks, rounding record
+   length to quantisation, return-track and send bookkeeping, exclusive solo.
 6. **What flows back, and how:**
    - *Engine state* (playhead, slot states, meters, dropout count, total compensated delay) is
      published as snapshots and atomics that the interface polls once per frame.
@@ -153,8 +155,9 @@ Built 2026-11-19, ahead of the projection.
    the target, checked, and renamed over it. A failure leaves an existing file untouched.
 4. **Changing the edit while playing.** After the edit is changed, one call rebuilds the
    playback graph at once and playback continues; sounding notes and plugin state carry across.
-   Tracktion's own route for this runs off a timer and is not used. Edits of MIDI notes and
-   clips and of the mixer rebuild nothing ("The projection as built", 1 and 3).
+   Tracktion's own route for this runs off a timer and is not used. Edits of notes, of clips
+   (MIDI or audio, in the arrangement or in slots), of scenes and of the mixer, and launching,
+   rebuild nothing ("The projection as built", 1, 3, 6 and 10).
 5. **Errors.** Mistakes by the caller (wrong thread, no device, bad format or range) throw.
    Failures of the outside world (files, a sound device that cannot be opened) are returned as
    values.
@@ -209,19 +212,19 @@ Built 2026-11-19, ahead of the projection.
 
 ## The projection as built
 
-Built 2026-11-22. Scope so far: tempo, tracks, arrangement clips (MIDI clips played by LINA's
-own sequencer, audio clips at file speed), volume, pan, mute, solo, sends and returns, and
-devices through a registry that plugin hosting will fill. The time signature is not projected:
-nothing in the engine needs it, so Tracktion's stays at 4/4 and hosted plugins that read the
-host's bar position see 4/4. Not projected yet: session slots and launching, automation,
-controller data, the loop range and start marker, arm, monitoring and inputs, follow-tempo and
-transposition, edge fades and loop-join crossfades. Change sets that touch those are ignored
-safely.
+Built 2026-11-22; audio clips by LINA's own player and the session added 2026-12-07. Scope so
+far: tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's
+own sequencer, audio clips by its own audio player), launching, scenes, stop and back to
+arrangement, volume, pan, mute, solo, sends and returns, and devices through a registry that
+plugin hosting will fill. The time signature is not projected: nothing in the engine needs it,
+so Tracktion's stays at 4/4 and hosted plugins that read the host's bar position see 4/4. Not
+projected yet: automation, controller data, the loop range and start marker, arm, monitoring
+and inputs. Change sets that touch those are ignored safely.
 
 1. **One entry point.** The application hands the engine a whole project once, and after that
    each change set together with the document after the change. While a device is open the
    engine rebuilds its playback graph itself, at most once per call, and only when the change
-   touches what Tracktion plays (audio clips, tracks, devices, sends, tempo); nothing is left
+   touches what Tracktion plays (tracks, devices, sends, tempo); nothing is left
    for Tracktion's timer, also after `play()`. Tracktion asks for one more rebuild whenever a
    new graph registers its live-MIDI node on a track with no listeners; the projection keeps a
    listener of its own that does nothing on every track, so that request never comes. This
@@ -252,32 +255,74 @@ safely.
    unity gain at centre (+3.01 dB hard to one side). Both are applied by a plugin of LINA's
    own with a 5 millisecond ramp counted in frames; Tracktion's volume and pan plugin is not
    used. Sends are after the fader.
-6. **Audio files** are mapped synchronously when first used, so a render never holds silence
-   for a file that is not ready. Only WAV and AIFF can be played this way; other formats are
-   reported and silent until the import package converts them. A file's own sample rate wins
-   over the one the document states. The engine reports missing, unreadable, unsupported and
-   mismatched files, and clips cut short by the limit of 250,000 notes after loop unrolling.
+6. **LINA plays audio clips itself.** Decided 2026-12-06: Tracktion's clip launcher plays the
+   arrangement and the slot together for up to about 100 ms when a slot clip takes over, adds
+   fades of its own, keeps its own timing and cannot repitch. Audio clips do not become
+   Tracktion clips. An audio player plugin of LINA's own sits on every audio track, first but
+   for the session's cue plugin (item 10). On
+   the main thread each edit makes an immutable plan of every clip the track holds, in the
+   arrangement and in its slots, worked out from the document's ticks, and publishes it as the
+   sequencer publishes its sequences (item 3). The audio thread plays each clip with a voice of
+   its own, at most six at once from a fixed array.
+   - Speed: a clip that follows the tempo is read at a constant rate worked out from its warp
+     map and the project tempo. At a rate of exactly one with no transposition the file's
+     samples are played bit for bit. Repitch, and files at another rate than the device, go
+     through LINA's own windowed-sinc resampler, which keeps no state, so the output does not
+     depend on the block size. Stretch mode goes through SoundTouch's time-domain stretcher,
+     called directly; transposition moves the pitch with LINA's resampler after it (doc 07).
+     Each track whose plan stretches gets two stretchers, made on the main thread with
+     buffers large enough for any speed from 1/8 to 8 (0.27 MB each at 48 kHz), in
+     microseconds.
+   - Edges and joins: 2 ms fades at every clip edge, a 4 ms equal-power crossfade at loop
+     joins that are not clean (docs 06 and 07). An edit of a playing clip crossfades over the
+     edge fade; a change of tempo or gain does not restart it.
+   - Files: uncompressed WAV and AIFF, mapped into memory on the main thread when a clip first
+     uses them, so a render never holds silence for a file that is not ready; import converts
+     every other format (doc 07). A worker then reads one frame on every page so the system has
+     loaded them before playback reads them. A file's own sample rate wins over the one the
+     document states. The engine reports missing, unreadable, unsupported and mismatched files,
+     and clips cut short by the limit of 250,000 notes after loop unrolling.
 7. **Failure.** If an update fails part-way, the edit is rebuilt from the project and the
    error is raised again. If the rebuild fails too, no project is loaded.
 8. **Limits of the engine.**
    - Tracktion's timeline ends at 48 hours. Clips that start at or behind 47.5 hours do not
      play. The document allows far more.
    - Every edit that changes Tracktion's graph makes it rebuild the whole graph. Measured in an
-     optimised build on doc 11's large project (256 tracks, about 519,000 notes), main thread,
-     medians: a note or MIDI clip edit 0.03 to 0.14 ms (worst 0.18 ms), a fader or mute
-     0.01 ms, the time signature nothing, all without a rebuild; an audio clip move 66 ms and
-     a tempo change 125 ms, each with one rebuild. Before LINA played MIDI itself, every note edit cost about
-     340 ms.
+     optimised build on doc 11's large project (256 tracks, about 519,000 notes, 2,508 audio
+     clips), main thread, medians: a note or MIDI clip edit 0.03 to 0.15 ms (worst 0.18 ms),
+     an audio clip move 0.03 ms, a fader or mute 0.01 ms, the time signature nothing, all
+     without a rebuild; a tempo change 55 ms (worst 72 ms) with one rebuild. With every audio
+     clip stretched, the tempo change that makes the stretchers costs 62 ms and `play()` after
+     a run 31 ms. A scene launch that switches 192 tracks costs 0.01 ms on the main thread and
+     rebuilds nothing; a block of 512 frames then takes 3.1 ms (median) on one thread, against
+     2.1 ms for the arrangement. Before LINA played MIDI itself every note edit cost about
+     340 ms, and before it played audio an audio clip move cost 66 ms.
    - With a real device, Tracktion can hand a rebuilt graph to the audio thread a block before
      the new MIDI sequences are published. After a tempo change one block can then play new
      audio against old MIDI; the sequencer reconciles on the next block and no note sticks.
-   - A file at another sample rate than the device is converted at play time with the
-     engine's best converter: residual about -146 dB, but the start is shifted by up to half
-     a frame depending on block size.
+   - Stretching swings the material around its place: within about ±15 ms from 0.75 times
+     the source speed upward, up to about 60 ms either way at half speed (doc 07, "How the
+     speed change is done", 4).
+   - An audio file the system has paged out under memory pressure is read back on the audio
+     thread, as with any player that maps its files.
 9. **Test oracle.** Four kinds of generated sequences: structure compared as text after every
    step; rendered audio compared bit for bit; one case with mismatched sample rates; and edits
    applied while playing. Both sides of the oracle share the projection's code, so it cannot
    see a wrong idea they share; sweeps against formulas written in the tests cover that.
+10. **The session.** A MIDI clip in a slot is worked out on the main thread as a pattern in
+    ticks from its launch and handed to the track's sequencer with its sequence; an audio clip
+    in a slot is in the audio player's plan (item 6). Each track's scheduler runs on the audio
+    thread: in the sequencer on a MIDI track, and in a cue plugin of LINA's own just before the
+    audio player on an audio track, which tells the player what to play by cueing it. Requests
+    (launch, scene, stop, stop all, back to arrangement) are posted by the main thread as one
+    immutable table of every track's latest request, published through an atomic pointer and
+    taken by the device's thread at the start of each block, so a scene lands on the same
+    boundary on every track. Boundaries are kept in ticks and placed on frames anew every block,
+    so a tempo change moves them with the music. Each track's slot states come back through a
+    sequence lock the main thread reads as often as once per interface frame. Renders and
+    exports ignore the session (doc 06, "Export", 2). A track made after a request was posted
+    (an undo, a project set anew) never takes it. While stopped, the silent output runs one
+    block after a stop so that the slot states show it; otherwise nothing runs while stopped.
 
 ## The interface (`lina_ui`, `lina_bridge`)
 
@@ -340,10 +385,10 @@ bar, the help area, notices and questions, light and dark.
    2026-11-22: LINA plays MIDI clips itself, through a sequencer of its own on every MIDI
    track, and Tracktion keeps audio clips, the mixer and plugins. Built the same day ("The
    projection as built", 3, 4 and 8): a note or MIDI clip edit costs under 0.2 ms and rebuilds
-   nothing. Audio clip edits (about 66 ms) and tempo changes (about 125 ms) still rebuild
-   Tracktion's graph at that size; LINA playing audio clips too is the way out if that ever
-   matters. Consequence: MIDI clips are launched by LINA's sequencer, not through
-   Tracktion's launch handles (item 5 of "The projection" holds for audio clips only).
+   nothing. Decided 2026-12-06 and built 2026-12-07: LINA plays audio clips too ("The
+   projection as built", 6), so an audio clip edit costs about 0.03 ms and rebuilds nothing.
+   A tempo change still rebuilds Tracktion's graph (about 55 ms at that size). Every clip is
+   launched by LINA, not through Tracktion's launch handles.
 3. The model finds objects by scanning and has no index by identity. Its cost on the large
    project of doc 11 is unmeasured.
 4. Undo history has no depth limit, and each removal keeps a full copy of what it removed.

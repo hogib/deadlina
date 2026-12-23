@@ -39,6 +39,11 @@ struct FakeDeviceSpec {
   std::optional<int> reportedBlockSize = std::nullopt;
   /// After this many starts, start() throws std::runtime_error.
   int startsAllowed = std::numeric_limits<int>::max();
+  /// When set, stop() runs one callback of this many frames before it
+  /// stops calling back, on the thread that stops it: a block that was
+  /// still under way when the device was told to stop
+  /// (FakeSoundSystem::lastBlockBeforeStop()).
+  int blockOnStop = 0;
 };
 
 /// A stand-in for the machine's sound system: the device type it makes
@@ -89,6 +94,10 @@ public:
   /// One callback of `frames` frames, of any length, and every output
   /// channel it played (a null channel stays empty).
   std::vector<std::vector<float>> runCallback(int frames);
+
+  /// What the callback that a stop ran (FakeDeviceSpec::blockOnStop) played
+  /// on its first two output channels; empty before one has run.
+  [[nodiscard]] AudioBuffer lastBlockBeforeStop() const;
 
   /// The started device reports an error, and goes on running.
   void reportError(const std::string &message);
