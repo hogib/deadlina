@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include <QDeadlineTimer>
+#include <QEvent>
 #include <QEventLoop>
 #include <QTimer>
 
@@ -31,6 +32,10 @@ std::filesystem::path enterHeadless(std::string_view name) {
     throw std::runtime_error("could not set up the test environment");
   }
   return folder;
+}
+
+DeferredDeletes::~DeferredDeletes() {
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
 bool spinUntil(const std::function<bool()> &done,

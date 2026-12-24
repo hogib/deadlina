@@ -45,6 +45,26 @@ public:
   /// when it never was.
   Q_INVOKABLE [[nodiscard]] double lastPlayedFrom(lina::ui::Shell *shell);
 
+  // --- For the heavy views ---
+
+  /// Adds an empty MIDI clip to the arrangement of the track at `track`, in
+  /// quarter notes, with one note of pitch 60 a quarter long at its start.
+  Q_INVOKABLE void addMidiClip(lina::ui::Shell *shell, int track, int at,
+                               int length);
+  /// The starts of the arrangement clips of the track at `track`, in quarter
+  /// notes.
+  Q_INVOKABLE [[nodiscard]] QList<double> clipStarts(lina::ui::Shell *shell,
+                                                     int track);
+  Q_INVOKABLE [[nodiscard]] bool slotHasClip(lina::ui::Shell *shell, int track,
+                                             int scene);
+  /// The last session request the fake engine was given, or "".
+  Q_INVOKABLE [[nodiscard]] QString lastSessionRequest(lina::ui::Shell *shell);
+  /// Makes the fake engine say every track is suspended, or none.
+  Q_INVOKABLE void setSuspended(lina::ui::Shell *shell, bool suspended);
+  /// The pitches of the notes of the clip the clip editor shows.
+  Q_INVOKABLE [[nodiscard]] QList<int> notePitches(lina::ui::Shell *shell);
+  Q_INVOKABLE [[nodiscard]] QList<int> noteVelocities(lina::ui::Shell *shell);
+
 private:
   struct Rig {
     FakePlayback playback;

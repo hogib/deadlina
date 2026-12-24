@@ -30,13 +30,16 @@ struct ViewState {
   double arrangementZoom{1.0};
   // The arrangement position at the left edge.
   model::TickPosition arrangementScroll;
+  // Where play starts from. A place the user looks at and moves without an
+  // undo step, so it is view state and not part of the document.
+  model::TickPosition startMarker;
 
   friend bool operator==(const ViewState &, const ViewState &) = default;
 };
 
 // Canonical text, in the same layout as the document. Fails for a zoom that is
-// not a positive finite number and for a scroll position a document could not
-// store.
+// not a positive finite number and for a scroll position or start marker a
+// document could not store.
 std::expected<std::string, Error> writeViewState(const ViewState &state);
 
 // Strict, like the document reader.

@@ -117,8 +117,9 @@ bool ShortcutDispatcher::eventFilter(QObject *watched, QEvent *event) {
   if (id.isEmpty() || !registry_->isEnabled(id)) {
     return QQuickItem::eventFilter(watched, event);
   }
-  // A held key runs its command once, and its repeats are used up.
-  if (!key->isAutoRepeat()) {
+  // A held key runs its command once, and its repeats are used up; a
+  // command that moves a selection step by step runs for every repeat.
+  if (!key->isAutoRepeat() || registry_->command(id)->repeats()) {
     registry_->trigger(id);
   }
   return true;

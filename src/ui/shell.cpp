@@ -23,12 +23,21 @@ QList<QKeySequence> keys(std::initializer_list<QKeyCombination> combinations) {
 
 Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
              const QString &writtenBy, const QString &preferencesFile,
-             QObject *parent)
+             OverviewSource *overviews, QObject *parent)
     : QObject(parent), preferences_(preferencesFile),
       document_(playback, files, writtenBy), transport_(document_, playback),
-      palette_(commands_), tracks_(document_) {
+      palette_(commands_), tracks_(document_),
+      ownOverviews_(overviews == nullptr
+                        ? std::make_unique<MediaOverviewSource>(files)
+                        : nullptr),
+      waveforms_(document_, overviews == nullptr ? *ownOverviews_ : *overviews),
+      arrangement_(document_, transport_, appearance_),
+      session_(document_, transport_, playback, appearance_),
+      editor_(document_, appearance_) {
   transport_.usePreferences(preferences_);
+  connectViews();
   registerCommands();
+  markRepeating();
 
   for (const auto signal : {
            &DocumentController::historyChanged,
@@ -46,6 +55,25 @@ Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
   connect(&workspace_, &Workspace::dividerDraggingChanged, this,
           &Shell::refreshCommands);
   connect(&workspace_, &Workspace::viewsChanged, this, &Shell::refreshCommands);
+  for (const auto signal : {
+           &SessionController::draggingChanged,
+           &SessionController::selectionChanged,
+           &SessionController::stateChanged,
+       }) {
+    connect(&session_, signal, this, &Shell::refreshCommands);
+  }
+  connect(&workspace_, &Workspace::focusedPaneChanged, this,
+          &Shell::refreshCommands);
+  connect(&document_, &DocumentController::projectChanged, this,
+          &Shell::refreshCommands);
+  for (const auto signal : {
+           &ArrangementController::draggingChanged,
+           &ArrangementController::selectionChanged,
+           &ArrangementController::followChanged,
+           &ArrangementController::snapChanged,
+       }) {
+    connect(&arrangement_, signal, this, &Shell::refreshCommands);
+  }
   connect(&appearance_, &Appearance::scaleChanged, this,
           &Shell::refreshCommands);
   connect(&appearance_, &Appearance::modeChanged, this,
@@ -55,17 +83,26 @@ Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
 
   // The view that has the keys is saved with the project, and comes back
   // with it.
+  // What the window shows is saved beside the document, and comes back
+  // with it: the view that has the keys, the arrangement's zoom and scroll,
+  // and the start marker.
   document_.setViewSource([this](format::ViewState state) {
     state.view = workspace_.focusedPane() == Workspace::Pane::Session
                      ? format::MainView::Session
                      : format::MainView::Arrangement;
+    state.arrangementZoom = arrangement_.scale().pixelsPerQuarter() /
+                            TimeScale{}.pixelsPerQuarter();
+    state.arrangementScroll = arrangement_.scale().positionAt(0.0);
+    state.startMarker = transport_.startMarker();
     return state;
   });
   connect(&document_, &DocumentController::viewStateLoaded, this, [this] {
-    workspace_.setFocusedPane(document_.viewState().view ==
-                                      format::MainView::Session
+    const format::ViewState &state = document_.viewState();
+    workspace_.setFocusedPane(state.view == format::MainView::Session
                                   ? Workspace::Pane::Session
                                   : Workspace::Pane::Arrangement);
+    arrangement_.restoreView(state.arrangementZoom, state.arrangementScroll);
+    transport_.setStartMarker(state.startMarker);
   });
 
   refreshCommands();
@@ -77,6 +114,105 @@ QString Shell::windowTitle() const {
 }
 
 bool Shell::run(const QString &id) { return commands_.trigger(id); }
+
+bool Shell::sessionHasKeys() const {
+  return workspace_.focusedPane() == Workspace::Pane::Session;
+}
+
+void Shell::deleteSelection() {
+  if (sessionHasKeys()) {
+    session_.deleteSelection();
+  } else if (editorHasKeys()) {
+    editor_.deleteSelection();
+  } else {
+    arrangement_.deleteSelection();
+  }
+}
+
+void Shell::duplicateSelection() {
+  if (sessionHasKeys()) {
+    session_.duplicateSelection();
+  } else if (editorHasKeys()) {
+    editor_.duplicateSelection();
+  } else {
+    arrangement_.duplicateSelection();
+  }
+}
+
+void Shell::selectAll() {
+  if (sessionHasKeys()) {
+    session_.selectAll();
+  } else if (editorHasKeys()) {
+    editor_.selectAll();
+  } else {
+    arrangement_.selectAll();
+  }
+}
+
+void Shell::nudge(int steps) {
+  if (sessionHasKeys()) {
+    session_.moveSelection(steps, 0);
+  } else if (editorHasKeys()) {
+    editor_.nudge(steps);
+  } else {
+    arrangement_.nudge(steps);
+  }
+}
+
+void Shell::upOrDown(int scenes, int semitones) {
+  if (sessionHasKeys()) {
+    session_.moveSelection(0, scenes);
+  } else {
+    editor_.transpose(semitones);
+  }
+}
+
+void Shell::editorOrArrangement(void (ClipEditorController::*editor)(),
+                                void (ArrangementController::*arrangement)()) {
+  if (editorHasKeys()) {
+    (editor_.*editor)();
+  } else {
+    (arrangement_.*arrangement)();
+  }
+}
+
+bool Shell::editorHasKeys() const {
+  return workspace_.focusedPane() == Workspace::Pane::Clip;
+}
+
+void Shell::connectViews() {
+  // Selecting one clip shows it in the clip editor (doc 05, "Editing in the
+  // session", rule 5); opening one also shows the editor and gives it the
+  // keys.
+  connect(&arrangement_, &ArrangementController::selectionChanged, this,
+          [this] {
+            if (arrangement_.selectedCount() == 1) {
+              editor_.open(arrangement_.selection().front());
+            }
+          });
+  connect(&session_, &SessionController::selectionChanged, this, [this] {
+    const auto clips = session_.selectedClips();
+    if (clips.size() == 1) {
+      editor_.open(clips.front());
+    }
+  });
+  const auto open = [this](model::ClipId clip) {
+    editor_.open(clip);
+    workspace_.setFocusedPane(Workspace::Pane::Clip);
+  };
+  connect(&arrangement_, &ArrangementController::clipOpened, this, open);
+  connect(&session_, &SessionController::clipOpened, this, open);
+  for (const auto signal : {
+           &ClipEditorController::draggingChanged,
+           &ClipEditorController::selectionChanged,
+           &ClipEditorController::clipChanged,
+           &ClipEditorController::snapChanged,
+       }) {
+    connect(&editor_, signal, this, &Shell::refreshCommands);
+  }
+  connect(&workspace_, &Workspace::clipVisibleChanged, this,
+          &Shell::refreshCommands);
+}
 
 void Shell::addTrack(model::TrackKind kind, const QString &name) {
   const auto &tracks = document_.project().tracks;
@@ -171,6 +307,93 @@ void Shell::registerCommands() {
           [this] {
             transport_.cancelTempoDrag();
             workspace_.cancelDividerDrag();
+            arrangement_.cancelDrag();
+            session_.cancelDrag();
+            editor_.cancelDrag();
+          },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.delete"),
+      .name = tr("Delete"),
+      .description = tr("Deletes what is selected in the view that has the "
+                        "keys."),
+      .shortcuts = keys({
+          QKeyCombination(Qt::Key_Delete),
+          QKeyCombination(Qt::Key_Backspace),
+      }),
+      .action = [this] { deleteSelection(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.duplicate"),
+      .name = tr("Duplicate"),
+      .description = tr("Copies what is selected to just after it."),
+      .shortcuts = keys({ctrl | Qt::Key_D}),
+      .action = [this] { duplicateSelection(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.selectAll"),
+      .name = tr("Select All"),
+      .description = tr("Selects everything in the view that has the keys."),
+      .shortcuts = keys({ctrl | Qt::Key_A}),
+      .action = [this] { selectAll(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.moveEarlier"),
+      .name = tr("Move Earlier"),
+      .description = tr("Moves what is selected one snap step earlier."),
+      .shortcuts = keys({QKeyCombination(Qt::Key_Left)}),
+      .action = [this] { nudge(-1); },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.moveLater"),
+      .name = tr("Move Later"),
+      .description = tr("Moves what is selected one snap step later."),
+      .shortcuts = keys({QKeyCombination(Qt::Key_Right)}),
+      .action = [this] { nudge(1); },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.snapFollowZoom"),
+      .name = tr("Snap Following the Zoom"),
+      .description = tr("Makes drags snap to a grid that gets finer as you "
+                        "zoom in."),
+      .shortcuts = {},
+      .action =
+          [this] {
+            editorOrArrangement(&ClipEditorController::snapFollowZoom,
+                                &ArrangementController::snapFollowZoom);
+          },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.snapOff"),
+      .name = tr("Turn Snap Off"),
+      .description = tr("Lets drags go anywhere, off the grid."),
+      .shortcuts = {},
+      .action =
+          [this] {
+            editorOrArrangement(&ClipEditorController::snapOff,
+                                &ArrangementController::snapOff);
+          },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.snapFiner"),
+      .name = tr("Finer Snap"),
+      .description = tr("Fixes the snap at the next shorter note value."),
+      .shortcuts = {},
+      .action =
+          [this] {
+            editorOrArrangement(&ClipEditorController::snapFiner,
+                                &ArrangementController::snapFiner);
+          },
+  });
+  commands_.add({
+      .id = QStringLiteral("edit.snapCoarser"),
+      .name = tr("Coarser Snap"),
+      .description = tr("Fixes the snap at the next longer note value."),
+      .shortcuts = {},
+      .action =
+          [this] {
+            editorOrArrangement(&ClipEditorController::snapCoarser,
+                                &ArrangementController::snapCoarser);
           },
   });
   commands_.add({
@@ -190,6 +413,103 @@ void Shell::registerCommands() {
       .shortcuts = keys({ctrl | shift | Qt::Key_T}),
       .action =
           [this] { addTrack(model::TrackKind::Midi, tr("Add MIDI Track")); },
+  });
+
+  // --- Notes ---
+  commands_.add({
+      .id = QStringLiteral("notes.up"),
+      .name = tr("Transpose Up"),
+      .description = tr("Moves the selected notes up a semitone."),
+      .shortcuts = keys({QKeyCombination(Qt::Key_Up)}),
+      .action = [this] { upOrDown(-1, 1); },
+  });
+  commands_.add({
+      .id = QStringLiteral("notes.down"),
+      .name = tr("Transpose Down"),
+      .description = tr("Moves the selected notes down a semitone."),
+      .shortcuts = keys({QKeyCombination(Qt::Key_Down)}),
+      .action = [this] { upOrDown(1, -1); },
+  });
+  commands_.add({
+      .id = QStringLiteral("notes.octaveUp"),
+      .name = tr("Transpose Up an Octave"),
+      .description = tr("Moves the selected notes up twelve semitones."),
+      .shortcuts = keys({shift | Qt::Key_Up}),
+      .action = [this] { editor_.transpose(12); },
+  });
+  commands_.add({
+      .id = QStringLiteral("notes.octaveDown"),
+      .name = tr("Transpose Down an Octave"),
+      .description = tr("Moves the selected notes down twelve semitones."),
+      .shortcuts = keys({shift | Qt::Key_Down}),
+      .action = [this] { editor_.transpose(-12); },
+  });
+  commands_.add({
+      .id = QStringLiteral("notes.quantise"),
+      .name = tr("Quantise Notes"),
+      .description = tr("Moves the start of each selected note, or of every "
+                        "note, to the nearest line of the snap grid."),
+      .shortcuts = {},
+      .action = [this] { editor_.quantise(); },
+  });
+
+  // --- Session ---
+  commands_.add({
+      .id = QStringLiteral("session.launch"),
+      .name = tr("Launch Selection"),
+      .description = tr("Launches the selected scene, and selects the next "
+                        "one, or the selected clip."),
+      .shortcuts = keys(
+          {QKeyCombination(Qt::Key_Return), QKeyCombination(Qt::Key_Enter)}),
+      .action = [this] { session_.launchSelection(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("session.stop"),
+      .name = tr("Stop Selected Tracks"),
+      .description = tr("Stops the clips playing on the tracks of the "
+                        "selected slots, at the next launch boundary."),
+      .shortcuts = {},
+      .action = [this] { session_.stopSelection(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("session.stopAll"),
+      .name = tr("Stop All Clips"),
+      .description = tr("Stops every playing clip at the next launch "
+                        "boundary, and forgets which were playing."),
+      .shortcuts = {},
+      .action = [this] { session_.stopAllClips(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("session.backToArrangement"),
+      .name = tr("Back to Arrangement"),
+      .description = tr("Lets every track the session took over play the "
+                        "arrangement again, from the playhead."),
+      .shortcuts = {},
+      .action = [this] { session_.backToArrangement(-1); },
+  });
+  commands_.add({
+      .id = QStringLiteral("session.addScene"),
+      .name = tr("Add Scene"),
+      .description = tr("Adds a row of empty slots after the selected scene, "
+                        "or at the end."),
+      .shortcuts = {},
+      .action = [this] { session_.addScene(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("session.deleteScene"),
+      .name = tr("Delete Scene"),
+      .description = tr("Deletes the selected scene with the clips in its "
+                        "slots."),
+      .shortcuts = {},
+      .action = [this] { session_.deleteScene(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("session.newMidiClip"),
+      .name = tr("New MIDI Clip"),
+      .description = tr("Makes an empty MIDI clip in each selected empty slot "
+                        "of a MIDI track."),
+      .shortcuts = {},
+      .action = [this] { session_.newMidiClip(); },
   });
 
   // --- Transport ---
@@ -265,6 +585,22 @@ void Shell::registerCommands() {
           [this] { workspace_.setFocusedPane(Workspace::Pane::Arrangement); },
   });
   commands_.add({
+      .id = QStringLiteral("view.clip"),
+      .name = tr("Go to Clip Editor"),
+      .description = tr("Shows the clip editor below the views and gives it "
+                        "the keys."),
+      .shortcuts = keys({ctrl | Qt::Key_3}),
+      .action = [this] { workspace_.setFocusedPane(Workspace::Pane::Clip); },
+  });
+  commands_.add({
+      .id = QStringLiteral("view.hideClip"),
+      .name = tr("Hide Clip Editor"),
+      .description = tr("Gives the room of the clip editor back to the "
+                        "views."),
+      .shortcuts = {},
+      .action = [this] { workspace_.setClipVisible(false); },
+  });
+  commands_.add({
       .id = QStringLiteral("view.both"),
       .name = tr("Show Session and Arrangement"),
       .description = tr("Shows both views, one above the other."),
@@ -299,6 +635,55 @@ void Shell::registerCommands() {
       .description = tr("Moves the divider between the views down."),
       .shortcuts = {},
       .action = [this] { workspace_.moveDivider(1); },
+  });
+
+  commands_.add({
+      .id = QStringLiteral("view.zoomIn"),
+      .name = tr("Zoom In"),
+      .description = tr("Shows less time, larger."),
+      .shortcuts =
+          keys({QKeyCombination(Qt::Key_Equal), QKeyCombination(Qt::Key_Plus)}),
+      .action =
+          [this] {
+            editorOrArrangement(&ClipEditorController::zoomIn,
+                                &ArrangementController::zoomIn);
+          },
+  });
+  commands_.add({
+      .id = QStringLiteral("view.zoomOut"),
+      .name = tr("Zoom Out"),
+      .description = tr("Shows more time, smaller."),
+      .shortcuts = keys({QKeyCombination(Qt::Key_Minus)}),
+      .action =
+          [this] {
+            editorOrArrangement(&ClipEditorController::zoomOut,
+                                &ArrangementController::zoomOut);
+          },
+  });
+  commands_.add({
+      .id = QStringLiteral("view.followPlayhead"),
+      .name = tr("Follow Playhead"),
+      .description = tr("Keeps the playhead in sight while playing; a scroll "
+                        "by hand pauses this until playback starts again."),
+      .shortcuts = {},
+      .action =
+          [this] {
+            arrangement_.setFollowPlayhead(!arrangement_.followPlayhead());
+          },
+  });
+  commands_.add({
+      .id = QStringLiteral("view.tallerTracks"),
+      .name = tr("Taller Tracks"),
+      .description = tr("Makes the arrangement's tracks taller."),
+      .shortcuts = {},
+      .action = [this] { arrangement_.tallerTracks(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("view.shorterTracks"),
+      .name = tr("Shorter Tracks"),
+      .description = tr("Makes the arrangement's tracks shorter."),
+      .shortcuts = {},
+      .action = [this] { arrangement_.shorterTracks(); },
   });
 
   // --- Appearance ---
@@ -347,6 +732,21 @@ void Shell::registerCommands() {
   });
 }
 
+void Shell::markRepeating() {
+  for (const char *id : {
+           "edit.moveEarlier",
+           "edit.moveLater",
+           "notes.up",
+           "notes.down",
+           "notes.octaveUp",
+           "notes.octaveDown",
+           "view.zoomIn",
+           "view.zoomOut",
+       }) {
+    commands_.setRepeats(QString::fromLatin1(id), true);
+  }
+}
+
 void Shell::refreshCommands() {
   commands_.setName(QStringLiteral("edit.undo"), document_.undoText());
   commands_.setName(QStringLiteral("edit.redo"), document_.redoText());
@@ -355,9 +755,71 @@ void Shell::refreshCommands() {
 
   // The transport commands stay enabled without an output: playing then
   // says why it cannot (TransportController::play).
-  commands_.setEnabled(QStringLiteral("edit.cancelDrag"),
-                       transport_.tempoDragging() ||
-                           workspace_.dividerDragging());
+  const bool session = sessionHasKeys();
+  const bool editor = editorHasKeys();
+  bool selected = arrangement_.selectedCount() > 0;
+  if (session) {
+    selected = !session_.selectedClips().empty();
+  } else if (editor) {
+    selected = editor_.selectedCount() > 0;
+  }
+  for (const char *id : {"edit.delete", "edit.duplicate"}) {
+    commands_.setEnabled(QString::fromLatin1(id), selected);
+  }
+  // In the session the arrow keys move the slot selection (doc 12,
+  // principle 5), and their commands are named for it.
+  const bool grid = session && session_.sceneCount() > 0 &&
+                    !document_.project().tracks.empty();
+  for (const char *id : {"edit.moveEarlier", "edit.moveLater"}) {
+    commands_.setEnabled(QString::fromLatin1(id), session ? grid : selected);
+  }
+  for (const char *id : {"notes.up", "notes.down"}) {
+    commands_.setEnabled(QString::fromLatin1(id),
+                         session ? grid
+                                 : editor && editor_.selectedCount() > 0);
+  }
+  for (const char *id : {"notes.octaveUp", "notes.octaveDown"}) {
+    commands_.setEnabled(QString::fromLatin1(id),
+                         editor && editor_.selectedCount() > 0);
+  }
+  commands_.setName(QStringLiteral("edit.moveEarlier"),
+                    session ? tr("Select Slot to the Left")
+                            : tr("Move Earlier"));
+  commands_.setName(QStringLiteral("edit.moveLater"),
+                    session ? tr("Select Slot to the Right")
+                            : tr("Move Later"));
+  commands_.setName(QStringLiteral("notes.up"),
+                    session ? tr("Select Slot Above") : tr("Transpose Up"));
+  commands_.setName(QStringLiteral("notes.down"),
+                    session ? tr("Select Slot Below") : tr("Transpose Down"));
+  commands_.setEnabled(QStringLiteral("notes.quantise"),
+                       editor_.midi() && !editor_.notes().empty());
+  commands_.setEnabled(QStringLiteral("view.hideClip"),
+                       workspace_.clipVisible());
+  commands_.setEnabled(
+      QStringLiteral("edit.cancelDrag"),
+      transport_.tempoDragging() || workspace_.dividerDragging() ||
+          arrangement_.dragging() || session_.dragging() || editor_.dragging());
+  commands_.setEnabled(
+      QStringLiteral("session.launch"),
+      session && (session_.sceneSelected() || session_.selectedCount() > 0));
+  commands_.setEnabled(QStringLiteral("session.stop"),
+                       session_.selectedCount() > 0);
+  commands_.setEnabled(QStringLiteral("session.backToArrangement"),
+                       session_.anySuspended());
+  commands_.setEnabled(QStringLiteral("session.deleteScene"),
+                       session_.sceneSelected());
+  commands_.setEnabled(QStringLiteral("session.newMidiClip"),
+                       session_.selectedCount() > 0);
+  commands_.setName(QStringLiteral("view.followPlayhead"),
+                    arrangement_.followPlayhead()
+                        ? tr("Stop Following Playhead")
+                        : tr("Follow Playhead"));
+  const Snap::Mode snap =
+      editor ? editor_.snap().mode : arrangement_.snap().mode;
+  commands_.setEnabled(QStringLiteral("edit.snapFollowZoom"),
+                       snap != Snap::Mode::FollowZoom);
+  commands_.setEnabled(QStringLiteral("edit.snapOff"), snap != Snap::Mode::Off);
 
   const bool both = workspace_.views() == Workspace::Views::Both;
   commands_.setEnabled(QStringLiteral("view.dividerUp"), both);

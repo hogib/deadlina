@@ -101,6 +101,26 @@ public:
   void endGesture();
   /// Takes back everything the gesture applied (Escape during a drag).
   void cancelGesture();
+  /// Works out a gesture's commands from the document as the gesture found
+  /// it.
+  using GestureComposer =
+      std::function<std::vector<model::Command>(const model::Project &)>;
+  /// During a gesture: takes back what it applied and applies what
+  /// `compose` makes of the document as the gesture found it, so that each
+  /// pointer move of a drag is worked out afresh from where the drag began.
+  /// One change set reaches the engine and the models. When a command is
+  /// refused, the gesture keeps what the last call that succeeded applied,
+  /// and the result is false. Not to be mixed with applyInGesture() in one
+  /// gesture.
+  bool replaceGesture(const GestureComposer &compose);
+  /// What the open gesture is called in undo and redo from its next
+  /// replaceGesture() on, when it turns out to do something else (a drag of
+  /// a clip that becomes a copy into the other view).
+  void renameGesture(const QString &name) { gestureName_ = name; }
+  /// What the open gesture has changed so far, from where it began.
+  [[nodiscard]] const model::ChangeSet &gestureChanges() const {
+    return gestureChanges_;
+  }
 
   // --- Plugin state (docs/design/15-plugin-hosting.md, "Plugin state") ---
   //
@@ -144,6 +164,9 @@ public:
   [[nodiscard]] bool readOnly() const;
   [[nodiscard]] bool modified() const;
   [[nodiscard]] std::optional<std::filesystem::path> folder() const;
+  /// Where relative media paths of the project are looked for: inside its
+  /// folder, or a temporary folder while it has none.
+  [[nodiscard]] std::filesystem::path mediaFolder() const;
 
   /// Each of these first finishes a gesture that is going on, then offers to
   /// save unsaved changes. While a question waits they do nothing.
@@ -270,6 +293,9 @@ private:
   std::uint64_t nextStep_{1};
   std::uint64_t savedStep_{0};
   model::ChangeSet gestureChanges_;
+  QString gestureName_;
+  /// What the last replaceGesture() that succeeded applied.
+  std::vector<model::Command> gestureCommands_;
 
   Prompt prompt_;
   QString notice_;

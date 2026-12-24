@@ -39,6 +39,10 @@ void FakePlayback::play(const model::Project & /*project*/,
   playedFrom.push_back(from);
 }
 
+void FakePlayback::setStartMarker(model::TickPosition marker) {
+  startMarker = marker;
+}
+
 void FakePlayback::stop() {
   playing = false;
   ++stops;
@@ -52,7 +56,7 @@ void FakePlayback::launchClip(const model::Project &project,
                               model::ClipId clip) {
   sessionRequests.push_back("launch clip " + std::to_string(clip.value));
   if (!playing && output) {
-    play(project, project.startMarker);
+    play(project, startMarker);
   }
 }
 
@@ -60,7 +64,7 @@ void FakePlayback::launchScene(const model::Project &project,
                                model::SceneId scene) {
   sessionRequests.push_back("launch scene " + std::to_string(scene.value));
   if (!playing && output) {
-    play(project, project.startMarker);
+    play(project, startMarker);
   }
 }
 

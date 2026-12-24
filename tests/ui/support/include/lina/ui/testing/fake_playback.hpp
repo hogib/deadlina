@@ -23,6 +23,7 @@ public:
   [[nodiscard]] bool hasOutput() const override { return output; }
   void play(const model::Project &project, model::TickPosition from) override;
   void stop() override;
+  void setStartMarker(model::TickPosition marker) override;
   [[nodiscard]] bridge::PlaybackState
   state(const model::Project &project) const override;
   [[nodiscard]] std::optional<std::string> takeOutputLoss() override;
@@ -83,6 +84,8 @@ public:
   bool output{true};
   /// Where the engine says it is while playing.
   model::TickPosition position;
+  /// Where a launch while stopped plays from: the last start marker given.
+  model::TickPosition startMarker;
   /// The next applyChanges throws this many times.
   int failures{0};
   /// The next setProject throws this many times.

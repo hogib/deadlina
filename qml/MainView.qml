@@ -50,6 +50,8 @@ Control {
     function focusPane() {
         if (root.shell.workspace.focusedPane === Workspace.Session)
             session.forceActiveFocus();
+        else if (root.shell.workspace.focusedPane === Workspace.Clip)
+            clipEditor.forceActiveFocus();
         else
             arrangement.forceActiveFocus();
     }
@@ -75,7 +77,11 @@ Control {
             objectName: "views"
 
             readonly property bool both: root.shell.workspace.sessionVisible && root.shell.workspace.arrangementVisible
-            readonly property real shared: height - (both ? divider.height : 0)
+            // The detail strip with the clip editor sits below the two
+            // views when it is shown (docs/design/12, "Layout").
+            readonly property real clipHeight: root.shell.workspace.clipVisible ? Math.round(height * 0.4) : 0
+            readonly property real stacked: height - clipHeight
+            readonly property real shared: stacked - (both ? divider.height : 0)
 
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -84,11 +90,12 @@ Control {
                 id: session
                 objectName: "session"
                 shell: root.shell
+                arrangementView: arrangement.timeline
                 visible: root.shell.workspace.sessionVisible
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top
-                height: views.both ? Math.round(views.shared * root.shell.workspace.split) : (visible ? views.height : 0)
+                height: views.both ? Math.round(views.shared * root.shell.workspace.split) : (visible ? views.stacked : 0)
             }
 
             SplitDivider {
@@ -106,11 +113,23 @@ Control {
                 id: arrangement
                 objectName: "arrangement"
                 shell: root.shell
+                sessionView: session.grid
                 visible: root.shell.workspace.arrangementVisible
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: views.both ? divider.bottom : parent.top
+                anchors.bottom: clipEditor.top
+            }
+
+            ClipEditorArea {
+                id: clipEditor
+                objectName: "clipEditor"
+                shell: root.shell
+                visible: root.shell.workspace.clipVisible
+                anchors.left: parent.left
+                anchors.right: parent.right
                 anchors.bottom: parent.bottom
+                height: views.clipHeight
             }
         }
 

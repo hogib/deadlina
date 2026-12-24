@@ -193,6 +193,13 @@ reconsidered if its quality turns out not to be good enough.
   oracle's sequences; `lina_projection_bench` measures edits on a reference-size project and
   `lina_projection_large_bench` on doc 11's large project, counting the playback graphs each
   edit builds. Timing targets are checked by the benches only, never by the gating suite.
+- `lina_ui_frame_bench` measures frames of the heavy views on projects of the size of doc 11's
+  large and reference projects. It is not registered with CTest; build it in the `release` preset
+  and run it by hand. It shows the real `MainView` in an offscreen window of 1920 by 1080 pixels
+  with a playback that does nothing. Each frame is one input step, sent as the application
+  receives it, and one `grabWindow()`; five frames warm up, then 60 to 300 are timed. Polishing,
+  synchronising and the scene-graph renderer all run; the GPU's work and the engine's are missing.
+  The figures are in doc 11 ("Interface responsiveness", 6) and doc 13 ("The views as built", 9).
 - `LINA_UPDATE_AUDIO_REFS=1` rewrites the reference audio and fails the test on purpose.
   `tests/audio-refs/tone.flac` was made with `flac --best` from a 0.25 second 1 kHz tone at
   48 kHz, 16 bit; JUCE's bundled FLAC encoder trips UBSan and is not used in tests.
@@ -214,6 +221,15 @@ reconsidered if its quality turns out not to be good enough.
   sound device's on a thread of its own) are left out of the coverage run: which retry paths
   of their lock-free loops they reach depends on timing, so the figures would differ from run
   to run. They run in every other preset.
+- On the offscreen platform Qt uses its basic render loop, which draws on the main thread. The
+  threaded loop of a desktop session, where a view's `updatePaintNode` runs on the render thread
+  while the main thread is blocked, is not exercised by any test.
+- Qt 6.12.1 frees part of a closed window's scene graph through `deleteLater`, and no event loop
+  runs at the end of a test, so ASan reports a leak. A test that draws a window declares a
+  `DeferredDeletes` (`tests/ui/support/`) after the application and before the windows; it
+  delivers those deletions when it goes out of scope.
+- Waveform overviews reach the interface through `OverviewSource`, so tests replace the media
+  library with `FakeOverviews`, whose answers arrive when the test says so.
 - Each Qt Quick Test file runs in a process of its own: TSan's thread registry crashed when a
   second QML engine in one process reused the id of a thread Qt had not joined.
 - `catch_discover_tests` cannot take list-valued test properties, so the interface tests set

@@ -125,6 +125,7 @@ public:
   [[nodiscard]] bool hasOutput() const override;
   void play(const model::Project &project, model::TickPosition from) override;
   void stop() override;
+  void setStartMarker(model::TickPosition position) override;
   [[nodiscard]] PlaybackState
   state(const model::Project &project) const override;
   [[nodiscard]] std::optional<std::string> takeOutputLoss() override;
@@ -191,6 +192,7 @@ private:
   /// of the open device has been.
   std::optional<std::string> loss_;
   bool failureTold_{false};
+  model::TickPosition startMarker_;
 };
 
 } // namespace lina::bridge

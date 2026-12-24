@@ -3,37 +3,64 @@
 # lina_ui: the interface's C++ side (docs/design/13-architecture.md): the document controller,
 # the transport, the command registry and its list, thin models over the document, the layout
 # and the appearance. Qt only: it reaches the engine through lina_bridge's Playback and never
-# sees a JUCE or Tracktion type. Its types form the QML module Lina.Ui; the QML itself is in
+# sees a JUCE or Tracktion type. Waveform overviews come from lina_media, whose public headers
+# hold no JUCE type either. Its types form the QML module Lina.Ui; the QML itself is in
 # qml/ (module Lina.Shell).
 #
 # Headers are listed with the sources so that moc and QML type registration see them.
 lina_add_library(lina_ui
   SOURCES
     appearance.cpp
+    arrangement_controller.cpp
+    arrangement_tiles.cpp
+    arrangement_view.cpp
+    clip_editor_controller.cpp
     command_palette.cpp
     command_registry.cpp
     document_controller.cpp
     preferences.cpp
     fault_text.cpp
+    mesh.cpp
+    note_editor_view.cpp
+    placement.cpp
     prompt.cpp
+    scene_text.cpp
+    session_controller.cpp
+    session_view.cpp
+    sg_nodes.cpp
     shell.cpp
     shortcut_dispatcher.cpp
+    timeline.cpp
     track_list_model.cpp
     transport_controller.cpp
     units.cpp
+    waveform.cpp
     workspace.cpp
     include/lina/ui/appearance.hpp
+    include/lina/ui/arrangement_controller.hpp
+    include/lina/ui/arrangement_tiles.hpp
+    include/lina/ui/arrangement_view.hpp
+    include/lina/ui/clip_editor_controller.hpp
     include/lina/ui/command_palette.hpp
     include/lina/ui/command_registry.hpp
     include/lina/ui/document_controller.hpp
     include/lina/ui/preferences.hpp
     include/lina/ui/fault_text.hpp
+    include/lina/ui/mesh.hpp
+    include/lina/ui/note_editor_view.hpp
+    include/lina/ui/placement.hpp
     include/lina/ui/prompt.hpp
+    include/lina/ui/scene_text.hpp
+    include/lina/ui/session_controller.hpp
+    include/lina/ui/session_view.hpp
+    include/lina/ui/sg_nodes.hpp
     include/lina/ui/shell.hpp
     include/lina/ui/shortcut_dispatcher.hpp
+    include/lina/ui/timeline.hpp
     include/lina/ui/track_list_model.hpp
     include/lina/ui/transport_controller.hpp
     include/lina/ui/units.hpp
+    include/lina/ui/waveform.hpp
     include/lina/ui/workspace.hpp
   PUBLIC_LIBRARIES
     Qt6::Core
@@ -42,6 +69,7 @@ lina_add_library(lina_ui
     Qt6::Quick
     lina::bridge
     lina::format
+    lina::media
     lina::model)
 set_target_properties(lina_ui PROPERTIES AUTOMOC ON)
 # The generated type registration includes each header by its bare name.

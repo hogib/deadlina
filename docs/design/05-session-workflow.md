@@ -17,6 +17,9 @@ keeps them all in time.
 2. **(R1)** The user can add, delete, duplicate, reorder and rename scenes. Adding a scene adds
    one empty slot to every track.
 3. **(R1)** Return tracks and the master track appear as columns for mixing but have no slots.
+4. As built, scenes can be added and deleted; duplicating, reordering and renaming them is not
+   built yet. Neither are the columns of the return tracks and the master track, which belong to
+   the mixer (doc 12, "Layout", rule 6).
 
 ## Slot and clip states
 
@@ -33,6 +36,11 @@ Every slot shows which of these states it is in, at a glance and without relying
 | Recording | Material is being recorded into the slot. |
 
 **(R1)** All seven states.
+
+The states differ by shape as well as colour. A stopped clip shows a triangle, a queued one a
+triangle in a box, a playing one a triangle with a progress bar, a stopping one a square with a
+progress bar; a queued recording shows a diamond in a box and a running one a diamond. The two
+recording states are shown in a slot that has no clip yet.
 
 ## Launching and stopping
 
@@ -54,6 +62,9 @@ Every slot shows which of these states it is in, at a glance and without relying
    toggling on repeated launches.
 9. Later: starting a newly launched clip at the position the previous clip had reached, instead
    of from its start, so that switching clips mid-phrase keeps the phrase position.
+10. **(R1)** The controls are part of the grid. A slot that holds a clip has its launch control at
+    its left. The scenes form a column at the left of the grid, each with a launch control. A row
+    along the bottom holds a stop control for every track, and "stop all clips" under the scenes.
 
 ## Clip playback settings
 
@@ -76,6 +87,8 @@ Every slot shows which of these states it is in, at a glance and without relying
 3. **(R1)** After a scene is launched, the next scene becomes selected, so that repeatedly
    pressing one key walks down the rows. *Proposed.*
 4. Later: a scene may carry a tempo and time signature (doc 04).
+5. **(R1)** The launch key (doc 12, principle 4) launches the selected scene, and rule 3 then
+   selects the next one. With a slot selected instead, it launches the clip in that slot.
 
 ## Session and arrangement on the same track
 
@@ -90,8 +103,13 @@ Every slot shows which of these states it is in, at a glance and without relying
    playback at the current playhead position. It takes effect at once, not at a launch
    boundary, and notes of the arrangement already under the playhead sound from that moment, as
    when playback starts inside a note (doc 08, "Playback", rule 3).
+   - The control for one track is in the track's header in the session, and the control for all
+     tracks sits above the grid.
 5. **(R1)** The interface always makes it plain which tracks are suspended. A newcomer who hears
    silence where they expect their arrangement must be able to see why.
+   - In the session, the header of a suspended track carries a striped band with the words "Back
+     to arrangement", which is the track's control of rule 4.
+   - As built, the arrangement does not mark suspended tracks yet.
 
 ## Transport stop and restart
 
@@ -110,11 +128,21 @@ Every slot shows which of these states it is in, at a glance and without relying
 
 1. **(R1)** Clips can be moved and copied between slots by dragging, duplicated, deleted,
    renamed and given a colour. Dropping a clip on an occupied slot replaces the clip there.
+   - Selected clips are dragged together, by the same number of tracks and scenes, onto tracks of
+     their own kind. Where one of them does not fit, they stay at the last place where all did.
+   - Duplicating copies each selected clip into the next empty slot below it on its track. It
+     adds no scenes; when there is no empty slot below, LINA says so.
+   - As built, renaming clips and giving them a colour is not built yet.
 2. **(R1)** A clip can be dragged from the session into the arrangement and the other way.
-   The result is an independent copy (doc 03, rule 1).
-3. **(R1)** Dropping an audio file on a slot of an audio track creates an audio clip there.
-4. **(R1)** An empty MIDI clip can be created in an empty slot of a MIDI track.
-5. **(R1)** Selecting a clip shows its contents in the clip editor (docs 07 and 08).
+   The result is an independent copy (doc 03, rule 1). Only the clip that was grabbed is copied,
+   also when several are selected.
+3. **(R1)** Dropping an audio file on a slot of an audio track creates an audio clip there. Not
+   built yet.
+4. **(R1)** An empty MIDI clip can be created in an empty slot of a MIDI track, by double-clicking
+   the slot or with a command for the selected slots. It is one bar long and loops.
+5. **(R1)** Selecting a clip shows its contents in the clip editor (docs 07 and 08). This holds in
+   both views when exactly one clip is selected; it does not open an editor that is hidden (doc
+   12, "Layout", rule 5).
 6. **(R1)** Every one of these edits is undoable.
 7. **(R1)** Deleting a clip that is playing, or moving it to another slot, stops it at once; one
    that is queued is dropped.

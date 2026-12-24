@@ -104,6 +104,10 @@ void CommandRegistry::setName(const QString &id, const QString &name) {
   }
 }
 
+void CommandRegistry::setRepeats(const QString &id, bool repeats) {
+  commands_.at(indexOf(id))->repeats_ = repeats;
+}
+
 bool CommandRegistry::isEnabled(const QString &id) const {
   return commands_.at(indexOf(id))->enabled();
 }

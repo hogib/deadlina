@@ -26,8 +26,9 @@ TransportController::TransportController(DocumentController &document,
                                          bridge::Playback &playback,
                                          QObject *parent)
     : QObject(parent), document_(&document), playback_(&playback),
-      canPlay_(playback.hasOutput()),
-      position_(document.project().startMarker) {
+      canPlay_(playback.hasOutput()), position_(document.project().startMarker),
+      startMarker_(document.project().startMarker) {
+  playback_->setStartMarker(startMarker_);
   connect(document_, &DocumentController::projectAboutToReset, this, [this] {
     if (playing_) {
       playback_->stop();
@@ -41,8 +42,7 @@ TransportController::TransportController(DocumentController &document,
             if (touchesTransport(changes, model::Property::Tempo)) {
               Q_EMIT tempoChanged();
             }
-            if (touchesTransport(changes, model::Property::StartMarker) ||
-                touchesTransport(changes, model::Property::TimeSignature)) {
+            if (touchesTransport(changes, model::Property::TimeSignature)) {
               Q_EMIT positionChanged();
             }
           });
@@ -51,7 +51,7 @@ TransportController::TransportController(DocumentController &document,
 bool TransportController::canPlay() const { return canPlay_; }
 
 bool TransportController::stopReturns() const {
-  return !playing_ && position_ != document_->project().startMarker;
+  return !playing_ && position_ != startMarker_;
 }
 
 QString TransportController::positionText() const {
@@ -73,7 +73,17 @@ void TransportController::refreshOutput() {
   }
 }
 
-void TransportController::play() { start(document_->project().startMarker); }
+void TransportController::play() { start(startMarker_); }
+
+void TransportController::setStartMarker(model::TickPosition position) {
+  if (position == startMarker_) {
+    return;
+  }
+  startMarker_ = position;
+  playback_->setStartMarker(position);
+  Q_EMIT startMarkerChanged();
+  Q_EMIT positionChanged();
+}
 
 void TransportController::continuePlayback() { start(position_); }
 
@@ -101,7 +111,7 @@ void TransportController::stop() {
     }
     return;
   }
-  setPosition(document_->project().startMarker);
+  setPosition(startMarker_);
 }
 
 void TransportController::togglePlayback() {
@@ -110,6 +120,14 @@ void TransportController::togglePlayback() {
   } else {
     play();
   }
+}
+
+void TransportController::followEngine() {
+  if (playing_ || !playback_->state(document_->project()).playing) {
+    return;
+  }
+  setPosition(startMarker_);
+  setPlaying(true);
 }
 
 void TransportController::poll() {
@@ -224,7 +242,10 @@ void TransportController::projectReset() {
     Q_EMIT tempoDraggingChanged();
   }
   setPlaying(false);
-  setPosition(document_->project().startMarker);
+  // Until the project's view state says otherwise: what an older document
+  // kept, or the start.
+  setStartMarker(document_->project().startMarker);
+  setPosition(startMarker_);
   Q_EMIT tempoChanged();
   Q_EMIT positionChanged();
 }

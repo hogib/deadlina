@@ -47,7 +47,7 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 | `lina_media` | Importing audio files (decoding, sample-rate conversion), waveform overviews and tempo estimates, run on a worker; adding an imported file or a finished recording to the document by command | `lina_model`, `lina_format`, Tracktion and JUCE linked privately (their decoders, the bundled libsamplerate and SoundTouch's tempo detector) | Qt; Tracktion or JUCE types in its public headers |
 | `lina_engine` | Projection into a Tracktion edit, transport and launch control, recording, rendering, plugin hosting, engine-state snapshots | `lina_model`, Tracktion, JUCE | Qt |
 | `lina_bridge` | Event-loop integration; the interface's view of the engine (`Playback`, `EnginePlayback`) | `lina_model`, `lina_engine`'s public headers, Qt | Tracktion or JUCE types in any header QML can see |
-| `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance), the application's preferences, QML and custom scene-graph items | `lina_bridge`, `lina_model`, `lina_format`, Qt Quick | Tracktion, JUCE |
+| `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance), the application's preferences, QML and custom scene-graph items; the commands that keep clips and notes from overlapping when an edit places them | `lina_bridge`, `lina_model`, `lina_format`, `lina_media`'s public headers (waveform overviews), Qt Quick | Tracktion, JUCE |
 | `lina_app` | `main`, command line, start-up | all | |
 
 - The build enforces the "must not use" column: `lina_model` and `lina_format` have no Qt or
@@ -228,7 +228,8 @@ volume, pan, mute, solo, sends and returns, devices: hosted VST3 and LV2 plugins
 monitoring and inputs, with recording, the count-in and the metronome (item 12). The time signature
 is not projected into Tracktion: Tracktion's stays at 4/4, and hosted plugins that read the host's
 bar position see 4/4. LINA's metronome reads the document's. Not projected yet: automation,
-controller data, the loop range and start marker. Change sets that touch those are ignored safely.
+controller data, the loop range. Change sets that touch those are ignored safely. The start marker
+is view state and not projected: the bridge holds it ("The views as built", 8).
 
 1. **One entry point.** The application hands the engine a whole project once, and after that
    each change set together with the document after the change. While a device is open the
@@ -420,8 +421,8 @@ controller data, the loop range and start marker. Change sets that touch those a
    transforms. Measured in the Qt Quick spike with 10,000 clips on screen: 0.14 ms per frame
    when only the playhead moves, about 7.6 ms on the worst frames (zooming with everything
    visible).
-2. Content is built in tiles per track and time range. The spike built one large block and
-   measured a 24.7 ms hitch when scrolling out of it.
+2. Content is built in tiles, each a few tracks by a stretch of time ("The views as built", 3). The
+   spike built one large block and measured a 24.7 ms hitch when scrolling out of it.
 3. One QML item per document object is forbidden. The spike measured over 100 ms per zoom frame
    that way.
 4. Waveforms are built from cached peak data and their geometry is kept between frames.
@@ -432,9 +433,9 @@ controller data, the loop range and start marker. Change sets that touch those a
 
 ### The shell as built
 
-Built: main window, session and arrangement panes (placeholders until their views
-are built), focus, the command registry and command list, undo and redo naming, the transport
-bar, the help area, notices and questions, light and dark.
+Built: main window, the session and arrangement panes and the clip editor below them ("The views as
+built"), focus, the command registry and command list, undo and redo naming, the transport bar,
+the help area, notices and questions, light and dark.
 
 1. **One owner of the document.** A document controller owns it; every edit is a command or a
    gesture (a drag that becomes one undo step). Each change set goes to the engine first and
@@ -443,7 +444,9 @@ bar, the help area, notices and questions, light and dark.
 2. **Commands.** Every user action is registered once, with an identifier, a translated name, a
    one-sentence description, shortcuts and an action. Menus, buttons, the command list and the
    help area all read the registry. Shortcuts are dispatched through it; text fields keep the
-   keys they type and edit with. Commands pause while a question is open.
+   keys they type and edit with. Commands pause while a question is open. A held key runs its
+   command once, unless the command is registered as repeating (doc 12, principle 5). Commands on
+   a selection go to the pane that has the keys, and some change their name with it.
 3. **The engine through an interface.** The interface sees the engine only through `Playback`
    in `lina_bridge`, so tests replace it with a fake. Output goes to a sound device of the
    system. Only when none can be opened does the fallback run: the engine's own device driven
@@ -461,6 +464,60 @@ bar, the help area, notices and questions, light and dark.
    transport controller hands them to the playback. The window has no controls for them yet,
    nor for arming, the record switch or recording into slots; the application does not yet set
    a recording folder or collect finished takes.
+
+### The views as built
+
+Built: the arrangement, the session grid, the note editor with its velocity lane, and waveforms.
+
+1. **Three layers.** Each view has a controller (`ArrangementController`, `SessionController`,
+   `ClipEditorController`) that holds zoom, scroll, snapping and selection and turns pointer
+   gestures into commands, and a scene-graph item (`ArrangementView`, `SessionGridView`,
+   `NoteEditorView`) that draws from it and hands it the pointer. Musical time on the pixel axis,
+   the grid and snapping are plain values (`TimeScale`, `Snap`). Controllers and geometry are
+   tested without a window.
+2. **Polish, then copy.** An item builds its geometry and shapes its text in `updatePolish`, on the
+   main thread. `updatePaintNode` only copies what changed into the scene graph and moves
+   transforms. All views share one fixed node tree: background, clipped content, a second clipped
+   lane, overlay, ruler, side strip and playhead.
+3. **Tiles.**
+   - *Arrangement:* a band of tracks about 256 pixels high (at least one track) by 1024 pixels of
+     time, for what is in sight and one more track and tile of time on each side. An edit
+     rebuilds the bands of the tracks it touched. A change of zoom or track height rebuilds the
+     tiles in sight. Banding keeps the number of tiles small when tracks are made small to see
+     many of them.
+   - *Session:* one tile per track column. Slot states, progress and selection are in the overlay,
+     so playing rebuilds no tile.
+   - *Note editor:* 1024 pixels of time by all pitches, with the notes and their velocity bars. An
+     edit or a change of selection rebuilds the tiles in sight.
+4. **Text.** Clip names in the arrangement are drawn in a layer above the bodies of all tiles, so
+   the next tile does not cover a name that runs into it. The name of a clip whose start is
+   scrolled out of sight is pinned at the left edge. Rows too low for a line of text show no
+   names. Each view keeps its shaped text; above 8,192 entries it drops those that no label of
+   the view uses.
+5. **Waveforms.** A `Waveform` is built from the overview of `lina_media`: all channels merged, at
+   the overview's resolution and at every halving of it, so any zoom reads a few peaks per pixel.
+   - `WaveformStore` asks for each media file once, when it is first drawn, through the
+     `OverviewSource` interface; `MediaOverviewSource` works on a worker thread of its own and
+     delivers through Qt's event loop.
+   - An edit of the media reference, such as a relink, drops the waveform and the next drawing
+     asks again. A late answer to an earlier request is discarded.
+   - A project without a folder has no cache: its overviews are computed and kept in memory, and
+     nothing is written to disk.
+6. **Drags.** `DocumentController::replaceGesture` takes back what the open gesture applied and
+   applies commands worked out afresh from the document as the gesture found it, on every pointer
+   move, with one change set for both. A refused command leaves the last result that was accepted.
+7. **Overlaps.** The model refuses overlaps; `placement.hpp` composes the commands that resolve
+   them for the views' edits: `placeClips` and `placeNewClip` cut what a clip covers out of the
+   other clips (doc 06, "Clips in the arrangement", 1), and `placeNotes` shortens or removes notes
+   (doc 08, "The note model", 4). A clip that changes its extent within its track gets one
+   command, so its new position and length are never checked against a neighbour apart.
+8. **View state.** `TransportController` holds the start marker and hands it to the bridge
+   (`Playback::setStartMarker`), which starts from it when a launch starts the transport. The
+   shell saves it with the arrangement's zoom and scroll and the pane that has the keys, and puts
+   them back when a project opens (doc 16, "View state").
+9. **Measured** with `lina_ui_frame_bench` (doc 14) on the reference machine: doc 11, "Interface
+   responsiveness", 6. The slowest case, a drag that changes 10,000 velocities, takes 10.8 ms a
+   frame (median): each pointer move takes the edit back and applies it again.
 
 ## Start-up and shutdown
 

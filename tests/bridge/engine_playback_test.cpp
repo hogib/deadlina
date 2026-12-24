@@ -603,10 +603,8 @@ TEST_CASE("launching while stopped starts the transport at the start marker, "
   {
     lina::engine::Engine engine({.storageFolder = environment.scratch / "e"});
     EnginePlayback playback(engine);
-    SessionDocument session;
-    session.perform(model::SetProjectProperty{
-        model::StartMarkerValue{model::TickPosition{quarter}},
-    });
+    SessionDocument const session;
+    playback.setStartMarker(model::TickPosition{quarter});
     const model::Project &project = session.document.project();
     playback.setProject(project, environment.scratch);
     const auto slot = [&] {

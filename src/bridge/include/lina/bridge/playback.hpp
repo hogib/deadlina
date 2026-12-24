@@ -111,6 +111,10 @@ public:
   /// Stops playback. Does nothing when stopped.
   virtual void stop() = 0;
 
+  /// Where a launch while stopped starts the transport (the start marker,
+  /// which is view state and not part of the document). Zero until set.
+  virtual void setStartMarker(model::TickPosition position) = 0;
+
   [[nodiscard]] virtual PlaybackState
   state(const model::Project &project) const = 0;
 
@@ -125,8 +129,8 @@ public:
   // Launching and stopping are not edits of the document and are not undone.
   // Each takes effect on a launch boundary (docs/design/04, "Quantisation
   // grids"); see engine::Engine for the rules. Launching a clip or a scene
-  // while stopped starts the transport at the start marker, with the clip
-  // starting at once (doc 04, "Transport states", rule 5; doc 05,
+  // while stopped starts the transport at the start marker (setStartMarker),
+  // with the clip starting at once (doc 04, "Transport states", rule 5; doc 05,
   // "Launching and stopping", rule 7).
 
   virtual void launchClip(const model::Project &project,

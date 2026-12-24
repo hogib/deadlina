@@ -56,6 +56,9 @@ public:
   [[nodiscard]] const QList<QKeySequence> &shortcuts() const {
     return spec_.shortcuts;
   }
+  /// Runs again for each repeat of its key while the key is held (moving a
+  /// selection step by step); otherwise a held key runs it once.
+  [[nodiscard]] bool repeats() const { return repeats_; }
 
   /// Runs the command through its registry; see CommandRegistry::trigger.
   Q_INVOKABLE bool trigger();
@@ -69,6 +72,7 @@ private:
   CommandRegistry *registry_;
   CommandSpec spec_;
   bool enabled_{true};
+  bool repeats_{false};
 };
 
 /// Every command of the interface, registered once. Buttons, the command
@@ -108,6 +112,8 @@ public:
   /// program.
   void setEnabled(const QString &id, bool enabled);
   void setName(const QString &id, const QString &name);
+  /// Whether a held key runs the command again for every repeat.
+  void setRepeats(const QString &id, bool repeats);
   [[nodiscard]] bool isEnabled(const QString &id) const;
   [[nodiscard]] QString name(const QString &id) const;
 

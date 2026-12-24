@@ -1,8 +1,9 @@
 # 11 Non-functional requirements
 
 Status: **draft**. Stack-independent. Every number in this doc is *proposed*: a starting point to
-argue with, not a measurement and not a promise the stack has been shown to keep. **(R1)** marks
-what the first release needs. All statements are `[own design]`.
+argue with, not a measurement and not a promise the stack has been shown to keep. Figures marked
+"as measured" are the exception. **(R1)** marks what the first release needs. All statements are
+`[own design]`.
 
 ## Reference points
 
@@ -67,6 +68,25 @@ Targets need something to be measured on.
    progress and offering a way to cancel.
 5. **(R1)** When stopped and untouched, LINA uses close to no processor time, so it does not
    drain a laptop battery in the background.
+6. As measured on the reference machine, with other work running: the time to take one input step
+   and draw the frame that shows it, median and worst, in a window of 1920 by 1080 pixels. The
+   work of the graphics card and of the audio engine is not included.
+
+   | Scenario | Reference project | Large project |
+   |---|---|---|
+   | Arrangement, scrolling sideways | 0.45 ms, 1.24 ms | 0.72 ms, 2.05 ms |
+   | Arrangement, zooming around the pointer | 1.13 ms, 2.74 ms | 2.05 ms, 3.54 ms |
+   | Arrangement, playing | 0.13 ms, 0.28 ms | 0.17 ms, 0.40 ms |
+   | Arrangement, dragging a clip | 0.63 ms, 1.09 ms | 1.20 ms, 1.37 ms |
+   | Whole length in sight, tracks at 4 pixels, zooming | 0.39 ms, 0.50 ms | 6.67 ms, 10.86 ms |
+   | Session, every MIDI track playing a clip | 0.15 ms, 0.22 ms | 0.18 ms, 0.25 ms |
+   | Both views, playing | 0.14 ms, 1.06 ms | not measured |
+   | Note editor, zooming with 10,000 notes in sight | no such clip | 0.74 ms, 1.40 ms |
+   | Note editor, changing 10,000 velocities at once | no such clip | 10.79 ms, 11.77 ms |
+
+   Every frame stays within the 16.7 ms of 60 frames per second, so the interface's own share of
+   rules 1 to 3 is met. At 4 pixels a track, the large project's 256 tracks do not all fit in the
+   window's height.
 
 ## Starting and loading
 

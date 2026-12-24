@@ -164,6 +164,8 @@ bool DocumentController::openStep(const QString &name) {
     return false;
   }
   gestureChanges_ = {};
+  gestureName_ = name;
+  gestureCommands_.clear();
   // Undo and redo wait until the gesture ends.
   Q_EMIT historyChanged();
   return true;
@@ -217,6 +219,54 @@ void DocumentController::cancelGesture() {
     dispatch(changes);
   }
   announceHistory(modifiedBefore);
+}
+
+bool DocumentController::replaceGesture(const GestureComposer &compose) {
+  if (!inGesture()) {
+    return false;
+  }
+  const bool modifiedBefore = modified();
+  // Taking back an open transaction, and opening one again with the same
+  // name, cannot fail.
+  model::ChangeSet changes = document_.rollback().value_or(model::ChangeSet{});
+  std::ignore = document_.begin(gestureName_.toStdString());
+  const std::vector<model::Command> commands = compose(document_.project());
+  model::ChangeSet applied;
+  bool accepted = true;
+  for (const model::Command &command : commands) {
+    auto step = document_.apply(command);
+    if (!step) {
+      accepted = false;
+      break;
+    }
+    applied.merge(*step);
+  }
+  if (!accepted) {
+    changes.merge(applied);
+    changes.merge(document_.rollback().value_or(model::ChangeSet{}));
+    std::ignore = document_.begin(gestureName_.toStdString());
+    applied = {};
+    // These applied to this same document a moment ago.
+    for (const model::Command &command : gestureCommands_) {
+      applied.merge(document_.apply(command).value_or(model::ChangeSet{}));
+    }
+  } else {
+    gestureCommands_ = commands;
+  }
+  changes.merge(applied);
+  gestureChanges_ = std::move(applied);
+  if (!changes.empty()) {
+    dispatch(changes);
+  }
+  if (modified() != modifiedBefore) {
+    Q_EMIT modifiedChanged();
+  }
+  return accepted;
+}
+
+std::filesystem::path DocumentController::mediaFolder() const {
+  return folder_ ? format::ProjectFolder(*files_, folder_->root).mediaFolder()
+                 : untitledMediaFolder();
 }
 
 void DocumentController::undo() {
@@ -559,8 +609,12 @@ void DocumentController::finishOpen(const OpenFolder &opened,
            true);
     return;
   }
-  // A missing or unreadable view state is no reason not to open.
-  viewState_ = folder.loadView().value_or(format::ViewState{});
+  // A missing or unreadable view state is no reason not to open. The start
+  // marker is view state; a project without one starts where its document
+  // says, as documents written before it moved did.
+  format::ViewState fallback;
+  fallback.startMarker = loaded->document.project().startMarker;
+  viewState_ = folder.loadView().value_or(fallback);
   install(std::move(loaded->document), opened, fromRecovery);
   Q_EMIT viewStateLoaded();
 }
@@ -580,10 +634,7 @@ void DocumentController::install(model::Document document,
   }
   try {
     readStateFrom(folder_);
-    playback_->setProject(
-        document_.project(),
-        folder_ ? format::ProjectFolder(*files_, folder_->root).mediaFolder()
-                : untitledMediaFolder());
+    playback_->setProject(document_.project(), mediaFolder());
   } catch (const std::exception &error) {
     notify(tr("The project opened, but playback could not be prepared (%1).")
                .arg(QString::fromUtf8(error.what())),

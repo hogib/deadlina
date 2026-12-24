@@ -28,6 +28,19 @@ struct GuiApplication {
   QGuiApplication app{argc, argv.data()};
 };
 
+/// Frees what Qt leaves to deleteLater when a window that has been drawn
+/// goes: Qt 6.12.1 frees part of a closed window's scene graph that way, and
+/// no event loop runs at the end of a test. Declare one after the
+/// application and before the windows.
+struct DeferredDeletes {
+  DeferredDeletes() = default;
+  DeferredDeletes(const DeferredDeletes &) = delete;
+  DeferredDeletes &operator=(const DeferredDeletes &) = delete;
+  DeferredDeletes(DeferredDeletes &&) = delete;
+  DeferredDeletes &operator=(DeferredDeletes &&) = delete;
+  ~DeferredDeletes();
+};
+
 /// Blocks in Qt's event loop until `done` returns true, and returns whether
 /// it did before the deadline. The deadline is far longer than anything
 /// waited for takes; it is reached only by a failing test.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/ui/units.hpp"
 
+#include <QCoreApplication>
+
 #include <algorithm>
 #include <cstdint>
 
@@ -82,6 +84,21 @@ QString formatPosition(model::TickPosition position,
       .arg(barBeat->bar)
       .arg(barBeat->beat)
       .arg(part);
+}
+
+QString formatGridLength(model::TickDuration length,
+                         model::TimeSignature signature) {
+  const std::int64_t bar = signature.barLength().ticks;
+  if (length.ticks > 0 && length.ticks % bar == 0) {
+    const std::int64_t bars = length.ticks / bar;
+    return bars == 1
+               ? QCoreApplication::translate("lina::ui", "1 bar")
+               : QCoreApplication::translate("lina::ui", "%1 bars").arg(bars);
+  }
+  if (length.ticks > 0 && model::ticksPerWholeNote % length.ticks == 0) {
+    return QStringLiteral("1/%1").arg(model::ticksPerWholeNote / length.ticks);
+  }
+  return QCoreApplication::translate("lina::ui", "%1 ticks").arg(length.ticks);
 }
 
 } // namespace lina::ui

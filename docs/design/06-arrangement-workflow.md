@@ -14,9 +14,15 @@ play from left to right. It is also what gets exported.
 
 1. **(R1)** Tracks are rows, time runs left to right, with a ruler showing bars and beats.
 2. **(R1)** Zoom horizontally around the pointer; scroll in both directions; resize track height.
+   - All tracks have the same height. Commands make them taller or shorter, down to an overview
+     in which a track is 4 pixels high at the usual size.
+   - As built, tracks cannot be given heights of their own yet.
 3. **(R1)** An option makes the view follow the playhead during playback. Any manual scroll
-   pauses following until playback restarts or the user re-enables it.
-4. **(R1)** Clicking in the arrangement sets the start marker (doc 04).
+   pauses following until playback restarts or the user re-enables it. The option is off at
+   first. As built, only scrolling sideways pauses it; scrolling up and down does not.
+4. **(R1)** Clicking in the arrangement sets the start marker (doc 04). A click in the ruler or on
+   an empty part of a lane puts it on the nearest snap line; in a lane the click also clears the
+   selection. Setting it is not an edit (doc 04, "Transport states", rule 2).
 5. Later: named markers the user can jump between.
 
 ## Tracks
@@ -34,18 +40,32 @@ play from left to right. It is also what gets exported.
      side is trimmed to its edge. A clip that spans the whole stretch is cut in two: the part
      before stays where it is, and the part after plays on from where it would have been.
    - Clearing the stretch and placing the new clip are one undo step.
+   - Moving, copying, duplicating, trimming and creating clips all follow this rule.
 2. **(R1)** Operations on one or several selected clips: move (also across tracks of the same
    kind), trim the start or end, split at a position, duplicate, copy and paste, delete, rename,
    colour.
+   - Duplicates of the selected clips are placed directly after the end of the last one, with the
+     distances between them kept.
+   - As built, trimming acts on the clip whose end is dragged only. Splitting, copy and paste,
+     renaming and giving a colour are not built yet.
 3. **(R1)** Trimming an audio clip only changes which part of the file is heard; it can be
    trimmed back out again. Nothing in the arrangement modifies audio files on disk.
+   - The end of an audio clip that does not loop goes no further than the end of its region: there
+     is nothing to play past it.
+   - Trimming the start leaves what is still heard where it was in time, and goes back no further
+     than the start of the clip's content. It changes the clip's position, length and content
+     start in one step, so a clip that follows closely does not stand in the way.
 4. **(R1)** Extending the end of a clip whose loop switch is on repeats its loop range to fill
    the new length. *Proposed.*
 5. **(R1)** Every audio clip edge gets a very short automatic fade so that cuts do not click.
    As built: 2 ms in and out. An edit that changes a clip while it plays crossfades
    from the old clip to the new over the same 2 ms.
-6. **(R1)** Dropping an audio file on an audio track creates a clip at the drop position.
-7. **(R1)** An empty MIDI clip can be created over a selected time range on a MIDI track.
+6. **(R1)** Dropping an audio file on an audio track creates a clip at the drop position. Not
+   built yet.
+7. **(R1)** An empty MIDI clip can be created over a selected time range on a MIDI track. As built,
+   double-clicking an empty part of a MIDI track's lane creates a looping clip of one bar at the
+   snap line before the pointer; creating one over a time range waits for time ranges
+   ("Selection", rule 2).
 8. **(R1)** Edit snapping (doc 04) applies to all of the above and can be bypassed while
    dragging with a modifier key.
 9. Later: user-adjustable fades and crossfades between adjacent audio clips.
@@ -56,8 +76,8 @@ play from left to right. It is also what gets exported.
 
 1. **(R1)** Clips can be selected individually, by rubber band, and by extending with a modifier.
 2. **(R1)** A time range can be selected on one or several tracks. Operations then apply to the
-   part of each clip inside the range, splitting at the range edges where needed.
-3. **(R1)** A command sets the loop range to the current selection.
+   part of each clip inside the range, splitting at the range edges where needed. Not built yet.
+3. **(R1)** A command sets the loop range to the current selection. Not built yet.
 
 ## Automation
 
@@ -112,7 +132,10 @@ play from left to right. It is also what gets exported.
 
 1. **(R1)** Tracks suspended by session clips do not play their arrangement content until handed
    back (doc 05).
-2. **(R1)** Clips can be dragged between the two views; each drag makes an independent copy.
+2. **(R1)** Clips can be dragged between the two views; each drag makes an independent copy of the
+   clip that was grabbed, as one undo step named "Copy Clip to Session" or "Copy Clip to
+   Arrangement". In the arrangement the copy lands on the nearest snap line and clears what it
+   covers ("Clips in the arrangement", rule 1).
 
 ## Export
 

@@ -436,6 +436,7 @@ TEST_CASE("format/folder: view state has a file of its own") {
       .view = MainView::Arrangement,
       .arrangementZoom = 2.5,
       .arrangementScroll = {4 * model::ticksPerWholeNote},
+      .startMarker = {model::ticksPerWholeNote},
   };
   fixture.files.heal();
   REQUIRE(fixture.folder.saveView(state).has_value());
@@ -456,6 +457,7 @@ TEST_CASE("format/folder: view state has a file of its own") {
       .view = MainView::Session,
       .arrangementZoom = 0.0,
       .arrangementScroll = model::TickPosition{0},
+      .startMarker = model::TickPosition{0},
   });
   REQUIRE(!refused.has_value());
   REQUIRE(refused.error().code == ErrorCode::Value);

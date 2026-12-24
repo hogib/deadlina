@@ -81,6 +81,7 @@ TEST_CASE(
       .view = MainView::Arrangement,
       .arrangementZoom = 2.5,
       .arrangementScroll = model::TickPosition{0},
+      .startMarker = model::TickPosition{3},
   };
   {
     const CommaDecimalLocale locale;

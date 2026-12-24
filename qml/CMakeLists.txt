@@ -12,6 +12,7 @@ qt_add_qml_module(lina_shell
   IMPORTS Lina.Ui
   QML_FILES
     ArrangementArea.qml
+    ClipEditorArea.qml
     CommandListPopup.qml
     HelpBar.qml
     Main.qml

@@ -320,8 +320,12 @@ bool EnginePlayback::noteFailure() {
 void EnginePlayback::startForLaunch(const model::Project &project,
                                     bool wasPlaying) {
   if (!wasPlaying && hasOutput()) {
-    play(project, project.startMarker);
+    play(project, startMarker_);
   }
+}
+
+void EnginePlayback::setStartMarker(model::TickPosition position) {
+  startMarker_ = position;
 }
 
 void EnginePlayback::launchClip(const model::Project &project,

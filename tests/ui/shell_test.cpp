@@ -10,6 +10,7 @@
 #include "lina/ui/shortcut_dispatcher.hpp"
 #include "lina/ui/testing/fake_playback.hpp"
 #include "lina/ui/testing/headless.hpp"
+#include "support/builders.hpp"
 
 #include <QKeyEvent>
 #include <QQmlComponent>
@@ -264,6 +265,33 @@ TEST_CASE("the keyboard of a window goes through the registry",
   CHECK(fixture.shell.transport()->playing());
   press(window, QKeyCombination(Qt::Key_Space));
   CHECK(!fixture.shell.transport()->playing());
+  // A command that moves something runs again while its key is held.
+  {
+    auto &document = *fixture.shell.document();
+    REQUIRE(document.perform(
+        "midi", lina::model::AddTrack{.kind = lina::model::TrackKind::Midi,
+                                      .name = "m",
+                                      .index = 1}));
+    const lina::model::AddClip clip{
+        .container = document.project().tracks.at(1).id,
+        .clip = lina::model::testing::makeMidiClip(
+            {}, lina::model::testing::beats(4)),
+    };
+    REQUIRE(document.perform("clip", clip));
+    fixture.shell.workspace()->setFocusedPane(Workspace::Pane::Arrangement);
+    fixture.shell.arrangement()->selectAll();
+    fixture.shell.arrangement()->snapOff();
+    press(window, QKeyCombination(Qt::Key_Right));
+    press(window, QKeyCombination(Qt::Key_Right), true);
+    press(window, QKeyCombination(Qt::Key_Right), true);
+    CHECK(document.project().tracks.at(1).arrangement.front().extent.position ==
+          lina::model::testing::beat(3));
+    CHECK(commands.command("edit.moveLater")->repeats());
+    CHECK(!commands.command("transport.toggle")->repeats());
+    while (document.project().tracks.size() > 1) {
+      document.undo();
+    }
+  }
   // A disabled command's key goes on to the items: with no drag going on,
   // Escape is free for the focused control.
   commands.setEnabled("track.addAudio", false);

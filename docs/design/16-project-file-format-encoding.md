@@ -10,7 +10,7 @@ confirmed are listed under "Open questions" as "as built, still to confirm".
 ```
 My Song/
 ├── project.lina            the document (text)
-├── view.lina               zoom, scroll, which view is showing (text)
+├── view.lina               zoom, scroll, start marker, which view has the keys (text)
 ├── media/                  imported copies and recordings
 │   └── kick-3f9a1c2e.wav
 ├── state/                  plugin state, one file per distinct state
@@ -25,8 +25,8 @@ My Song/
 └── .lock                   present while the project is open
 ```
 
-- View state is a separate file so that scrolling and zooming do not change the document and do
-  not show up when the document is compared between versions.
+- View state is a separate file so that scrolling, zooming and moving the start marker do not
+  change the document and do not show up when the document is compared between versions.
 - Files inside the folder that LINA reads or replaces must be regular files. A symbolic link in
   the place of `project.lina`, `view.lina`, a backup, the recovery copy, a state file or the lock
   file is refused with an error; it is never followed and never silently replaced. Media files may
@@ -85,7 +85,7 @@ Types: *id* is an integer from 1 up, below `next_id`, used by exactly one object
 | `tempo` | decimal | 20 to 300, in steps of 0.01. |
 | `time_signature` | `[integer, integer]` | 1 to 99 over 1, 2, 4, 8 or 16. |
 | `loop` | `{ enabled, start, length }` | The arrangement's loop range: boolean, ticks, ticks. |
-| `start_marker` | ticks | Where play starts from. |
+| `start_marker` | ticks | Where play starts from when the project has no readable view state ("View state"). No edit changes it. |
 | `launch_quantisation` | name | `none`, `8_bars`, `4_bars`, `2_bars`, `1_bar`, `1/2`, `1/4`, `1/8`, `1/16`, `1/32`. |
 | `media` | list of media references | |
 | `scenes` | list of scenes | In display order. |
@@ -302,12 +302,18 @@ order, any white space, and an integer literal where a decimal is expected (`"vo
 | Key | Type | Meaning |
 |---|---|---|
 | `format` | integer | `1`. |
-| `view` | name | `session` or `arrangement`: which view has the keys (both are shown, stacked; doc 12). |
-| `arrangement_zoom` | decimal | Horizontal zoom of the arrangement, greater than 0. The unit is a placeholder (a factor, 1 for the default width), to be fixed when the arrangement view exists. |
+| `view` | name | `session` or `arrangement`: which view has the keys (both are shown, stacked; doc 12). `arrangement` also when the clip editor has them. |
+| `arrangement_zoom` | decimal | Horizontal zoom of the arrangement, greater than 0: a factor of the default width, which is 24 logical pixels per quarter note. |
 | `arrangement_scroll` | ticks | The arrangement position at the left edge. |
+| `start_marker` | ticks | Where play starts from (doc 04). |
 
-It is written through a temporary file and a rename. There is no migration chain for it yet; a
-view state that cannot be read is dropped in favour of the defaults.
+It is written through a temporary file and a rename, after each save of the document. Changing the
+view state alone does not make the project count as changed, so a zoom or a start marker set after
+the last save is not kept.
+
+There is no migration chain for it yet. A view state that is missing or cannot be read, one
+without `start_marker` included, is dropped in favour of the defaults; the start marker is then
+the document's `start_marker`.
 
 ## Testing
 
@@ -343,7 +349,7 @@ As built, still to confirm:
    Or refuse?
 9. The limits: 2^62 for the identity counter, 256 MiB for a document, 1 GiB for one plugin
     state read in one piece, nesting depth 32.
-10. The zoom unit in `view.lina`.
+10. The zoom unit in `view.lina`: a factor of the default width.
 11. SHA-256 in `lina_format` rather than in the import service above it.
 
 Not built yet:
@@ -352,3 +358,5 @@ Not built yet:
     given, and the application does not choose one yet. A folder inside the project folder (for
     example `recording/`, beside `media/`) would keep a take with its project after a crash
     (doc 10, "Crash recovery", rule 3). *Proposed.*
+13. Removing `start_marker` from the document, now that the view state holds the start marker. It
+    remains only as the fallback described under "View state". *Proposed.*

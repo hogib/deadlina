@@ -19,7 +19,8 @@ constexpr std::string_view defaultText = "{\n"
                                          "  \"format\": 1,\n"
                                          "  \"view\": \"session\",\n"
                                          "  \"arrangement_zoom\": 1.0,\n"
-                                         "  \"arrangement_scroll\": 0\n"
+                                         "  \"arrangement_scroll\": 0,\n"
+                                         "  \"start_marker\": 0\n"
                                          "}\n";
 
 Error readError(const std::string &text) {
@@ -42,6 +43,7 @@ TEST_CASE("format/view: the text is canonical and reads back") {
       .view = MainView::Arrangement,
       .arrangementZoom = 0.1 + 0.2,
       .arrangementScroll = {model::maxTicks},
+      .startMarker = {model::ticksPerQuarter},
   };
   const auto otherText = writeViewState(other);
   REQUIRE(otherText.has_value());
@@ -49,7 +51,8 @@ TEST_CASE("format/view: the text is canonical and reads back") {
                         "  \"format\": 1,\n"
                         "  \"view\": \"arrangement\",\n"
                         "  \"arrangement_zoom\": 0.30000000000000004,\n"
-                        "  \"arrangement_scroll\": 9007199254740992\n"
+                        "  \"arrangement_scroll\": 9007199254740992,\n"
+                        "  \"start_marker\": 15120\n"
                         "}\n");
   const auto back = readViewState(*otherText);
   REQUIRE(back.has_value());
@@ -68,6 +71,7 @@ TEST_CASE("format/view: values that make no sense are not written") {
         .view = MainView::Session,
         .arrangementZoom = zoom,
         .arrangementScroll = model::TickPosition{0},
+        .startMarker = model::TickPosition{0},
     });
     REQUIRE(!text.has_value());
     REQUIRE(text.error().code == ErrorCode::Value);
@@ -78,9 +82,18 @@ TEST_CASE("format/view: values that make no sense are not written") {
         .view = MainView::Session,
         .arrangementZoom = 1.0,
         .arrangementScroll = {scroll},
+        .startMarker = model::TickPosition{0},
     });
     REQUIRE(!text.has_value());
     REQUIRE(text.error().where == "/arrangement_scroll");
+    const auto marker = writeViewState({
+        .view = MainView::Session,
+        .arrangementZoom = 1.0,
+        .arrangementScroll = model::TickPosition{0},
+        .startMarker = {scroll},
+    });
+    REQUIRE(!marker.has_value());
+    REQUIRE(marker.error().where == "/start_marker");
   }
 }
 
@@ -125,6 +138,15 @@ TEST_CASE("format/view: reading is strict") {
   REQUIRE(readError(replaced(text, "\"arrangement_scroll\": 0",
                              "\"arrangement_scroll\": -1"))
               .code == ErrorCode::Value);
+  error =
+      readError(replaced(text, "\"start_marker\": 0", "\"start_marker\": -1"));
+  REQUIRE(error.code == ErrorCode::Value);
+  REQUIRE(error.where == "/start_marker");
+  // A view state written before the start marker was part of it lacks the
+  // key, and is not read (the application then uses its defaults).
+  error = readError(replaced(text, ",\n  \"start_marker\": 0", ""));
+  REQUIRE(error.code == ErrorCode::Structure);
+  REQUIRE(error.message == "missing key \"start_marker\"");
   REQUIRE(readError(replaced(text, "\"arrangement_scroll\": 0",
                              "\"arrangement_scroll\": 0.5"))
               .code == ErrorCode::Structure);

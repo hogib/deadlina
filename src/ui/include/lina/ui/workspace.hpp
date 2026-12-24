@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 namespace lina::ui {
 
@@ -16,8 +17,9 @@ namespace lina::ui {
 /// and 9, and "Layout").
 ///
 /// The session and the arrangement are stacked, session on top, with a
-/// divider between them; either can also fill the area alone. Exactly one
-/// pane has keyboard focus, and it is always one that is showing.
+/// divider between them; either can also fill the area alone. The clip
+/// editor can be shown below them. Exactly one pane has keyboard focus, and
+/// it is always one that is showing.
 class Workspace final : public QObject {
   Q_OBJECT
   QML_ELEMENT
@@ -28,6 +30,8 @@ class Workspace final : public QObject {
   Q_PROPERTY(bool sessionVisible READ sessionVisible NOTIFY viewsChanged FINAL)
   Q_PROPERTY(
       bool arrangementVisible READ arrangementVisible NOTIFY viewsChanged FINAL)
+  Q_PROPERTY(bool clipVisible READ clipVisible WRITE setClipVisible NOTIFY
+                 clipVisibleChanged FINAL)
   Q_PROPERTY(double split READ split WRITE setSplit NOTIFY splitChanged FINAL)
   Q_PROPERTY(bool dividerDragging READ dividerDragging NOTIFY
                  dividerDraggingChanged FINAL)
@@ -35,7 +39,7 @@ class Workspace final : public QObject {
   Q_PROPERTY(QString helpText READ helpText NOTIFY helpChanged FINAL)
 
 public:
-  enum class Pane : std::uint8_t { Session, Arrangement };
+  enum class Pane : std::uint8_t { Session, Arrangement, Clip };
   Q_ENUM(Pane)
   enum class Views : std::uint8_t { Both, SessionOnly, ArrangementOnly };
   Q_ENUM(Views)
@@ -61,6 +65,11 @@ public:
   void setViews(Views views);
   [[nodiscard]] bool sessionVisible() const;
   [[nodiscard]] bool arrangementVisible() const;
+  /// The detail strip below both views (doc 12, "Layout"), which shows the
+  /// clip editor; the device chain is to share it. Hiding it while it has
+  /// the keys gives them to a view.
+  [[nodiscard]] bool clipVisible() const { return clipVisible_; }
+  void setClipVisible(bool visible);
 
   /// The session's share of the height both views have together.
   [[nodiscard]] double split() const { return split_; }
@@ -98,6 +107,7 @@ public:
 Q_SIGNALS:
   void focusedPaneChanged();
   void viewsChanged();
+  void clipVisibleChanged();
   void splitChanged();
   void dividerDraggingChanged();
   void helpChanged();
@@ -106,9 +116,13 @@ Q_SIGNALS:
 private:
   void setHelp(const QString &title, const QString &text);
   [[nodiscard]] bool isShowing(Pane pane) const;
+  /// The panes showing, top to bottom.
+  [[nodiscard]] std::vector<Pane> showing() const;
+  void stepPane(int direction);
 
   Pane focusedPane_{Pane::Session};
   Views views_{Views::Both};
+  bool clipVisible_{false};
   double split_{defaultSplit};
   std::optional<double> dragStart_;
   QString helpTitle_;

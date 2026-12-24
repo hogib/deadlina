@@ -28,6 +28,7 @@ set(lina_ui_test_failures
 # the process starts is the sanitizer's suppression file alone.
 
 add_library(lina_ui_test_support STATIC
+  support/fake_overviews.cpp
   support/fake_playback.cpp
   support/headless.cpp
   support/scripted_file_system.cpp)
@@ -40,18 +41,34 @@ target_compile_definitions(lina_ui_test_support PRIVATE
 
 lina_add_catch_test(lina_ui_tests
   SOURCES
+    arrangement_test.cpp
+    clip_editor_test.cpp
     commands_test.cpp
     document_controller_test.cpp
     models_test.cpp
     preferences_test.cpp
     project_files_test.cpp
+    review_fixes_test.cpp
+    session_test.cpp
     shell_test.cpp
+    timeline_test.cpp
+    views_commands_test.cpp
+    views_edges_test.cpp
+    views_events_test.cpp
   LIBRARIES lina::ui_test_support lina::model_test_support Qt6::Qml Qt6::Quick
   PROPERTIES
     ENVIRONMENT_MODIFICATION "${lina_ui_tsan_suppressions}"
     FAIL_REGULAR_EXPRESSION "${lina_ui_test_failures}"
     # Bringing up a QML engine takes about a minute under ThreadSanitizer on a loaded machine.
     TIMEOUT 300)
+
+# A bench, not a test: it reads the clock and is not registered with CTest
+# (docs/design/14-build-test-and-ci.md, "Benches"). Its header says how to run it.
+add_executable(lina_ui_frame_bench frame_bench.cpp)
+lina_target_defaults(lina_ui_frame_bench)
+target_link_libraries(lina_ui_frame_bench PRIVATE
+  Catch2::Catch2WithMain lina::ui_test_support lina::model_test_support
+  lina_uiplugin lina_shellplugin Qt6::Quick Qt6::QuickControls2 Qt6::Test)
 
 # The whole application, in process: Qt, JUCE, the bridge, the engine and the window.
 lina_add_catch_test(lina_app_tests

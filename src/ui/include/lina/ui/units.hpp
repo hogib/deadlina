@@ -33,6 +33,12 @@ namespace lina::ui {
 [[nodiscard]] QString formatPosition(model::TickPosition position,
                                      model::TimeSignature signature);
 
+/// A grid length as musicians name it: "1/16", "1/4", "1 bar", "4 bars";
+/// a length that is neither a whole number of bars nor a whole-note
+/// fraction in ticks ("3780 ticks").
+[[nodiscard]] QString formatGridLength(model::TickDuration length,
+                                       model::TimeSignature signature);
+
 } // namespace lina::ui
 
 #endif // LINA_UI_UNITS_HPP

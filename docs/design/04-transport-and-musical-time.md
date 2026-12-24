@@ -50,7 +50,9 @@ come later. *Proposed* marks a suggestion not yet adopted.
    property that can be on while playing (see docs 05 and 06). `[own design]`
 2. **(R1)** Play starts from the start marker, a position the user sets by clicking in the
    arrangement. Stop halts playback and leaves the playhead where it stopped; a second stop returns
-   the playhead to the start marker. `[own design]`
+   the playhead to the start marker. The start marker belongs to the project's view state, not to
+   its content: moving it is not an edit and adds no undo step (doc 12, principle 3).
+   `[own design]`
 3. **(R1)** "Continue" starts from where the playhead stopped. `[own design]`
 4. **(R1)** While playing, the playhead position is reported to the interface often enough for
    smooth motion, and that reporting never delays audio. `[own design]`
@@ -112,6 +114,14 @@ Two different things are called quantisation. This doc names them apart.
 4. **(R1) Edit snapping** decides where dragged or drawn items land in an editor. It is a
    property of each editor view, follows the zoom level by default, and can be fixed to a value
    or switched off. It never changes what launch quantisation does. `[own design]`
+   - Following the zoom, the snap is the finest step at least 12 pixels wide. The steps are the
+     1/64, 1/32, 1/16 and 1/8 notes that are shorter than the beat, the beat of the time
+     signature, one bar, and 2, 4, 8 and so on up to 1024 bars.
+   - Commands fix the snap at the next finer or coarser step than the one in use, switch it off,
+     and make it follow the zoom again. Each editor shows its current snap. Holding Alt during a
+     drag or a double-click bypasses it (doc 12, principle 6).
+   - As built, the arrangement and the note editor each have a snap of their own, which is not
+     saved. Triplet and quintuplet steps are not built yet.
 5. **(R1) Note quantisation**: a command that moves the start of each selected note to the
    nearest line of a chosen grid. The first release has it in this basic form (doc 08).
    `[own design]`

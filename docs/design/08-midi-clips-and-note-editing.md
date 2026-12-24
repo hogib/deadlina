@@ -15,6 +15,8 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
    *Proposed.*
 4. **(R1)** Two notes of the same pitch never overlap in one clip. An edit that would create an
    overlap shortens the earlier note so that it ends where the later one starts. *Proposed.*
+   - When an edit makes two notes of one pitch start together, one of them is removed: the note
+     that was not edited, or of two edited notes the one that came first before the edit.
 5. **(R1)** A note's length is at least one stored time unit; a zero-length note cannot exist.
 6. Later: release velocity, a mute flag per note, per-note chance of playing, and per-note pitch
    and pressure curves for expressive controllers.
@@ -81,18 +83,25 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
 2. **(R1)** Operations: draw a note, select (click, rubber band, extend with a modifier, select
    all), move in time and pitch, change length from either end, delete, duplicate, copy and
    paste.
+   - Double-clicking an empty place draws a note at the snap line before the pointer. It is one
+     snap step long and has velocity 100.
+   - Duplicates are placed directly after the end of the last selected note.
+   - As built, copy and paste is not built yet.
 3. **(R1)** Keyboard operations on the selection: move by one snap step, transpose by a semitone
-   and by an octave.
+   and by an octave. With snapping off, a step is a 1/16 note, also for drawing.
 4. **(R1)** A velocity lane under the notes shows one bar per note; dragging changes velocity for
-   the note or for the whole selection.
+   the note or for the whole selection. Every note changes by the same amount from the velocity
+   it had, within 1 to 127. Notes are drawn fainter the lower their velocity.
 5. **(R1)** Clicking or moving a note plays it through the track's instrument, so the user hears
-   what they are editing. This can be switched off.
-6. **(R1)** The clip's start, loop range and length are shown and editable in the same view.
+   what they are editing. This can be switched off. Not built yet.
+6. **(R1)** The clip's start, loop range and length are shown and editable in the same view. As
+   built, they are shown in the ruler but cannot be edited there yet.
 7. **(R1)** Editing works while the clip is playing, and changes are heard on the next pass
    without stopping playback.
 8. **(R1)** Every edit is undoable. A drag is one undo step, not one per pointer movement.
 9. Later: showing only the pitches in use; highlighting a chosen scale; a drum layout with one
    named row per sound; entering notes step by step from a keyboard.
+10. As built, the note editor does not show the playhead yet.
 
 ## Recording
 
@@ -118,7 +127,8 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
    clip when nothing is selected) to the nearest line of a chosen grid value. Note lengths are
    kept; rule 4 of the note model resolves any overlaps that result.
 2. **(R1)** The grid value defaults to the editor's current snap value and can be chosen in the
-   command.
+   command. With snapping off it is a 1/16 note. As built, the command always uses the default;
+   choosing another value in it is not built yet.
 3. Later: partial strength, quantising note ends, swing.
 
 ## Files

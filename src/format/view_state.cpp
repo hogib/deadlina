@@ -43,6 +43,13 @@ std::expected<std::string, Error> write(const ViewState &state) {
         .message = "the scroll position is not a storable position",
     });
   }
+  if (!model::isStorable(state.startMarker)) {
+    return std::unexpected(Error{
+        .code = ErrorCode::Value,
+        .where = "/start_marker",
+        .message = "the start marker is not a storable position",
+    });
+  }
   detail::JsonWriter out;
   out.beginObject(detail::Layout::Block);
   out.key("format");
@@ -53,6 +60,8 @@ std::expected<std::string, Error> write(const ViewState &state) {
   out.number(state.arrangementZoom);
   out.key("arrangement_scroll");
   out.signedInteger(state.arrangementScroll.ticks);
+  out.key("start_marker");
+  out.signedInteger(state.startMarker.ticks);
   out.endObject();
   return out.finish();
 }
@@ -69,8 +78,13 @@ std::expected<ViewState, Error> read(std::string_view bytes) {
   detail::StrictReader in;
   const Node root = detail::rootNode(*tree);
   ViewState state;
-  if (in.expectObject(
-          root, {"format", "view", "arrangement_zoom", "arrangement_scroll"})) {
+  if (in.expectObject(root, {
+                                "format",
+                                "view",
+                                "arrangement_zoom",
+                                "arrangement_scroll",
+                                "start_marker",
+                            })) {
     const Node format = member(root, "format");
     const std::uint64_t version =
         in.unsignedInteger(format, std::numeric_limits<std::uint64_t>::max());
@@ -88,6 +102,9 @@ std::expected<ViewState, Error> read(std::string_view bytes) {
     }
     const Node scroll = member(root, "arrangement_scroll");
     state.arrangementScroll = {in.signedInteger(scroll, 0, model::maxTicks)};
+    state.startMarker = {
+        in.signedInteger(member(root, "start_marker"), 0, model::maxTicks),
+    };
   }
   if (auto error = in.takeError()) {
     return std::unexpected(std::move(*error));

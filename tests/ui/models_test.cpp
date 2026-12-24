@@ -162,9 +162,8 @@ TEST_CASE("play starts at the start marker; stop leaves the playhead, and a "
   FakePlayback &playback = fixture.playback;
   TransportController transport(document, playback);
   const QSignalSpy playing(&transport, &TransportController::playingChanged);
-  REQUIRE(document.perform(
-      "Move Start Marker",
-      model::SetProjectProperty{model::StartMarkerValue{{4 * quarter}}}));
+  transport.setStartMarker({4 * quarter});
+  CHECK(playback.startMarker == model::TickPosition{4 * quarter});
 
   CHECK(transport.canPlay());
   CHECK(transport.positionText() == "1.1.1");
@@ -336,9 +335,9 @@ TEST_CASE("the start marker and the time signature move what is shown",
       model::SetProjectProperty{model::TimeSignatureValue{
           model::TimeSignature::make(6, 8).value_or(model::TimeSignature{})}}));
   CHECK(position.count() == 1);
-  REQUIRE(fixture.document.perform(
-      "Start Marker",
-      model::SetProjectProperty{model::StartMarkerValue{{quarter}}}));
+  transport.setStartMarker({quarter});
+  CHECK(position.count() == 2);
+  transport.setStartMarker({quarter});
   CHECK(position.count() == 2);
   REQUIRE(fixture.document.perform(
       "Loop", model::SetProjectProperty{model::LoopRangeValue{

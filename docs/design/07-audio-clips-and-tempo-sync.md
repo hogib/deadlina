@@ -111,6 +111,11 @@ release that knowledge is a single number per clip.
    sample folders are full of them. Opus comes later. `[own design]`
 2. **(R1)** A waveform overview is computed in the background when a file is first used and kept
    for next time. A clip is playable before its overview is ready.
+   - A clip in the arrangement shows one waveform for all channels together: the lowest and
+     highest sample of any channel. It shows the part of the file the clip plays, at the speed it
+     plays it, with every repeat of its loop.
+   - While a project has no folder, its overviews are kept in memory only.
+   - A clip whose file is relinked gets the waveform of the new file.
 3. **(R1)** A file that is missing when a project is opened is reported clearly; the clip keeps
    its settings and plays silence until the file is found or relinked (doc 10).
 

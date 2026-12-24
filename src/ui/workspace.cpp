@@ -10,11 +10,39 @@ namespace lina::ui {
 Workspace::Workspace(QObject *parent) : QObject(parent) {}
 
 bool Workspace::isShowing(Pane pane) const {
+  if (pane == Pane::Clip) {
+    return clipVisible_;
+  }
   return pane == Pane::Session ? sessionVisible() : arrangementVisible();
 }
 
+std::vector<Workspace::Pane> Workspace::showing() const {
+  std::vector<Pane> panes;
+  for (const Pane pane : {Pane::Session, Pane::Arrangement, Pane::Clip}) {
+    if (isShowing(pane)) {
+      panes.push_back(pane);
+    }
+  }
+  return panes;
+}
+
+void Workspace::setClipVisible(bool visible) {
+  if (visible == clipVisible_) {
+    return;
+  }
+  clipVisible_ = visible;
+  Q_EMIT clipVisibleChanged();
+  if (!visible && focusedPane_ == Pane::Clip) {
+    focusedPane_ = showing().front();
+    Q_EMIT focusedPaneChanged();
+    Q_EMIT focusReturned();
+  }
+}
+
 void Workspace::setFocusedPane(Pane pane) {
-  if (!isShowing(pane)) {
+  if (pane == Pane::Clip) {
+    setClipVisible(true);
+  } else if (!isShowing(pane)) {
     setViews(Views::Both);
   }
   if (pane != focusedPane_) {
@@ -24,19 +52,21 @@ void Workspace::setFocusedPane(Pane pane) {
   Q_EMIT focusReturned();
 }
 
-void Workspace::focusNextPane() {
-  if (views_ == Views::Both) {
-    setFocusedPane(focusedPane_ == Pane::Session ? Pane::Arrangement
-                                                 : Pane::Session);
-  } else {
-    // One view showing: one pane, which takes the keys back.
-    Q_EMIT focusReturned();
-  }
-}
+void Workspace::focusNextPane() { stepPane(1); }
 
-void Workspace::focusPreviousPane() {
-  // Two panes: the previous one is the next one.
-  focusNextPane();
+void Workspace::focusPreviousPane() { stepPane(-1); }
+
+void Workspace::stepPane(int direction) {
+  const std::vector<Pane> panes = showing();
+  if (panes.size() == 1) {
+    // One pane showing, which takes the keys back.
+    Q_EMIT focusReturned();
+    return;
+  }
+  const auto at = std::ranges::find(panes, focusedPane_) - panes.begin();
+  const auto count = static_cast<std::ptrdiff_t>(panes.size());
+  setFocusedPane(
+      panes.at(static_cast<std::size_t>((at + direction + count) % count)));
 }
 
 void Workspace::setViews(Views views) {

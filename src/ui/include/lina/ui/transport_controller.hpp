@@ -29,6 +29,9 @@ class DocumentController;
 ///     (docs/design/13-architecture.md, "The interface", item 5).
 ///
 /// The playhead is not part of the document and undo never touches it.
+/// Nor is the start marker: it is view state, saved with the project's view
+/// (format::ViewState) and moved without an undo step; the engine is told
+/// where it is, for a launch while stopped.
 /// The tempo is: each change is a command, and a drag of the tempo is one
 /// undo step however far it went.
 class TransportController final : public QObject {
@@ -64,6 +67,9 @@ public:
   [[nodiscard]] QString positionText() const;
   [[nodiscard]] QString tempoText() const;
   [[nodiscard]] bool tempoDragging() const { return dragStart_.has_value(); }
+  [[nodiscard]] model::TickPosition startMarker() const { return startMarker_; }
+  /// Moves the start marker: no command, no undo step.
+  void setStartMarker(model::TickPosition position);
 
   /// The metronome and the count-in: the application's preferences
   /// (preferences.hpp), kept for every project and handed to the playback.
@@ -83,6 +89,10 @@ public:
   Q_INVOKABLE void togglePlayback();
   /// Reads the engine's position. Called once per frame while playing.
   Q_INVOKABLE void poll();
+  /// After a session request: launching while stopped starts the engine's
+  /// transport at the start marker (doc 05, "Launching and stopping", rule
+  /// 7), which the transport then shows as playing.
+  void followEngine();
 
   /// Sets the tempo from typed text and says whether it was taken; text
   /// that is not a tempo leaves the tempo alone and the notice says why.
@@ -107,6 +117,7 @@ Q_SIGNALS:
   void tempoChanged();
   void preferencesChanged();
   void tempoDraggingChanged();
+  void startMarkerChanged();
 
 private:
   void start(model::TickPosition from);
@@ -123,6 +134,7 @@ private:
   bool playing_{false};
   bool canPlay_{false};
   model::TickPosition position_;
+  model::TickPosition startMarker_;
   std::optional<model::Tempo> dragStart_;
 };
 
