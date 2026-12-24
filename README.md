@@ -35,6 +35,9 @@ and these parts:
   arrangement, and what plays after the transport restarts;
 - audio import: WAV, AIFF, FLAC, MP3 and Ogg Vorbis, converted to the project's sample rate,
   with waveform overviews and tempo detection on a worker;
+- plugin hosting: VST3 and LV2 plugins, scanned in separate processes so that a crashing or
+  hanging plugin is only listed as failed, with their state saved in the project and missing
+  plugins kept as placeholders;
 - the interface shell: the main window with stacked session and arrangement panes (still
   empty), the command list, undo and redo, the transport bar, light and dark.
 

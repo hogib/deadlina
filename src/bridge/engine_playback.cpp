@@ -356,4 +356,46 @@ std::optional<std::string> EnginePlayback::takeOutputLoss() {
   return std::exchange(loss_, std::nullopt);
 }
 
+void EnginePlayback::setPluginCatalog(const engine::PluginCatalog &catalog) {
+  engine_->setPluginCatalog(catalog);
+}
+
+void EnginePlayback::setStateLoader(engine::StateLoader loader) {
+  engine_->setStateLoader(std::move(loader));
+}
+
+std::vector<engine::DeviceProblem> EnginePlayback::deviceProblems() const {
+  return engine_->deviceProblems();
+}
+
+std::optional<std::string>
+EnginePlayback::pullDeviceState(model::DeviceId device) {
+  return engine_->pullDeviceState(device);
+}
+
+std::vector<engine::DeviceStateChange>
+EnginePlayback::devicesWithChangedState() const {
+  return engine_->devicesWithChangedState();
+}
+
+std::vector<engine::DeviceParameter>
+EnginePlayback::deviceParameters(model::DeviceId device) const {
+  return engine_->deviceParameters(device);
+}
+
+bool EnginePlayback::deviceHasEditor(model::DeviceId device) const {
+  return engine_->deviceHasEditor(device);
+}
+
+std::expected<void, std::string>
+EnginePlayback::openEditor(model::DeviceId device, const std::string &title) {
+  return engine_->openEditor(device, title);
+}
+
+void EnginePlayback::closeEditor(model::DeviceId device) {
+  engine_->closeEditor(device);
+}
+
+void EnginePlayback::closeAllEditors() { engine_->closeAllEditors(); }
+
 } // namespace lina::bridge

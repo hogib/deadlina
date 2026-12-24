@@ -374,6 +374,11 @@ void Projection::releaseEngineObjects() {
   built_ = false;
   clips_.clear();
   slotClips_.clear();
+  for (const auto &[id, entry] : devices_) {
+    if (entry.binding != nullptr) {
+      entry.binding->release(*entry.plugin, id);
+    }
+  }
   devices_.clear();
   for (const auto &[id, entry] : tracks_) {
     entry.track->removeListener(&quietListener_);
@@ -536,6 +541,7 @@ te::Plugin *Projection::deviceFor(const model::Device &device,
   }
   DeviceEntry entry;
   entry.binding = registry_->find(device.plugin);
+  entry.stored = device;
   entry.plugin = insertPlugin(list, entry.binding != nullptr
                                         ? entry.binding->createState(device)
                                         : PlaceholderPlugin::create());
@@ -586,7 +592,8 @@ void Projection::syncDevices(const model::Project &project,
 }
 
 void Projection::syncDevice(const model::Device &device) {
-  const DeviceEntry &entry = devices_.at(device.id);
+  DeviceEntry &entry = devices_.at(device.id);
+  entry.stored = device;
   entry.plugin->setEnabled(!device.bypassed);
   if (entry.binding != nullptr) {
     entry.binding->apply(*entry.plugin, device);
@@ -598,8 +605,39 @@ void Projection::removeDevice(model::DeviceId device) {
   if (found == devices_.end()) {
     return;
   }
+  if (found->second.binding != nullptr) {
+    found->second.binding->release(*found->second.plugin, device);
+  }
   found->second.plugin->deleteFromParent();
   devices_.erase(found);
+}
+
+bool Projection::rebind() {
+  bool made = false;
+  for (auto &[id, entry] : devices_) {
+    if (entry.binding != nullptr) {
+      continue;
+    }
+    const DeviceBinding *binding = registry_->find(entry.stored.plugin);
+    if (binding == nullptr) {
+      continue;
+    }
+    auto *list = entry.plugin->getOwnerList();
+    requireMade(list != nullptr, "a placeholder's chain");
+    const int index = list->getPlugins().indexOf(entry.plugin.get());
+    const auto plugin =
+        list->insertPlugin(binding->createState(entry.stored), index);
+    requireMade(plugin != nullptr, "a plugin");
+    entry.plugin->deleteFromParent();
+    entry.plugin = plugin;
+    entry.binding = binding;
+    entry.plugin->setEnabled(!entry.stored.bypassed);
+    binding->apply(*entry.plugin, entry.stored);
+    made = true;
+  }
+  // The edit's own undo history is not used (doc 13).
+  edit_->getUndoManager().clearUndoHistory();
+  return made;
 }
 
 void Projection::syncMixer(const model::Project &project) {

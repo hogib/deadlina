@@ -7,15 +7,22 @@
 #include "lina/bridge/event_loop_bridge.hpp"
 #include "lina/engine/engine.hpp"
 #include "lina/engine/message_thread.hpp"
+#include "lina/engine/plugin_scanner.hpp"
 #include "lina/format/file_system.hpp"
 #include "lina/ui/shell.hpp"
 
+#include <QObject>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QTimer>
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <thread>
 
 namespace lina::app {
 
@@ -47,8 +54,15 @@ public:
   /// A QGuiApplication must exist. `storage` is the folder for the
   /// engine's settings and caches. Throws std::runtime_error when the
   /// window cannot be made.
+  ///
+  /// With `plugins`, the plugins the scanner's cache lists are known from
+  /// the start, and a scan runs on a thread of its own once the window is
+  /// shown; what it finds is handed to the engine on the main thread
+  /// (docs/design/13-architecture.md, "Start-up and shutdown", 1). Without
+  /// it, as in tests, no plugin is hosted.
   Application(const Options &options, const std::filesystem::path &storage,
-              const EngineSetup &setup = {});
+              const EngineSetup &setup = {},
+              std::optional<engine::ScannerConfig> plugins = std::nullopt);
   ~Application();
 
   Application(const Application &) = delete;
@@ -59,6 +73,23 @@ public:
   [[nodiscard]] ui::Shell &shell() { return shell_; }
   [[nodiscard]] QQuickWindow *window() const;
   [[nodiscard]] bool hasAudioOutput() const { return playback_.hasOutput(); }
+
+  /// True while the plugin scan started at start-up runs; its result has
+  /// been handed to the main thread once this is false.
+  [[nodiscard]] bool scanningPlugins() const { return scanning_.load(); }
+
+  /// The plugins the engine was last given: the cache's at start, the
+  /// scan's once it has reached the main thread. What a list of found and
+  /// failed plugins shows (docs/design/15-plugin-hosting.md, "Scanning", 4).
+  [[nodiscard]] const engine::PluginCatalog &pluginCatalog() const {
+    return catalog_;
+  }
+
+  /// How often what plugins report of their own changes is looked at
+  /// (DocumentController::pollPluginStates()).
+  static constexpr std::chrono::milliseconds pluginPollInterval{100};
+  /// The timer that does it.
+  [[nodiscard]] const QTimer &pluginPollTimer() const { return pluginPoll_; }
 
   /// Stops playback and closes the audio output: the first step of
   /// shutdown, which the destructor takes if it has not been taken.
@@ -71,6 +102,8 @@ private:
   /// heard nowhere, so that the transport still runs, and the notice says
   /// why nothing is heard.
   void openAudioOutput();
+  /// Hands the engine `catalog` and keeps it.
+  void usePlugins(engine::PluginCatalog catalog);
 
   engine::MessageThread messageThread_;
   bridge::EventLoopBridge eventLoopBridge_;
@@ -79,6 +112,16 @@ private:
   format::PosixFileSystem files_;
   ui::Shell shell_;
   std::unique_ptr<QQmlApplicationEngine> qml_;
+  /// What a scan's result is delivered through: a result that arrives
+  /// after it is gone is dropped.
+  QObject scanResults_;
+  engine::PluginCatalog catalog_;
+  QTimer pluginPoll_;
+  std::optional<engine::PluginScanner> scanner_;
+  std::atomic<bool> scanning_{false};
+  /// Last, so that it is stopped and joined first: a scan in progress is
+  /// stopped and the plugin being examined is killed.
+  std::jthread scanThread_;
 };
 
 /// main(): the Qt application, the options, the Application, the event

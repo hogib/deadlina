@@ -116,7 +116,12 @@ set_property(GLOBAL APPEND PROPERTY LINA_COVERAGE_BINARIES "$<TARGET_FILE:lina>"
 add_test(NAME lina_prints_its_version COMMAND lina --version)
 add_test(NAME lina_prints_help COMMAND lina --help)
 add_test(NAME lina_refuses_an_unknown_option COMMAND lina --loud)
+# The plugin scanner starts the executable as its child (docs/design/15-plugin-hosting.md): with
+# the scanner's flag and nothing to do, it says how it is used, before any of the application
+# starts.
+add_test(NAME lina_acts_as_the_plugin_scanner_child COMMAND lina --lina-plugin-scan)
 set_tests_properties(lina_prints_its_version lina_prints_help lina_refuses_an_unknown_option
+  lina_acts_as_the_plugin_scanner_child
   PROPERTIES
     ENVIRONMENT "${lina_ui_test_environment}"
     ENVIRONMENT_MODIFICATION "${lina_ui_test_environment_modification}"
@@ -124,3 +129,5 @@ set_tests_properties(lina_prints_its_version lina_prints_help lina_refuses_an_un
 set_tests_properties(lina_prints_its_version PROPERTIES PASS_REGULAR_EXPRESSION "LINA [0-9]+\\.[0-9]+\\.[0-9]+")
 set_tests_properties(lina_prints_help PROPERTIES PASS_REGULAR_EXPRESSION "--no-audio")
 set_tests_properties(lina_refuses_an_unknown_option PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(lina_acts_as_the_plugin_scanner_child PROPERTIES
+  PASS_REGULAR_EXPRESSION "usage: --lina-plugin-scan")

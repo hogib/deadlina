@@ -2,11 +2,14 @@
 #ifndef LINA_BRIDGE_PLAYBACK_HPP
 #define LINA_BRIDGE_PLAYBACK_HPP
 
+#include "lina/engine/devices.hpp"
+#include "lina/engine/plugin_catalog.hpp"
 #include "lina/model/change_set.hpp"
 #include "lina/model/project.hpp"
 #include "lina/model/time.hpp"
 
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -139,6 +142,47 @@ public:
 
   [[nodiscard]] virtual SessionView
   session(const model::Project &project) const = 0;
+
+  // --- Hosted plugins (docs/design/15-plugin-hosting.md) ---
+  //
+  // See engine::Engine for the rules. Nothing here writes to the document:
+  // state pulled from a plugin reaches it only by a command the caller
+  // issues.
+
+  /// The plugins devices can stand for, as a scan found them.
+  virtual void setPluginCatalog(const engine::PluginCatalog &catalog) = 0;
+
+  /// How the stored state of a device is read: from the folder of the
+  /// project that is set next, or that was set.
+  virtual void setStateLoader(engine::StateLoader loader) = 0;
+
+  /// The devices that do not play as the document says, in order of
+  /// identity.
+  [[nodiscard]] virtual std::vector<engine::DeviceProblem>
+  deviceProblems() const = 0;
+
+  /// The state of a device's plugin now; nothing for a device that is not
+  /// hosted.
+  [[nodiscard]] virtual std::optional<std::string>
+  pullDeviceState(model::DeviceId device) = 0;
+
+  /// The devices whose plugin changed itself since its state was last
+  /// pulled, with how many changes it has reported.
+  [[nodiscard]] virtual std::vector<engine::DeviceStateChange>
+  devicesWithChangedState() const = 0;
+
+  /// What a generic parameter panel shows of a device.
+  [[nodiscard]] virtual std::vector<engine::DeviceParameter>
+  deviceParameters(model::DeviceId device) const = 0;
+
+  [[nodiscard]] virtual bool deviceHasEditor(model::DeviceId device) const = 0;
+  /// Opens a device's editor window, titled `title`; an error when the
+  /// generic panel is to be shown instead.
+  [[nodiscard]] virtual std::expected<void, std::string>
+  openEditor(model::DeviceId device, const std::string &title) = 0;
+  virtual void closeEditor(model::DeviceId device) = 0;
+  /// Closes every editor window, as when the main window closes.
+  virtual void closeAllEditors() = 0;
 };
 
 } // namespace lina::bridge

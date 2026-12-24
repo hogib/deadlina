@@ -13,11 +13,16 @@
 #include <algorithm>
 #include <chrono>
 #include <exception>
+#include <expected>
 #include <limits>
+#include <map>
+#include <set>
+#include <span>
 #include <string>
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace lina::ui {
 
@@ -37,6 +42,34 @@ std::filesystem::path toPath(const QUrl &url) {
 
 QString explain(const format::Error &error) {
   return QString::fromStdString(format::describe(error));
+}
+
+/// Reads plugin state from the state store of the project folder `root`.
+engine::StateLoader stateLoaderFor(format::FileSystem &files,
+                                   const std::filesystem::path &root) {
+  return
+      [&files, root](
+          const std::string &name) -> std::expected<std::string, std::string> {
+        auto bytes = format::ProjectFolder(files, root).loadState(name);
+        if (!bytes) {
+          return std::unexpected(format::describe(bytes.error()));
+        }
+        return std::move(*bytes);
+      };
+}
+
+/// Every device of the project, in the order of its tracks.
+std::vector<model::DeviceId> allDevices(const model::Project &project) {
+  std::vector<model::DeviceId> devices;
+  const auto add = [&](const model::Track &track) {
+    for (const model::Device &device : track.devices) {
+      devices.push_back(device.id);
+    }
+  };
+  std::ranges::for_each(project.tracks, add);
+  std::ranges::for_each(project.returns, add);
+  add(project.master);
+  return devices;
 }
 
 /// Where relative media paths are looked for while a project has no
@@ -79,6 +112,7 @@ DocumentController::DocumentController(bridge::Playback &playback,
                                        QString writtenBy, QObject *parent)
     : QObject(parent), playback_(&playback), files_(&files),
       writtenBy_(std::move(writtenBy)) {
+  readStateFrom(std::nullopt);
   playback_->setProject(document_.project(), untitledMediaFolder());
 }
 
@@ -91,6 +125,14 @@ bool DocumentController::perform(const QString &name,
   if (inGesture()) {
     return false;
   }
+  // What plugins changed on their own is taken first, as steps of its own,
+  // so that an edit of a device (removing it, copying it) never loses it.
+  flushPluginChanges();
+  return performNow(name, commands);
+}
+
+bool DocumentController::performNow(const QString &name,
+                                    std::span<const model::Command> commands) {
   const bool modifiedBefore = modified();
   auto changes = document_.perform(name.toStdString(), commands);
   if (!changes) {
@@ -111,6 +153,13 @@ bool DocumentController::perform(const QString &name,
 }
 
 bool DocumentController::beginGesture(const QString &name) {
+  if (!inGesture()) {
+    flushPluginChanges();
+  }
+  return openStep(name);
+}
+
+bool DocumentController::openStep(const QString &name) {
   if (!document_.begin(name.toStdString())) {
     return false;
   }
@@ -171,6 +220,9 @@ void DocumentController::cancelGesture() {
 }
 
 void DocumentController::undo() {
+  if (!inGesture()) {
+    flushPluginChanges();
+  }
   const bool modifiedBefore = modified();
   // Refused with nothing to undo, and during a gesture.
   auto changes = document_.undo();
@@ -184,6 +236,11 @@ void DocumentController::undo() {
 }
 
 void DocumentController::redo() {
+  // A change a plugin made on its own is an edit like any other: taken
+  // first, it leaves nothing to redo.
+  if (!inGesture()) {
+    flushPluginChanges();
+  }
   const bool modifiedBefore = modified();
   auto changes = document_.redo();
   if (!changes) {
@@ -522,6 +579,7 @@ void DocumentController::install(model::Document document,
     viewState_ = {};
   }
   try {
+    readStateFrom(folder_);
     playback_->setProject(
         document_.project(),
         folder_ ? format::ProjectFolder(*files_, folder_->root).mediaFolder()
@@ -583,9 +641,141 @@ bool DocumentController::saveAsFolder(const std::filesystem::path &root) {
   return true;
 }
 
+void DocumentController::readStateFrom(
+    const std::optional<OpenFolder> &folder) {
+  if (folder) {
+    playback_->setStateLoader(stateLoaderFor(*files_, folder->root));
+    return;
+  }
+  // An untitled project has no state of its own to read.
+  playback_->setStateLoader(
+      [](const std::string &) -> std::expected<std::string, std::string> {
+        return std::unexpected("the project has no folder");
+      });
+}
+
+std::set<model::DeviceId> DocumentController::unrestoredDevices() const {
+  std::set<model::DeviceId> devices;
+  for (const engine::DeviceProblem &problem : playback_->deviceProblems()) {
+    if (problem.kind == engine::DeviceProblemKind::StateNotRestored) {
+      devices.insert(problem.device);
+    }
+  }
+  return devices;
+}
+
+std::optional<std::vector<model::Command>>
+DocumentController::stateCommands(const std::filesystem::path &root,
+                                  std::span<const model::DeviceId> devices) {
+  // A device whose stored state the plugin was not given runs from other
+  // state; what it refers to is kept, so that saving loses nothing (doc 09,
+  // "Devices", 9).
+  const std::set<model::DeviceId> unrestored = unrestoredDevices();
+  format::ProjectFolder folder(*files_, root);
+  std::vector<model::Command> commands;
+  for (const model::DeviceId id : devices) {
+    const model::Device *device = model::findDevice(project(), id).device;
+    const auto bytes = device != nullptr && !unrestored.contains(id)
+                           ? playback_->pullDeviceState(id)
+                           : std::nullopt;
+    if (!bytes) {
+      continue;
+    }
+    const auto name = folder.storeState(*bytes);
+    if (!name) {
+      notify(tr("The state of a plugin could not be stored, and the project "
+                "is unchanged: %1.")
+                 .arg(explain(name.error())),
+             true);
+      return std::nullopt;
+    }
+    if (*name != device->stateRef) {
+      commands.emplace_back(model::SetDeviceProperty{
+          .device = id,
+          .property = model::StateValue{*name},
+      });
+    }
+  }
+  return commands;
+}
+
+void DocumentController::pollPluginStates(std::chrono::nanoseconds now) {
+  std::map<model::DeviceId, Watched> still;
+  std::vector<model::DeviceId> due;
+  for (const engine::DeviceStateChange &change :
+       playback_->devicesWithChangedState()) {
+    const auto before = watched_.find(change.device);
+    if (before == watched_.end() || before->second.reports != change.reports) {
+      still.emplace(change.device,
+                    Watched{.reports = change.reports, .since = now});
+      continue;
+    }
+    still.emplace(change.device, before->second);
+    if (now - before->second.since >= pluginQuiet) {
+      due.push_back(change.device);
+    }
+  }
+  watched_ = std::move(still);
+  // A gesture of the user's own is not interleaved with: the change is
+  // taken when it has ended.
+  if (inGesture()) {
+    return;
+  }
+  for (const model::DeviceId device : due) {
+    captureChange(device);
+  }
+}
+
+void DocumentController::flushPluginChanges() {
+  for (const engine::DeviceStateChange &change :
+       playback_->devicesWithChangedState()) {
+    captureChange(change.device);
+  }
+}
+
+void DocumentController::captureChange(model::DeviceId device) {
+  watched_.erase(device);
+  if (!folder_ || folder_->readOnly) {
+    // Nowhere to store it: an explicit save into a folder takes it.
+    return;
+  }
+  const auto commands = stateCommands(folder_->root, std::span{&device, 1});
+  if (!commands || commands->empty()) {
+    return;
+  }
+  const model::Device *found = model::findDevice(project(), device).device;
+  performNow(tr("Change %1").arg(QString::fromStdString(found->plugin.name)),
+             *commands);
+}
+
 bool DocumentController::saveInto(const OpenFolder &target) {
+  endGesture();
+  // Plugins that never report a change are asked on every explicit save
+  // (docs/design/15-plugin-hosting.md, "Plugin state", 4). Their state goes
+  // into the document as one step, which a save that fails takes back.
+  const std::vector<model::DeviceId> devices = allDevices(project());
+  const auto commands = stateCommands(target.root, devices);
+  if (!commands) {
+    return false;
+  }
+  const bool capturing = !commands->empty();
+  if (capturing) {
+    // The engine reads the new state from where it was stored.
+    playback_->setStateLoader(stateLoaderFor(*files_, target.root));
+    openStep(tr("Plugin state"));
+    for (const model::Command &command : *commands) {
+      applyInGesture(command);
+    }
+  }
+  const auto takeBack = [&] {
+    if (capturing) {
+      readStateFrom(folder_);
+      cancelGesture();
+    }
+  };
   auto image = format::writeDocument(document_, writtenBy_.toStdString());
   if (!image) {
+    takeBack();
     notify(
         tr("The project could not be saved: %1.").arg(explain(image.error())),
         true);
@@ -594,12 +784,16 @@ bool DocumentController::saveInto(const OpenFolder &target) {
   format::ProjectFolder folder(*files_, target.root);
   auto report = folder.save(*image);
   if (!report) {
+    takeBack();
     notify(tr("The project could not be saved, and the last saved version is "
               "unchanged: %1. Check that the disk has room and that the folder "
               "can be written to, then save again.")
                .arg(explain(report.error())),
            true);
     return false;
+  }
+  if (capturing) {
+    endGesture();
   }
   const bool modifiedBefore = modified();
   savedStep_ = undoSteps_.empty() ? 0 : undoSteps_.back();

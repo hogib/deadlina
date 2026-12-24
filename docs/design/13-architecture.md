@@ -61,9 +61,10 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 ## Processes
 
 1. **The application.** One process holds the document, the engine and the interface.
-2. **Plugin scanner.** The same executable started with a scanner argument, one plugin at a time,
-   so that a plugin crashing while examined is recorded as failed (doc 09). Tracktion provides
-   the child-process mechanism; it is off by default and LINA turns it on.
+2. **Plugin scanner.** The same executable started with `--lina-plugin-scan`, one VST3 bundle or
+   one LV2 plugin per child, so that a plugin crashing or hanging while examined is recorded as
+   failed (doc 09). The scanner is LINA's own, built on JUCE's plugin formats; Tracktion's
+   mechanism has no time limit and scans LV2 in process (doc 15, "Scanning").
 3. Later: plugin host processes, for isolation of running plugins (doc 15).
 
 ## Threads
@@ -212,14 +213,14 @@ Built 2026-11-19, ahead of the projection.
 
 ## The projection as built
 
-Built 2026-11-22; audio clips by LINA's own player and the session added 2026-12-07. Scope so
-far: tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's
-own sequencer, audio clips by its own audio player), launching, scenes, stop and back to
-arrangement, volume, pan, mute, solo, sends and returns, and devices through a registry that
-plugin hosting will fill. The time signature is not projected: nothing in the engine needs it,
-so Tracktion's stays at 4/4 and hosted plugins that read the host's bar position see 4/4. Not
-projected yet: automation, controller data, the loop range and start marker, arm, monitoring
-and inputs. Change sets that touch those are ignored safely.
+Built 2026-11-22; audio clips by LINA's own player and the session added 2026-12-07. Scope so far:
+tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's own
+sequencer, audio clips by its own audio player), launching, scenes, stop and back to arrangement,
+volume, pan, mute, solo, sends and returns, and devices: hosted VST3 and LV2 plugins since
+2026-12-24 (item 11). The time signature is not projected: nothing in the engine needs it, so
+Tracktion's stays at 4/4 and hosted plugins that read the host's bar position see 4/4. Not projected
+yet: automation, controller data, the loop range and start marker, arm, monitoring and inputs.
+Change sets that touch those are ignored safely.
 
 1. **One entry point.** The application hands the engine a whole project once, and after that
    each change set together with the document after the change. While a device is open the
@@ -323,6 +324,21 @@ and inputs. Change sets that touch those are ignored safely.
     exports ignore the session (doc 06, "Export", 2). A track made after a request was posted
     (an undo, a project set anew) never takes it. While stopped, the silent output runs one
     block after a stop so that the slot states show it; otherwise nothing runs while stopped.
+11. **Hosted plugins.** Built 2026-12-24 (doc 15). The application hands the engine the plugin
+    catalog from the scan cache, and later from each scan, and a state loader that reads state
+    files from the project folder. One device binding in the registry makes every hosted device:
+    a LINA subclass of Tracktion's external plugin that hands the device's parameter values over
+    again after every initialisation. A device whose plugin is not in the catalog is a
+    placeholder that passes audio through and keeps its stored state; when a catalog arrives
+    that has its plugin, it is rebuilt in place and the edit's undo history is cleared. Stored
+    state is handed to a plugin only when its bytes differ from what the plugin last gave or was
+    given. Each instance carries a change watch: an atomic count the plugin raises from any
+    thread, compared with the counts LINA caused, so the main thread can tell the plugin's own
+    changes from LINA's. The engine reports per device whether its plugin is missing, did not
+    load, or did not take its stored state, and gives the parameter list for a generic panel.
+    Editor windows are JUCE windows behind a seam the tests replace. The engine's property
+    storage refuses Tracktion's known-plugin list, so no second, stale copy of the catalog is
+    kept. The application polls for plugin state changes every 100 ms (doc 15, "Plugin state").
 
 ## The interface (`lina_ui`, `lina_bridge`)
 
@@ -372,8 +388,9 @@ bar, the help area, notices and questions, light and dark.
    create the engine, then load QML with the window hidden. Open the audio output (skipped with
    `--no-audio`): the system's default device at 48 kHz with blocks of 256 frames (doc 11's
    reference figures), or, if that fails, the silent fallback with a notice that says why. Open
-   the project named on the command line, then show the window. Plugin
-   scanning starts in the background afterwards.
+   the project named on the command line, then show the window. The plugin catalog is read from
+   the scan cache before the project opens; a scan then runs on a thread of its own and hands
+   its result to the main thread.
 2. Shutdown closes the audio output, closes plugin windows, destroys QML, then the interface's
    controllers, the engine, the event-loop bridge and JUCE, and finally Qt.
 

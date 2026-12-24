@@ -115,6 +115,11 @@ system reports).
 `name`, `vendor`, `version`: strings), `state` (`null` for no stored state, or the name of a
 state file: 64 lower-case hexadecimal digits and `.bin`), `bypassed` (boolean), `parameters`
 (list of `{ id, value }`: the plugin's own parameter identifier and a decimal from 0 to 1).
+Identifiers are the plugin format's own, never a host library's (decided 2026-12-24): for
+`format` `vst3`, `identifier` is the plugin's 128-bit class ID as 32 upper-case hexadecimal
+digits, bytes in the order the format's TUID holds them on Linux, and a parameter `id` is the
+decimal ParamID; for `format` `lv2`, `identifier` is the plugin's URI and a parameter `id` is the
+port symbol, or the property URI for a patch parameter.
 
 **Slot**: `id`, `scene` (ref), `clip` (`null` for an empty slot, or a clip).
 

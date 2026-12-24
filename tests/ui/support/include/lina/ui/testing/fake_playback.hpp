@@ -5,6 +5,7 @@
 #include "lina/bridge/playback.hpp"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -35,7 +36,47 @@ public:
   [[nodiscard]] bridge::SessionView
   session(const model::Project &project) const override;
 
+  void setPluginCatalog(const engine::PluginCatalog &newCatalog) override {
+    catalog = newCatalog;
+  }
+  void setStateLoader(engine::StateLoader loader) override {
+    stateLoader = std::move(loader);
+  }
+  [[nodiscard]] std::vector<engine::DeviceProblem>
+  deviceProblems() const override {
+    return problems;
+  }
+  [[nodiscard]] std::optional<std::string>
+  pullDeviceState(model::DeviceId device) override;
+  [[nodiscard]] std::vector<engine::DeviceStateChange>
+  devicesWithChangedState() const override {
+    return changedStates;
+  }
+  // No plugin of the fake has parameters or an editor.
+  [[nodiscard]] std::vector<engine::DeviceParameter>
+  deviceParameters(model::DeviceId /*device*/) const override {
+    return {};
+  }
+  [[nodiscard]] bool
+  deviceHasEditor(model::DeviceId /*device*/) const override {
+    return false;
+  }
+  [[nodiscard]] std::expected<void, std::string>
+  openEditor(model::DeviceId /*device*/,
+             const std::string & /*title*/) override {
+    return std::unexpected("the fake has no editors");
+  }
+  void closeEditor(model::DeviceId /*device*/) override {}
+  void closeAllEditors() override {}
+
   // --- What the test sets ---
+
+  /// What each hosted device's plugin holds; a device not listed is not
+  /// hosted.
+  std::map<model::DeviceId, std::string> states;
+  /// What devicesWithChangedState() and deviceProblems() give.
+  std::vector<engine::DeviceStateChange> changedStates;
+  std::vector<engine::DeviceProblem> problems;
 
   bool output{true};
   /// Where the engine says it is while playing.
@@ -50,6 +91,11 @@ public:
   bridge::SessionView sessionShown;
 
   // --- What the fake was told ---
+
+  engine::PluginCatalog catalog;
+  engine::StateLoader stateLoader;
+  /// Every pullDeviceState(), in order.
+  std::vector<model::DeviceId> pulled;
 
   int projectsSet{0};
   std::filesystem::path mediaFolder;

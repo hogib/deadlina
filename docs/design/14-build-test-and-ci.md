@@ -47,7 +47,10 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
   code, and LINA's own code keeps every check.
 - Build options set for JUCE: web browser and curl off, JACK off for now, VST3 and LV2 hosting
   on, LADSPA off, its MP3 decoder on (an import format, doc 07; FLAC and Ogg Vorbis are on by
-  default). JUCE's application and plugin wrappers are not built.
+  default), and `JUCE_DISABLE_CAUTIOUS_PARAMETER_ID_CHECKING=1` (approved 2026-12-24): JUCE's
+  debug-only parameter-ID checks are meant for AAX plugins but fire on hosted LV2 plugins, whose
+  parameter names JUCE builds from the plugin URI. JUCE's application and plugin wrappers are not
+  built.
 - In debug builds JUCE assertions are routed through its logger, so that tests can fail when one
   fires. In release builds assertions are compiled out, and a test's "no assertion fired" check
   proves nothing there.
@@ -72,6 +75,32 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
     for its sequence and seek lengths in automatic mode; LINA works them out from the latency,
     batch size and overlap it does report, to size the buffers and centre the timing (doc 13,
     "The projection as built", 6).
+- **Known third-party issues** (recorded 2026-12-24, plugin hosting):
+  - Under ThreadSanitizer, two hosted-plugin tests ("a change the plugin makes itself is
+    reported until its state is pulled" and "plugin state is pulled by the caller and handed
+    back from the document") hang under load: TSan deadlocks inside its own runtime while
+    reporting a race in JUCE's timer thread (`Timer::TimerThread::resetTimerCounter`) or its
+    Linux message queue (`InternalMessageQueue::postMessage`), before suppressions are read. On
+    an idle machine they always passed (26 runs); every full parallel TSan run hung (4 of 4).
+    They are left out of the `tsan` test preset only (decided 2026-12-24) and run in every other
+    preset; the other hosted tests still run under TSan.
+  - JUCE's `MessageManager::Lock` destructor is reported by TSan; suppressed in the engine
+    tests' support code and in the scan child test executable.
+  - JUCE's LV2 host leaks lilv's class data each time it reads the LV2 folders (about 21.6 KB a
+    time). LINA reads them again only when the folders or the catalog's LV2 plugins change.
+    `tests/lsan-suppressions.txt`, set through `LSAN_OPTIONS` in the `asan` test preset, covers
+    it.
+  - JUCE's LV2 host makes a plugin instance anew when playback is prepared, losing parameter
+    values no block has processed; LINA hands them over again (doc 15, "Running plugins").
+    JUCE's LV2 state also holds only processed values.
+  - JUCE asserts in debug builds when an LV2 URI is used to build a file path while looking up a
+    plugin; LINA makes LV2 plugins from the URI alone.
+  - JUCE opens a desktop connection when Tracktion's engine is torn down (its asynchronous
+    plugin deleter enters a modal state) and falls back to display `:0.0` when `DISPLAY` is
+    unset. Engine and bridge tests set `DISPLAY` to an unreachable socket path, so no test
+    contacts a display server, and fail if X's "Authorization required" appears in their output.
+  - JUCE crashes on a VST3 plugin without a controller; the scan child absorbs the crash and the
+    plugin is listed as failed.
 - Starting an engine with LV2 hosting on makes JUCE read every LV2 bundle installed on the
   machine. Engine tests point `HOME` at a scratch folder so the user's own plugins stay out; the
   system-wide LV2 folders cannot be redirected, so tests must not depend on what is found there.
@@ -132,16 +161,20 @@ reconsidered if its quality turns out not to be good enough.
 | Audio | Offline render of small projects compared with checked-in reference audio within a stated tolerance | Catch2 | Engine, no audio device |
 | Session timing | Launch boundaries, scene launch, stop, record rounding, at the exact sample | Catch2 | Engine driven block by block |
 | Interface | Controllers and models in C++; QML components and custom items with synthesized input; the application started offscreen without audio | Catch2 and Qt Quick Test, offscreen | Qt; `QT_QUICK_BACKEND=rhi` must be set or the offscreen platform silently picks the software renderer, and `QSG_RHI_BACKEND=null` too, because the offscreen platform has no OpenGL without a display server (the null backend still runs the real scene-graph renderer) |
+| Plugin hosting | Scanning in child processes, caching, hosting, state, placeholders, editors behind a seam | Catch2 | LINA's own test plugins: one LV2 binary with gain, tone (instrument), crash, hang and refuse bundles, and VST3 gain, crash, refuse and twin variants (the twin's class ID has the gain plugin's JUCE hash), built only from the LV2 headers and VST3 SDK bundled in JUCE |
 | Benches | The targets of doc 11 on the reference machine | Own harness | Not part of the gating suite at first |
 
 - Tests never open a real audio device, read the wall clock, sleep, use the network or use
   unseeded randomness (`CLAUDE.md`). The engine runs on a null device or is driven by hand.
-- Two exceptions to "no wall clock", both forced by the frameworks:
+- Exceptions to "no wall clock", forced by the frameworks or by what is tested:
   - Tests of the event-loop bridge wait for real events (timers, calls from other threads).
     Every such wait blocks in the event loop until a condition holds and fails the test on a
     long deadline. No test measures elapsed time.
   - Tracktion waits about 0.2 seconds when its playback context is created under a device
     driven by hand (doc 13). No test result depends on it.
+  - Plugin scanning is about time limits: the hanging test plugin is given a 500 ms limit, and a
+    child that runs `sleep 60` a 200 ms one. The application's plugin poll timer is run once for
+    real (100 ms).
 - A fuzz target for the project file reader is built when `LINA_BUILD_FUZZERS` is on (Clang
   only). It is not part of the gating suite; its seed corpus is replayed by an ordinary test.
 - Longer runs outside the gating suite: `LINA_PROJECTION_SOAK=<n>` multiplies the projection

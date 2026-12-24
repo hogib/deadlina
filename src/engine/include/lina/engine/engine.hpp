@@ -3,6 +3,8 @@
 #define LINA_ENGINE_ENGINE_HPP
 
 #include "lina/engine/audio_buffer.hpp"
+#include "lina/engine/devices.hpp"
+#include "lina/engine/plugin_catalog.hpp"
 #include "lina/engine/project_report.hpp"
 #include "lina/engine/session.hpp"
 #include "lina/model/change_set.hpp"
@@ -443,6 +445,84 @@ public:
   /// for it. Empty without a project. A track changes only when blocks run:
   /// on the manual device, when process() is called.
   [[nodiscard]] std::vector<TrackSession> sessionState() const;
+
+  // --- Hosted plugins (docs/design/15-plugin-hosting.md) ---
+  //
+  // A device whose plugin is in the catalog (setPluginCatalog()) is played
+  // by that plugin, VST3 or LV2, running in this process. Any other device
+  // is a placeholder that passes its input through (deviceProblems() says
+  // which). What the document stores for a device is handed to its plugin
+  // when the plugin is made and whenever it changes: first its state, read
+  // through the StateLoader, then the parameter values set from LINA, by
+  // the plugin's own parameter identifier; a value for a parameter the
+  // plugin does not have is ignored. Nothing the plugin does is written into
+  // the document by the engine: the caller pulls the state
+  // (pullDeviceState()) and stores it by a command. A state reference that
+  // names what the plugin itself last gave is not handed back to it.
+  //
+  // A device that is not hosted, or whose plugin could not be made, has no
+  // state, parameters or editor to give: the calls below then give nothing,
+  // or an error.
+
+  /// The plugins devices can stand for from now on, as a scan found them
+  /// (PluginScanner). A placeholder whose plugin is now in the catalog is
+  /// made into that plugin at once, in its place in the chain, without the
+  /// project being set anew (doc 15, "Missing plugins", 2), and the playback
+  /// graph follows as after applyChanges(). A device whose plugin is no
+  /// longer in the catalog keeps running until its project is set anew.
+  void setPluginCatalog(const PluginCatalog &catalog);
+
+  /// How the stored state of a device is read. Without one, a device that
+  /// refers to state runs without it and says so (deviceProblems()). Set it
+  /// before setProject() for the project it reads from. State that could
+  /// not be read before is tried again with the new loader; a device also
+  /// tries again with its next change.
+  void setStateLoader(StateLoader loader);
+
+  /// The devices of the project that do not play as the document says: a
+  /// placeholder for a plugin that is not in the catalog, a plugin that
+  /// could not be made, state that could not be read. In order of identity.
+  [[nodiscard]] std::vector<DeviceProblem> deviceProblems() const;
+
+  /// The state of a device's plugin as the plugin gives it now, asked of the
+  /// plugin on this thread. Nothing for a device that is not hosted. Clears
+  /// the device from devicesWithChangedState().
+  [[nodiscard]] std::optional<std::string>
+  pullDeviceState(model::DeviceId device);
+
+  /// The hosted devices whose plugin reported a change of its own (of its
+  /// state, its program or a parameter, as from its editor) since its state
+  /// was last pulled or since it was made, with how many reports so far;
+  /// values LINA hands over do not count, and a change reported before
+  /// they were handed over stays. In order of identity. The caller pulls
+  /// their state and stores what differs (doc 15, "Plugin state", 2).
+  [[nodiscard]] std::vector<DeviceStateChange> devicesWithChangedState() const;
+
+  /// The parameters of a device's plugin as they are now, in the plugin's
+  /// order: what a generic parameter panel shows.
+  [[nodiscard]] std::vector<DeviceParameter>
+  deviceParameters(model::DeviceId device) const;
+
+  /// True when the device's plugin has an editor of its own. One that has
+  /// none gets the generic panel (doc 15, "Editor windows", 4).
+  [[nodiscard]] bool deviceHasEditor(model::DeviceId device) const;
+
+  /// Opens the editor of a device's plugin in a window of its own titled
+  /// `title`, or brings it to the front and gives it the title when it is
+  /// open. An error when the plugin has no editor or its window could not
+  /// be opened, for the caller to show the generic panel instead.
+  [[nodiscard]] std::expected<void, std::string>
+  openEditor(model::DeviceId device, const std::string &title);
+
+  /// Closes the editor window of a device, if it is open. A device's
+  /// window also closes when the device leaves the project.
+  void closeEditor(model::DeviceId device);
+
+  /// Closes every editor window: when the main window closes (doc 15,
+  /// "Editor windows", 3).
+  void closeAllEditors();
+
+  [[nodiscard]] bool isEditorOpen(model::DeviceId device) const;
 
 private:
   friend struct internal::TracktionAccess;

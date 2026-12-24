@@ -5,6 +5,7 @@
 #include "lina/engine/engine.hpp"
 #include "lina/engine/internal/block_runner.hpp"
 #include "lina/engine/internal/device_registry.hpp"
+#include "lina/engine/internal/hosted_plugins.hpp"
 #include "lina/engine/internal/projection.hpp"
 #include "lina/engine/internal/system_devices.hpp"
 
@@ -28,6 +29,9 @@ struct TracktionAccess {
   /// before the project that uses them is set.
   static DeviceRegistry &devices(Engine &engine);
   static const Projection &projection(Engine &engine);
+  /// The hosted plugins, where tests put an editor host that opens no
+  /// windows.
+  static HostedPlugins &hostedPlugins(Engine &engine);
   /// Makes `source` where the engine's system devices come from, in place
   /// of the machine's own (ALSA). For tests, which must not open a device
   /// of the machine. Closes a system device that is open.

@@ -20,8 +20,12 @@
 #include <QQmlContext>
 #include <QQmlExpression>
 #include <QQuickItem>
+#include <QSignalSpy>
 #include <QTest>
+#include <QTimer>
 
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <tuple>
@@ -306,4 +310,43 @@ TEST_CASE("the command line", "[app]") {
 
   CHECK(!parse({"--loud"}).has_value());
   CHECK(!parse({"one", "two"}).has_value());
+}
+
+TEST_CASE("the application scans for plugins in the background and hands "
+          "the engine what it found",
+          "[app]") {
+  const auto scratch = lina::ui::testing::enterHeadless("app-plugin-scan");
+  const lina::engine::testing::AssertionCounter assertions;
+  qInstallMessageHandler(collectWarnings);
+  const lina::ui::testing::GuiApplication qt;
+  const auto cache = scratch / "plugins" / "cache.xml";
+  // A plugin file that the scan cannot examine, without a scanner child to
+  // run: it is listed as failed.
+  std::filesystem::create_directories(scratch / "vst3");
+  std::ofstream(scratch / "vst3" / "broken.vst3") << "not a plugin";
+  {
+    Application lina(withoutAudio(), scratch / "engine", {},
+                     lina::engine::ScannerConfig{
+                         .cacheFile = cache,
+                         .childProgram = scratch / "no-child",
+                         .folders = {.vst3 = {scratch / "vst3"}, .lv2 = {}},
+                     });
+    // Start-up has the cache's, which is empty.
+    CHECK(lina.pluginCatalog() == lina::engine::PluginCatalog{});
+    REQUIRE(
+        lina::ui::testing::spinUntil([&] { return !lina.scanningPlugins(); }));
+    // The result reaches the main thread, and the engine.
+    REQUIRE(lina::ui::testing::spinUntil(
+        [&] { return !lina.pluginCatalog().failed.empty(); }));
+    CHECK(lina.pluginCatalog().failed.front().location ==
+          (scratch / "vst3" / "broken.vst3").string());
+    CHECK(std::filesystem::exists(cache));
+    // What plugins report is looked at from a timer.
+    CHECK(lina.pluginPollTimer().isActive());
+    const QSignalSpy polled(&lina.pluginPollTimer(), &QTimer::timeout);
+    REQUIRE(lina::ui::testing::spinUntil([&] { return polled.count() > 0; }));
+  }
+  qInstallMessageHandler(nullptr);
+  CHECK(warnings().empty());
+  CHECK(assertions.count() == 0);
 }

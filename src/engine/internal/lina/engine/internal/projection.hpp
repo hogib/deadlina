@@ -151,6 +151,9 @@ public:
     tracktion::Plugin::Ptr plugin;
     /// Null for a placeholder.
     const DeviceBinding *binding{nullptr};
+    /// The device as the document last had it, for making its plugin anew
+    /// when a placeholder's plugin becomes known (rebind()).
+    model::Device stored;
   };
 
   /// What was found when an audio file was looked at.
@@ -225,6 +228,12 @@ public:
   /// old sequences for that block, and NotePlayer reconciles what sounds with
   /// the new sequence at the next block, so no note is left hanging.
   void publish();
+
+  /// Makes the plugin of every placeholder whose plugin the registry now
+  /// knows, in the placeholder's place (docs/design/15-plugin-hosting.md,
+  /// "Missing plugins", 2). A device whose plugin the registry no longer
+  /// knows keeps the plugin it has. True when anything was made.
+  bool rebind();
 
   /// To be called when playback starts anew, with the playback graph down:
   /// the first block played chases the notes sounding across it.

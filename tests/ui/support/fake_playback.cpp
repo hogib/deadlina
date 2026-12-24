@@ -93,4 +93,18 @@ FakePlayback::state(const model::Project & /*project*/) const {
   };
 }
 
+std::optional<std::string>
+FakePlayback::pullDeviceState(model::DeviceId device) {
+  pulled.push_back(device);
+  const auto found = states.find(device);
+  if (found == states.end()) {
+    return std::nullopt;
+  }
+  std::erase_if(changedStates,
+                [device](const engine::DeviceStateChange &change) {
+                  return change.device == device;
+                });
+  return found->second;
+}
+
 } // namespace lina::ui::testing

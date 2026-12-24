@@ -15,11 +15,14 @@
 #include <QUrl>
 #include <QtQmlIntegration/qqmlintegration.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <vector>
 
@@ -98,6 +101,32 @@ public:
   void endGesture();
   /// Takes back everything the gesture applied (Escape during a drag).
   void cancelGesture();
+
+  // --- Plugin state (docs/design/15-plugin-hosting.md, "Plugin state") ---
+  //
+  // A plugin's state reaches the document as a command: when the plugin
+  // has reported changes of its own and then been quiet for pluginQuiet, as
+  // one undo step per device named "Change <plugin>" (rule 2), so that a
+  // burst of reports, as from turning a knob, is one step; before any edit
+  // of the user's, undo or redo, at once; and on an explicit save, for every
+  // device, as one step "Plugin state" (rule 4). The bytes go to the project
+  // folder's state store; a device whose plugin gives what it already
+  // refers to is left alone, and so is a device whose stored state the
+  // plugin could not be given (doc 09, "Devices", 9). An untitled or
+  // read-only project has nowhere to store state and pulls nothing until it
+  // is saved into a folder.
+
+  static constexpr std::chrono::milliseconds pluginQuiet{500};
+
+  /// Looks at what plugins have reported. `now` is a steady time; the
+  /// application calls this from a timer on the main thread, tests with a
+  /// time of their own.
+  void pollPluginStates(std::chrono::nanoseconds now);
+
+  /// Takes every pending change of a plugin's own now, each as its step.
+  /// Edits, undo and redo do this first; a caller that copies a device
+  /// from the document does it before reading the device.
+  void flushPluginChanges();
   [[nodiscard]] bool inGesture() const { return document_.inTransaction(); }
 
   /// Refused, with nothing happening, while a gesture is going on.
@@ -207,6 +236,23 @@ private:
   void install(model::Document document, std::optional<OpenFolder> folder,
                bool fromRecovery);
   bool saveInto(const OpenFolder &target);
+  /// What perform() does after taking the plugins' pending changes.
+  bool performNow(const QString &name,
+                  std::span<const model::Command> commands);
+  /// beginGesture() without taking the plugins' pending changes.
+  bool openStep(const QString &name);
+  /// The devices whose stored state the engine could not give their plugin.
+  [[nodiscard]] std::set<model::DeviceId> unrestoredDevices() const;
+  /// Pulls the state of `devices` (passing over those unrestored), stores it
+  /// in the folder `root` and gives the commands that make the document
+  /// refer to it. Nothing, with the notice set, when storing failed.
+  std::optional<std::vector<model::Command>>
+  stateCommands(const std::filesystem::path &root,
+                std::span<const model::DeviceId> devices);
+  /// Takes one device's pending change as a step "Change <plugin>".
+  void captureChange(model::DeviceId device);
+  /// Tells the engine where the state of the project's devices is read.
+  void readStateFrom(const std::optional<OpenFolder> &folder);
 
   bridge::Playback *playback_;
   format::FileSystem *files_;
@@ -231,6 +277,13 @@ private:
   std::optional<FolderPurpose> folderPurpose_;
   /// What waits for a save that needs a folder first.
   std::function<void()> afterSave_;
+  /// Devices with pending changes of their plugin's own: the report count
+  /// last seen, and since when it has stood.
+  struct Watched {
+    std::uint64_t reports{0};
+    std::chrono::nanoseconds since{0};
+  };
+  std::map<model::DeviceId, Watched> watched_;
 };
 
 } // namespace lina::ui

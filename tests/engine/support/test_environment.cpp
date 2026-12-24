@@ -9,8 +9,8 @@
 #ifdef __has_feature
 #if __has_feature(thread_sanitizer)
 // ThreadSanitizer reads its suppressions from this function when a test
-// executable defines it. One race in third-party code is suppressed, for
-// engine tests only:
+// executable defines it. Two reports in third-party code are suppressed,
+// for engine tests only:
 //
 //   JUCE 8.0.6, juce_AudioFormatReader.cpp:440. Every engine has a thread
 //   that touches the pages of the audio files it has mapped, and
@@ -20,9 +20,16 @@
 //   that both play audio files, which only tests have, write it from two
 //   threads. The value is never used.
 //
+//   JUCE 8.0.6, juce_MessageManager.cpp:330. A MessageManagerLock taken on
+//   the message thread, as JUCE's VST3 host does in prepareToPlay(), leaves
+//   its entry mutex locked when it is destroyed. One thread only; reported
+//   as the destruction of a locked mutex (docs/design/14, "Known
+//   third-party issues"). Also in the scanner child's test executable.
+//
 // NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,readability-identifier-naming)
 extern "C" const char *__tsan_default_suppressions() {
-  return "race:juce::MemoryMappedAudioFormatReader::touchSample\n";
+  return "race:juce::MemoryMappedAudioFormatReader::touchSample\n"
+         "mutex:juce::MessageManager::Lock::~Lock\n";
 }
 #endif
 #endif
@@ -50,7 +57,7 @@ std::filesystem::path enterScratchFolder(std::string_view name) {
   // NOLINTBEGIN(concurrency-mt-unsafe)
   if (::setenv("HOME", folder.c_str(), 1) != 0 ||
       ::setenv("TMPDIR", temporary.c_str(), 1) != 0 ||
-      ::unsetenv("DISPLAY") != 0) {
+      ::setenv("DISPLAY", unreachableDisplay, 1) != 0) {
     throw std::runtime_error("could not set up the test environment");
   }
   // NOLINTEND(concurrency-mt-unsafe)

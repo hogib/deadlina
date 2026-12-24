@@ -336,6 +336,21 @@ TEST_CASE("a render that fails keeps the file that was there",
   }
 
   {
+    INFO("the folder cannot be written to");
+    const auto locked = fixture.scratch / "locked";
+    std::filesystem::create_directories(locked);
+    std::filesystem::permissions(locked,
+                                 std::filesystem::perms::owner_read |
+                                     std::filesystem::perms::owner_exec);
+    const auto result =
+        fixture.engine.renderToWavFile(wholeSong(), locked / "song.wav");
+    std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().find("could not create") != std::string::npos);
+    CHECK(namesIn(locked).empty());
+  }
+
+  {
     INFO("a temporary file left by a render that was cut short");
     // It is replaced, and the render succeeds.
     std::ofstream(folder / "song.wav.lina-partial") << "half a render";

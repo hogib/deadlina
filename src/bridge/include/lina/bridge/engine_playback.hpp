@@ -139,6 +139,22 @@ public:
   [[nodiscard]] SessionView
   session(const model::Project &project) const override;
 
+  void setPluginCatalog(const engine::PluginCatalog &catalog) override;
+  void setStateLoader(engine::StateLoader loader) override;
+  [[nodiscard]] std::vector<engine::DeviceProblem>
+  deviceProblems() const override;
+  [[nodiscard]] std::optional<std::string>
+  pullDeviceState(model::DeviceId device) override;
+  [[nodiscard]] std::vector<engine::DeviceStateChange>
+  devicesWithChangedState() const override;
+  [[nodiscard]] std::vector<engine::DeviceParameter>
+  deviceParameters(model::DeviceId device) const override;
+  [[nodiscard]] bool deviceHasEditor(model::DeviceId device) const override;
+  [[nodiscard]] std::expected<void, std::string>
+  openEditor(model::DeviceId device, const std::string &title) override;
+  void closeEditor(model::DeviceId device) override;
+  void closeAllEditors() override;
+
 private:
   /// Starts the transport at the start marker when it is stopped and there
   /// is an output, after a launch.

@@ -18,8 +18,10 @@
 #include <QSignalSpy>
 #include <QUrl>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <set>
 
@@ -607,4 +609,302 @@ TEST_CASE("save as takes an empty folder that is there already",
   CHECK(lina.controller.saveAsFolder(scratch / "Made"));
   CHECK(lina.controller.folder() == scratch / "Made");
   CHECK(std::filesystem::is_regular_file(scratch / "Made" / "project.lina"));
+}
+
+TEST_CASE("an explicit save pulls every plugin's state into the document, "
+          "and only what changed",
+          "[ui][files][plugins]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-capture");
+  Instance lina;
+  REQUIRE(lina.controller.perform("Add Audio Track", audioTrack("Drums")));
+  const model::TrackId track = lina.controller.project().tracks.at(0).id;
+  REQUIRE(lina.controller.perform(
+      "Add Device",
+      model::AddDevice{.track = track,
+                       .device = model::testing::makeEffect("Echo"),
+                       .index = 0}));
+  REQUIRE(lina.controller.perform(
+      "Add Device",
+      model::AddDevice{.track = track,
+                       .device = model::testing::makeEffect("Missing"),
+                       .index = 1}));
+  const auto devices = lina.controller.project().tracks.at(0).devices;
+  const model::DeviceId echo = devices.at(0).id;
+  // Only the first device's plugin runs; the second is missing.
+  lina.playback.states[echo] = "echo state";
+
+  // An untitled project has nowhere to keep state: nothing is pulled, and
+  // the engine is told that there is none to read.
+  lina.playback.changedStates = {{.device = echo, .reports = 1}};
+  lina.controller.flushPluginChanges();
+  CHECK(lina.playback.pulled.empty());
+  lina.playback.changedStates.clear();
+  REQUIRE(lina.playback.stateLoader);
+  CHECK(!lina.playback.stateLoader(std::string(64, 'a') + ".bin"));
+
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+  CHECK(lina.playback.pulled == std::vector{echo, devices.at(1).id});
+  const std::string name =
+      lina.controller.project().tracks.at(0).devices.at(0).stateRef;
+  CHECK(format::isStateFileName(name));
+  CHECK(lina.controller.project().tracks.at(0).devices.at(1).stateRef.empty());
+  CHECK(lina.controller.undoText() == "Undo Plugin state");
+  CHECK(!lina.controller.modified());
+  // The engine reads it back from the folder it was stored in.
+  REQUIRE(lina.playback.stateLoader);
+  CHECK(lina.playback.stateLoader(name) == "echo state");
+
+  // Saving again with nothing changed adds no step and changes no byte.
+  const auto saved = lina.controller.project();
+  CHECK(lina.controller.save());
+  CHECK(lina.controller.project() == saved);
+
+  // State the folder does not hold cannot be read.
+  CHECK(!lina.playback.stateLoader(std::string(64, 'f') + ".bin"));
+
+  // A change the plugin reports is pulled on request, alone; a device that
+  // has left the project in the meantime is passed over.
+  lina.playback.states[echo] = "echo state 2";
+  lina.playback.changedStates = {
+      {.device = echo, .reports = 1},
+      {.device = model::DeviceId{9999}, .reports = 1},
+  };
+  lina.playback.pulled.clear();
+  lina.controller.flushPluginChanges();
+  CHECK(lina.playback.pulled == std::vector{echo});
+  CHECK(lina.controller.undoText() == "Undo Change Echo");
+  lina.playback.changedStates.clear();
+  CHECK(lina.controller.modified());
+  const std::string second =
+      lina.controller.project().tracks.at(0).devices.at(0).stateRef;
+  CHECK(second != name);
+  CHECK(lina.playback.stateLoader(second) == "echo state 2");
+
+  // Undo goes back to the state before, which the engine reads again.
+  lina.controller.undo();
+  CHECK(lina.controller.project().tracks.at(0).devices.at(0).stateRef == name);
+
+  // A state that cannot be stored changes nothing and says why.
+  lina.playback.states[echo] = "echo state 3";
+  lina.files.fillDisk();
+  CHECK(!lina.controller.save());
+  CHECK(lina.controller.noticeIsError());
+  CHECK(lina.controller.notice().contains("could not be stored"));
+  CHECK(lina.controller.project().tracks.at(0).devices.at(0).stateRef == name);
+}
+
+TEST_CASE("a project opened without the right to save pulls no plugin state",
+          "[ui][files][plugins]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-capture-ro");
+  const auto folder = savedProject(scratch);
+  Instance lina;
+  lina.files.answerLocksWith(ScriptedFileSystem::Lock::ReadOnly);
+  lina.controller.openFolder(folder);
+  // Opening read-only asks first.
+  lina.controller.prompt()->answer(0);
+  REQUIRE(lina.controller.folder() == folder);
+  const model::DeviceId any{1};
+  lina.playback.states[any] = "state";
+  lina.playback.changedStates = {{.device = any, .reports = 1}};
+
+  lina.controller.flushPluginChanges();
+  CHECK(lina.playback.pulled.empty());
+}
+
+namespace {
+
+std::string bytesOf(const std::filesystem::path &file) {
+  std::ifstream in(file, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+/// An instance with one audio track and one device whose plugin runs.
+model::DeviceId addRunningDevice(Instance &lina, std::string state) {
+  REQUIRE(lina.controller.perform("Add Audio Track", audioTrack("Drums")));
+  REQUIRE(lina.controller.perform(
+      "Add Device",
+      model::AddDevice{.track = lina.controller.project().tracks.at(0).id,
+                       .device = model::testing::makeEffect("Echo"),
+                       .index = 0}));
+  const model::DeviceId device =
+      lina.controller.project().tracks.at(0).devices.at(0).id;
+  lina.playback.states[device] = std::move(state);
+  return device;
+}
+
+} // namespace
+
+TEST_CASE("saving keeps the state a device refers to when the plugin could "
+          "not be given it",
+          "[ui][files][plugins]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-unrestored");
+  Instance lina;
+  const model::DeviceId echo = addRunningDevice(lina, "default state");
+  const std::string stored = std::string(64, 'c') + ".bin";
+  REQUIRE(lina.controller.perform(
+      "Set", model::SetDeviceProperty{.device = echo,
+                                      .property = model::StateValue{stored}}));
+  // The file is not there, so the plugin runs from its defaults.
+  lina.playback.problems = {
+      {
+          .device = echo,
+          .kind = lina::engine::DeviceProblemKind::StateNotRestored,
+          .plugin = {},
+          .message = "no file",
+      },
+  };
+
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+
+  CHECK(lina.controller.project().tracks.at(0).devices.at(0).stateRef ==
+        stored);
+  CHECK(lina.controller.notice().contains(QString::fromStdString(stored)));
+}
+
+TEST_CASE("a save as that fails takes back the plugin state it pulled",
+          "[ui][files][plugins]") {
+  const auto scratch =
+      lina::ui::testing::enterHeadless("ui-files-capture-fail");
+  Instance lina;
+  addRunningDevice(lina, "echo state");
+  lina.files.failCreating("project.lina");
+
+  CHECK(!lina.controller.saveAsFolder(scratch / "Song"));
+
+  CHECK(lina.controller.undoText() == "Undo Add Device");
+  CHECK(lina.controller.project().tracks.at(0).devices.at(0).stateRef.empty());
+  // The engine still reads state from where the project is: nowhere.
+  REQUIRE(lina.playback.stateLoader);
+  CHECK(!lina.playback.stateLoader(std::string(64, 'a') + ".bin"));
+}
+
+TEST_CASE("saving a project again with nothing changed writes the same bytes",
+          "[ui][files][plugins]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-same-bytes");
+  Instance lina;
+  addRunningDevice(lina, "echo state");
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+  const std::string first = bytesOf(scratch / "Song" / "project.lina");
+
+  REQUIRE(lina.controller.save());
+
+  CHECK(bytesOf(scratch / "Song" / "project.lina") == first);
+  CHECK(!lina.controller.modified());
+}
+
+TEST_CASE("a plugin's own changes become one step once it has been quiet",
+          "[ui][files][plugins]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-quiet");
+  Instance lina;
+  const model::DeviceId echo = addRunningDevice(lina, "echo state");
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+  const std::string saved =
+      lina.controller.project().tracks.at(0).devices.at(0).stateRef;
+  using std::chrono::milliseconds;
+  const auto at = [](int ms) {
+    return std::chrono::nanoseconds(milliseconds(ms));
+  };
+
+  // A knob turned in the plugin's own editor: reports in a burst.
+  lina.playback.states[echo] = "turned";
+  lina.playback.changedStates = {{.device = echo, .reports = 1}};
+  lina.controller.pollPluginStates(at(0));
+  lina.playback.changedStates = {{.device = echo, .reports = 4}};
+  lina.controller.pollPluginStates(at(300));
+  lina.controller.pollPluginStates(at(700));
+  // Still turning when last looked at, 400 ms ago.
+  CHECK(lina.playback.pulled.size() == 1);
+  CHECK(lina.controller.undoText() == "Undo Plugin state");
+  lina.controller.pollPluginStates(at(800));
+
+  // Quiet for 500 ms: one step, named after the plugin.
+  CHECK(lina.playback.pulled.size() == 2);
+  CHECK(lina.controller.undoText() == "Undo Change Echo");
+  const std::string turned =
+      lina.controller.project().tracks.at(0).devices.at(0).stateRef;
+  CHECK(turned != saved);
+  REQUIRE(lina.playback.stateLoader);
+  CHECK(lina.playback.stateLoader(turned) == "turned");
+  CHECK(lina.controller.modified());
+  lina.controller.pollPluginStates(at(2000));
+  CHECK(lina.playback.pulled.size() == 2);
+
+  lina.controller.undo();
+  CHECK(lina.controller.project().tracks.at(0).devices.at(0).stateRef == saved);
+
+  // A gesture of the user's own is not interleaved with: the change is
+  // taken when it has ended.
+  REQUIRE(lina.controller.beginGesture("Drag"));
+  lina.playback.states[echo] = "dragged";
+  lina.playback.changedStates = {{.device = echo, .reports = 9}};
+  lina.controller.pollPluginStates(at(2500));
+  lina.controller.pollPluginStates(at(3000));
+  CHECK(lina.playback.pulled.size() == 2);
+  lina.controller.endGesture();
+  lina.controller.pollPluginStates(at(3000));
+  CHECK(lina.playback.pulled.size() == 3);
+  CHECK(lina.controller.undoText() == "Undo Change Echo");
+
+  // A state that cannot be stored leaves the document as it is.
+  const std::string dragged =
+      lina.controller.project().tracks.at(0).devices.at(0).stateRef;
+  lina.playback.states[echo] = "turned again";
+  lina.playback.changedStates = {{.device = echo, .reports = 10}};
+  lina.files.fillDisk();
+  lina.controller.pollPluginStates(at(4000));
+  lina.controller.pollPluginStates(at(5000));
+  CHECK(lina.controller.noticeIsError());
+  CHECK(lina.controller.project().tracks.at(0).devices.at(0).stateRef ==
+        dragged);
+}
+
+TEST_CASE("an edit takes a plugin's pending change first, so removing the "
+          "device and undoing keeps it",
+          "[ui][files][plugins]") {
+  const auto scratch =
+      lina::ui::testing::enterHeadless("ui-files-remove-flush");
+  Instance lina;
+  const model::DeviceId echo = addRunningDevice(lina, "echo state");
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+  lina.playback.states[echo] = "edited";
+  lina.playback.changedStates = {{.device = echo, .reports = 2}};
+
+  REQUIRE(lina.controller.perform("Remove Device",
+                                  model::RemoveDevice{.device = echo}));
+  lina.controller.undo();
+
+  const std::string ref =
+      lina.controller.project().tracks.at(0).devices.at(0).stateRef;
+  REQUIRE(lina.playback.stateLoader);
+  CHECK(lina.playback.stateLoader(ref) == "edited");
+  CHECK(lina.controller.undoText() == "Undo Change Echo");
+}
+
+TEST_CASE("a plugin given no stored state is not pulled when it changes",
+          "[ui][files][plugins]") {
+  const auto scratch =
+      lina::ui::testing::enterHeadless("ui-files-unrestored-change");
+  Instance lina;
+  const model::DeviceId echo = addRunningDevice(lina, "echo state");
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+  lina.playback.problems = {
+      {
+          .device = model::DeviceId{9999},
+          .kind = lina::engine::DeviceProblemKind::Missing,
+          .plugin = {},
+          .message = {},
+      },
+      {
+          .device = echo,
+          .kind = lina::engine::DeviceProblemKind::StateNotRestored,
+          .plugin = {},
+          .message = "no file",
+      },
+  };
+  lina.playback.pulled.clear();
+  lina.playback.changedStates = {{.device = echo, .reports = 1}};
+
+  lina.controller.flushPluginChanges();
+
+  CHECK(lina.playback.pulled.empty());
 }

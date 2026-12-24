@@ -40,13 +40,23 @@ private:
 ///     when an engine starts, and this keeps the user's plugins out.
 ///   - TMPDIR is its subfolder `tmp`, where the same host unpacks its LV2
 ///     specification files.
-///   - DISPLAY is unset, so that JUCE does not connect to an X server.
+///   - DISPLAY is unreachableDisplay. JUCE asks for an X display whenever
+///     its desktop comes up, which Tracktion brings about when it deletes a
+///     hosted plugin, and with DISPLAY unset it tries ":0.0", the user's
+///     own X server. A display named by a socket path that does not exist
+///     makes the X library fail at once without connecting anywhere (a
+///     display number that is free still has it try sockets, a name server
+///     and TCP).
 ///
 /// Call it first in a test case, before JUCE is initialised: it changes the
 /// environment, which is safe only while the process has a single thread.
 /// Each test case needs a name of its own, since test cases run as separate
 /// processes that may run at the same time.
 std::filesystem::path enterScratchFolder(std::string_view name);
+
+/// What DISPLAY is in the tests of the engine tier: no display.
+inline constexpr const char *unreachableDisplay =
+    "/nonexistent/lina-no-display:0";
 
 } // namespace lina::engine::testing
 

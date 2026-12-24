@@ -44,6 +44,12 @@ target_compile_definitions(lina_tracktion
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_LV2=1
     JUCE_PLUGINHOST_LADSPA=0
+    # JUCE checks in debug builds that every parameter ID of every processor, hosted ones
+    # included, fits the AAX format (31 characters, unique when cut to that length). That is
+    # advice to plugin authors; LINA builds no plugin. JUCE's own LV2 host names parameters
+    # "des:<plugin URI>:<symbol>", which fails it for most LV2 plugins: 7 of the 8 assertions
+    # the first spike logged for one LV2 plugin (docs/design/15-plugin-hosting.md).
+    JUCE_DISABLE_CAUTIOUS_PARAMETER_ID_CHECKING=1
     TRACKTION_ENABLE_TIMESTRETCH_SOUNDTOUCH=1
     # docs/design/07-audio-clips-and-tempo-sync.md, "Importing and displaying audio": MP3 is
     # an import format (decided 2026-12-06). JUCE's own decoder; FLAC and Ogg Vorbis are on

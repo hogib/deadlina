@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 add_subdirectory(support)
+add_subdirectory(plugins)
 get_target_property(lina_engine_test_scratch lina_engine_testing LINA_TEST_SCRATCH_DIR)
 
 # lina_add_engine_test(<name> <source>...)
@@ -13,10 +14,13 @@ function(lina_add_engine_test name)
     LIBRARIES lina::engine_testing
     PROPERTIES
       # JUCE's leak detector reports at static destruction, after the test body has returned.
-      FAIL_REGULAR_EXPRESSION "JUCE Assertion failure|Leaked objects detected"
+      # The X library's complaint would mean that a test reached an X server.
+      FAIL_REGULAR_EXPRESSION "JUCE Assertion failure|Leaked objects detected|Authorization required"
       ENVIRONMENT "TMPDIR=${lina_engine_test_scratch}/tmp"
-      # No X server: JUCE must come up without a display, as it does in CI.
-      ENVIRONMENT_MODIFICATION "DISPLAY=unset:")
+      # No X server: JUCE must come up without a display, as it does in CI. A display
+      # named by a socket that does not exist, so that JUCE's fallback to ":0.0" never
+      # reaches the user's own and nothing is connected to (test_environment.hpp).
+      ENVIRONMENT_MODIFICATION "DISPLAY=set:/nonexistent/lina-no-display:0")
 endfunction()
 
 lina_add_engine_test(lina_engine_smoke_test engine_smoke_test.cpp)
@@ -94,3 +98,27 @@ add_executable(lina_projection_large_bench projection_large_bench.cpp)
 lina_target_defaults(lina_projection_large_bench)
 target_link_libraries(lina_projection_large_bench PRIVATE
   Catch2::Catch2WithMain lina::engine_testing lina::model_test_support)
+
+# --- Plugin hosting (docs/design/15-plugin-hosting.md) ---
+
+# The scanner child that the scanner tests start, as the application starts itself.
+add_executable(lina_plugin_scan_child plugin_scan_child_main.cpp)
+lina_target_defaults(lina_plugin_scan_child)
+target_link_libraries(lina_plugin_scan_child PRIVATE lina::engine)
+set_property(GLOBAL APPEND PROPERTY LINA_COVERAGE_BINARIES
+  "$<TARGET_FILE:lina_plugin_scan_child>")
+
+# Scanning without plugins: the cache, reports, finding bundles, children with a time limit.
+lina_add_engine_test(lina_plugin_scan_test plugin_scan_test.cpp)
+
+# Tests with LINA's own test plugins (plugins/), which they copy into their scratch folders.
+function(lina_add_plugin_test name)
+  lina_add_projection_test(${name} ${ARGN})
+  add_dependencies(${name} lina_test_plugins lina_plugin_scan_child)
+  target_compile_definitions(${name} PRIVATE
+    LINA_TEST_PLUGIN_DIR="${LINA_TEST_PLUGIN_DIR}"
+    LINA_PLUGIN_SCAN_CHILD="$<TARGET_FILE:lina_plugin_scan_child>")
+endfunction()
+
+lina_add_plugin_test(lina_plugin_scanner_test plugin_scanner_test.cpp)
+lina_add_plugin_test(lina_hosted_plugins_test hosted_plugins_test.cpp)

@@ -26,6 +26,7 @@
 #include <array>
 #include <chrono>
 #include <cstdlib>
+#include <expected>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -652,6 +653,65 @@ TEST_CASE("launching while stopped starts the transport at the start marker, "
     playback.advance(512);
     CHECK(slot().state == lina::bridge::SlotState::Stopped);
     playback.closeOutput();
+  }
+  CHECK(environment.assertions.count() == 0);
+}
+
+TEST_CASE("an engine playback passes the plugin calls on to the engine",
+          "[bridge]") {
+  const Environment environment("bridge-plugins");
+  {
+    lina::engine::Engine engine({.storageFolder = environment.scratch / "e"});
+    EnginePlayback playback(engine);
+    model::Document document;
+    const auto added =
+        document.perform("edit", model::AddTrack{
+                                     .kind = model::TrackKind::Audio,
+                                     .name = "t",
+                                     .index = 0,
+                                 });
+    REQUIRE(added.has_value());
+    model::Device device;
+    device.plugin = {
+        .format = "VST3",
+        .identifier = "0000002a",
+        .name = "Gone",
+        .vendor = "Nobody",
+        .version = "1",
+    };
+    device.stateRef = std::string(64, 'c') + ".bin";
+    const auto made = document.perform(
+        "edit", model::AddDevice{
+                    .track = document.project().tracks.at(0).id,
+                    .device = device,
+                    .index = 0,
+                });
+    REQUIRE(made.has_value());
+    const auto madeId = made->firstAdded<model::ObjectKind::Device>();
+    REQUIRE(madeId.has_value());
+    const model::DeviceId id = madeId.value_or(model::DeviceId{});
+
+    playback.setPluginCatalog({});
+    playback.setStateLoader(
+        [](const std::string &) -> std::expected<std::string, std::string> {
+          return std::unexpected("never asked");
+        });
+    playback.setProject(document.project(), environment.scratch);
+
+    // Its plugin is not known: the device is missing and has nothing to
+    // give.
+    const auto problems = playback.deviceProblems();
+    REQUIRE(problems.size() == 1);
+    CHECK(problems.front().device == id);
+    CHECK(problems.front().kind == lina::engine::DeviceProblemKind::Missing);
+    CHECK(problems.front().plugin.name == "Gone");
+    CHECK(playback.pullDeviceState(id) == std::nullopt);
+    CHECK(playback.devicesWithChangedState().empty());
+    CHECK(playback.deviceParameters(id).empty());
+    CHECK(!playback.deviceHasEditor(id));
+    CHECK(!playback.openEditor(id, "t - Gone").has_value());
+    playback.closeEditor(id);
+    playback.closeAllEditors();
   }
   CHECK(environment.assertions.count() == 0);
 }

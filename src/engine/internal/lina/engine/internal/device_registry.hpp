@@ -7,8 +7,9 @@
 // has a binding for becomes a placeholder that passes audio through
 // (docs/design/09-mixer-routing-and-devices.md, "Devices").
 //
-// Today only LINA's own test plugins register here. Hosting of real plugin
-// formats plugs in at the same place.
+// LINA's own test plugins register here one by one. Hosted plugins (VST3,
+// LV2) are found through the fallback, which the engine points at the plugins
+// a scan found (hosted_plugins.hpp).
 #ifndef LINA_ENGINE_INTERNAL_DEVICE_REGISTRY_HPP
 #define LINA_ENGINE_INTERNAL_DEVICE_REGISTRY_HPP
 
@@ -16,6 +17,7 @@
 
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -44,6 +46,11 @@ public:
   /// default; a parameter the plugin does not know is ignored.
   virtual void apply(tracktion::Plugin &plugin,
                      const model::Device &device) const = 0;
+
+  /// The plugin made for `device` is about to leave the edit, or the edit
+  /// is about to go. Whatever the binding keeps for it is let go here.
+  virtual void release([[maybe_unused]] tracktion::Plugin &plugin,
+                       [[maybe_unused]] model::DeviceId device) const {}
 };
 
 class DeviceRegistry {
@@ -57,15 +64,29 @@ public:
         std::move(binding));
   }
 
+  /// Where a descriptor that was not added is looked up: the bindings of
+  /// hosted plugins. The bindings it gives must outlive every device made
+  /// with them.
+  void setFallback(
+      std::function<const DeviceBinding *(const model::PluginDescriptor &)>
+          fallback) {
+    fallback_ = std::move(fallback);
+  }
+
   /// The binding for a descriptor, or null when the plugin is not known.
   [[nodiscard]] const DeviceBinding *
   find(const model::PluginDescriptor &plugin) const {
     const auto found =
         bindings_.find(std::pair{plugin.format, plugin.identifier});
-    return found == bindings_.end() ? nullptr : found->second.get();
+    if (found != bindings_.end()) {
+      return found->second.get();
+    }
+    return fallback_ ? fallback_(plugin) : nullptr;
   }
 
 private:
+  std::function<const DeviceBinding *(const model::PluginDescriptor &)>
+      fallback_;
   std::map<std::pair<std::string, std::string>, std::unique_ptr<DeviceBinding>>
       bindings_;
 };

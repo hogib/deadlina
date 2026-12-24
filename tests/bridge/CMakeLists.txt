@@ -11,7 +11,7 @@ lina_add_catch_test(lina_bridge_event_loop_test
   PROPERTIES
     FAIL_REGULAR_EXPRESSION "JUCE Assertion failure|Leaked objects detected"
     ENVIRONMENT "TMPDIR=${lina_bridge_test_scratch}/tmp"
-    ENVIRONMENT_MODIFICATION "DISPLAY=unset:"
+    ENVIRONMENT_MODIFICATION "DISPLAY=set:/nonexistent/lina-no-display:0"
     # A test that waits for an event that never comes fails on its own deadline first.
     TIMEOUT 120)
 
@@ -22,5 +22,5 @@ lina_add_catch_test(lina_bridge_engine_playback_test
   PROPERTIES
     FAIL_REGULAR_EXPRESSION "JUCE Assertion failure|Leaked objects detected"
     ENVIRONMENT "TMPDIR=${lina_bridge_test_scratch}/tmp"
-    ENVIRONMENT_MODIFICATION "DISPLAY=unset:"
+    ENVIRONMENT_MODIFICATION "DISPLAY=set:/nonexistent/lina-no-display:0"
     TIMEOUT 120)

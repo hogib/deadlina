@@ -4,6 +4,7 @@
 #include "lina/engine/internal/block_runner.hpp"
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/engine_plugins.hpp"
+#include "lina/engine/internal/hosted_plugins.hpp"
 #include "lina/engine/internal/projection.hpp"
 #include "lina/engine/internal/session_control.hpp"
 #include "lina/engine/internal/system_devices.hpp"
@@ -42,7 +43,27 @@ public:
   juce::File getAppCacheFolder() override { return folder_; }
   juce::File getAppPrefsFolder() override { return folder_; }
 
+  // The engine's plugin manager saves its list of known plugins here and
+  // reads it back at start. LINA's own cache (PluginScanner) is the one
+  // list; the engine keeps no second copy that could go stale.
+  std::unique_ptr<juce::XmlElement>
+  getXmlProperty(te::SettingID setting) override {
+    return isPluginList(setting) ? nullptr
+                                 : PropertyStorage::getXmlProperty(setting);
+  }
+  void setXmlProperty(te::SettingID setting,
+                      const juce::XmlElement &xml) override {
+    if (!isPluginList(setting)) {
+      PropertyStorage::setXmlProperty(setting, xml);
+    }
+  }
+
 private:
+  static bool isPluginList(te::SettingID setting) {
+    return setting == te::SettingID::knownPluginList64 ||
+           setting == te::SettingID::knownPluginList;
+  }
+
   juce::File folder_;
 };
 
@@ -413,6 +434,10 @@ struct Engine::Impl {
     plugins.createBuiltInType<internal::SequencerPlugin>();
     plugins.createBuiltInType<internal::AudioPlayerPlugin>();
     plugins.createBuiltInType<internal::SessionCuePlugin>();
+    plugins.createBuiltInType<internal::HostedPlugin>();
+    devices.setFallback([this](const model::PluginDescriptor &plugin) {
+      return this->plugins.find(plugin);
+    });
     projection.attach(*edit);
   }
 
@@ -477,6 +502,9 @@ struct Engine::Impl {
   /// (~Engine).
   internal::Projection projection;
   te::Engine engine;
+  /// The plugins the projection's hosted devices hold; let go of with the
+  /// projection's engine objects (~Engine), before the edit goes.
+  internal::HostedPlugins plugins{engine};
   std::unique_ptr<te::Edit> edit;
   /// The format of the hosted device while it is set up: the manual
   /// device's, the system device's or a render's.
@@ -755,6 +783,7 @@ Engine::Engine(const EngineConfig &config)
     : impl_(std::make_unique<Impl>(config)) {}
 
 Engine::~Engine() {
+  impl_->plugins.closeAllEditors();
   impl_->closeAll();
   impl_->projection.releaseEngineObjects();
   impl_->edit.reset();
@@ -1115,6 +1144,79 @@ std::vector<TrackSession> Engine::sessionState() const {
   return tracks;
 }
 
+void Engine::setPluginCatalog(const PluginCatalog &catalog) {
+  requireMessageThread("Engine::setPluginCatalog");
+  impl_->plugins.setCatalog(catalog);
+  if (impl_->projection.isBuilt() && impl_->projection.rebind()) {
+    impl_->syncAfterEdit();
+  }
+}
+
+void Engine::setStateLoader(StateLoader loader) {
+  requireMessageThread("Engine::setStateLoader");
+  impl_->plugins.setStateLoader(std::move(loader));
+}
+
+std::vector<DeviceProblem> Engine::deviceProblems() const {
+  requireMessageThread("Engine::deviceProblems");
+  std::vector<DeviceProblem> problems;
+  for (const auto &[id, entry] : impl_->projection.devices()) {
+    if (entry.binding == nullptr) {
+      problems.push_back({
+          .device = id,
+          .kind = DeviceProblemKind::Missing,
+          .plugin = entry.stored.plugin,
+          .message = {},
+      });
+    } else if (auto problem = impl_->plugins.problem(id)) {
+      problems.push_back(std::move(*problem));
+    }
+  }
+  return problems;
+}
+
+std::optional<std::string> Engine::pullDeviceState(model::DeviceId device) {
+  requireMessageThread("Engine::pullDeviceState");
+  return impl_->plugins.pullState(device);
+}
+
+std::vector<DeviceStateChange> Engine::devicesWithChangedState() const {
+  requireMessageThread("Engine::devicesWithChangedState");
+  return impl_->plugins.changedStates();
+}
+
+std::vector<DeviceParameter>
+Engine::deviceParameters(model::DeviceId device) const {
+  requireMessageThread("Engine::deviceParameters");
+  return impl_->plugins.parameters(device);
+}
+
+bool Engine::deviceHasEditor(model::DeviceId device) const {
+  requireMessageThread("Engine::deviceHasEditor");
+  return impl_->plugins.hasEditor(device);
+}
+
+std::expected<void, std::string> Engine::openEditor(model::DeviceId device,
+                                                    const std::string &title) {
+  requireMessageThread("Engine::openEditor");
+  return impl_->plugins.openEditor(device, title);
+}
+
+void Engine::closeEditor(model::DeviceId device) {
+  requireMessageThread("Engine::closeEditor");
+  impl_->plugins.closeEditor(device);
+}
+
+void Engine::closeAllEditors() {
+  requireMessageThread("Engine::closeAllEditors");
+  impl_->plugins.closeAllEditors();
+}
+
+bool Engine::isEditorOpen(model::DeviceId device) const {
+  requireMessageThread("Engine::isEditorOpen");
+  return impl_->plugins.isEditorOpen(device);
+}
+
 namespace internal {
 
 tracktion::Engine &TracktionAccess::engine(Engine &engine) {
@@ -1127,6 +1229,10 @@ tracktion::Edit &TracktionAccess::edit(Engine &engine) {
 
 DeviceRegistry &TracktionAccess::devices(Engine &engine) {
   return engine.impl_->devices;
+}
+
+HostedPlugins &TracktionAccess::hostedPlugins(Engine &engine) {
+  return engine.impl_->plugins;
 }
 
 const Projection &TracktionAccess::projection(Engine &engine) {

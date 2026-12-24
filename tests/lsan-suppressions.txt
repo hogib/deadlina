@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# LeakSanitizer suppressions for the asan preset (docs/design/14-build-test-and-ci.md, "Known
+# third-party issues"). Each entry is a leak inside third-party code that LINA cannot avoid
+# without patching it.
+#
+# JUCE 8.0.6's LV2 host reads the LV2 folders with lilv_world_load_all() when it is made and
+# again each time it is told to search folders (LV2PluginFormat::searchPathsForPlugins). The
+# bundled lilv then makes the plugin classes anew and drops the earlier ones, and replaces the
+# LV2_PATH option string without freeing it. The plugin scanner's listing and the engine's
+# catalog (docs/design/15-plugin-hosting.md) both tell it about folders.
+leak:lilv_world_load_plugin_classes
+leak:lilv_world_set_option

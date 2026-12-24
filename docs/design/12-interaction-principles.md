@@ -24,8 +24,10 @@ yes or no. All statements are `[own design]`.
 ### 3. Everything can be undone
 
 - **(R1)** Every change to the project is undoable, including mixer moves and device changes.
-  One exception (decided 2026-11-13): changes made inside a third-party plugin's own window are
-  not individually undoable in the first release (doc 15).
+  Changes made inside a third-party plugin's own window are captured once the plugin goes quiet
+  and become one undo step per gesture, named after the device (decided 2026-12-24, replacing the
+  exception of 2026-11-13; doc 15). An explicit save that finds a plugin's state changed without
+  the plugin saying so adds one undo step, "Plugin state".
 - **(R1)** One gesture is one undo step. Dragging a fader or a clip is a single step, however far
   it moved.
 - **(R1)** Undo does not touch things that are not part of the project's content: selection,

@@ -2,6 +2,7 @@
 #include "lina/app/application.hpp"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QEvent>
 #include <QGuiApplication>
 #include <QStandardPaths>
@@ -36,12 +37,18 @@ std::chrono::nanoseconds steadyNow() {
 
 Application::Application(const Options &options,
                          const std::filesystem::path &storage,
-                         const EngineSetup &setup)
+                         const EngineSetup &setup,
+                         std::optional<engine::ScannerConfig> plugins)
     : engine_({.storageFolder = storage}), playback_(engine_),
       shell_(playback_, files_, writtenBy()),
       qml_(std::make_unique<QQmlApplicationEngine>()) {
   if (setup) {
     setup(engine_);
+  }
+  if (plugins) {
+    // Start-up never waits for a scan: the cache is what is known at first.
+    scanner_.emplace(std::move(*plugins));
+    usePlugins(scanner_->cached());
   }
   // exit(), not quit(): quit() first asks the windows to close, and the
   // window's answer is to ask the document controller, which has already
@@ -69,17 +76,45 @@ Application::Application(const Options &options,
         window(), &QQuickWindow::frameSwapped, QCoreApplication::instance(),
         [] { QCoreApplication::exit(0); }, Qt::QueuedConnection);
   }
+  // What plugins report of their own changes reaches the document from
+  // here (docs/design/15-plugin-hosting.md, "Plugin state", 2).
+  pluginPoll_.setInterval(pluginPollInterval);
+  QObject::connect(&pluginPoll_, &QTimer::timeout, &pluginPoll_, [this] {
+    shell_.document()->pollPluginStates(steadyNow());
+  });
+  pluginPoll_.start();
   // Shown last, when everything it shows is in place.
   window()->show();
+  if (scanner_) {
+    scanning_ = true;
+    scanThread_ = std::jthread([this](const std::stop_token &stop) {
+      engine::PluginCatalog catalog = scanner_->scan({}, stop);
+      QMetaObject::invokeMethod(
+          &scanResults_,
+          [this, found = std::move(catalog)] mutable {
+            usePlugins(std::move(found));
+          },
+          Qt::QueuedConnection);
+      scanning_ = false;
+    });
+  }
 }
 
 Application::~Application() {
-  // Sound stops before anything else goes.
+  scanThread_ = {};
+  // Sound stops before anything else goes; plugin windows close with the
+  // main window (docs/design/15-plugin-hosting.md, "Editor windows", 3).
   closeAudioOutput();
+  playback_.closeAllEditors();
   qml_.reset();
   // Qt 6.12.1 frees part of a closed window's scene graph with deleteLater,
   // and the event loop has stopped by now: without this it would leak.
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void Application::usePlugins(engine::PluginCatalog catalog) {
+  catalog_ = std::move(catalog);
+  playback_.setPluginCatalog(catalog_);
 }
 
 void Application::closeAudioOutput() {
@@ -131,7 +166,15 @@ int run(int argc, char **argv) {
     const std::filesystem::path storage =
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
             .toStdString();
-    const Application lina(*options, storage / "engine");
+    const Application lina(
+        *options, storage / "engine", {},
+        engine::ScannerConfig{
+            .cacheFile = storage / "plugins" / "cache.xml",
+            .childProgram =
+                QCoreApplication::applicationFilePath().toStdString(),
+            .folders =
+                engine::defaultPluginFolders(QDir::homePath().toStdString()),
+        });
     return QCoreApplication::exec();
   } catch (const std::exception &error) {
     std::println(stderr, "lina: {}", error.what());

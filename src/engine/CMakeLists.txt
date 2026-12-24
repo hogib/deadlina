@@ -14,12 +14,16 @@ lina_add_library(lina_engine
     block_runner.cpp
     engine.cpp
     engine_plugins.cpp
+    hosted_plugins.cpp
     media_file.cpp
     message_thread.cpp
     midi_events.cpp
     midi_outlet.cpp
     mixing.cpp
     note_player.cpp
+    plugin_scan.cpp
+    plugin_scan_child.cpp
+    plugin_scanner.cpp
     prefaulter.cpp
     projection.cpp
     sequence.cpp
