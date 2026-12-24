@@ -95,6 +95,16 @@ guarantee. How it is encoded on disk is doc 16. **(R1)** marks what the first re
    deleted until the user saves.
 3. **(R1)** Audio being recorded is written to disk continuously and is recoverable up to the
    last few seconds, even if the project itself was never saved (doc 05).
+   - Audio is written to a file as it arrives, and the file's header is brought up to date
+     every second, so a crash loses at most about the last second of a recording.
+   - When the disk falls behind for longer than LINA can hold audio for it (about ten seconds),
+     the frames that could not be kept are written as silence in their place, so the rest of
+     the recording stays where it was played, and the recording reports how much was lost.
+   - A recording is written outside the document. When it is finished its file is moved into
+     the project folder like an imported file (doc 16, "Media"), and its clip enters the project
+     by one undoable step (doc 05, "Recording into slots", rule 8).
+   - As built, LINA does not yet look for recordings left behind by a crash: their files stay
+     where they were written.
 4. Later: recovery that replays every edit since the last save, so that nothing is lost.
 
 ## Opening untrusted projects

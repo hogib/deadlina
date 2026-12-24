@@ -14,13 +14,13 @@
 // every block the audio thread loads that pointer, marks the publication as
 // in use in a second atomic and loads the pointer again; it uses the
 // publication only once the two loads agree, and clears the mark when the
-// block is done. The main thread frees every publication but the newest and
-// the one marked in use, at every publication and whenever a playback graph
-// is prepared or taken down. Both sides store before they load, in one total
-// order, so a publication the audio thread is about to use is either still
-// current or marked before the main thread looks. At most two publications
-// are ever kept, however long the audio thread does not run. Nothing is
-// allocated, locked or freed on the audio thread.
+// block is done (hand_off.hpp). The main thread frees every publication but
+// the newest and the one marked in use, at every publication and whenever a
+// playback graph is prepared or taken down. Both sides store before they
+// load, in one total order, so a publication the audio thread is about to use
+// is either still current or marked before the main thread looks. At most two
+// publications are ever kept, however long the audio thread does not run.
+// Nothing is allocated, locked or freed on the audio thread.
 //
 // What the audio thread does with it is NotePlayer's (note_player.hpp): it
 // keeps its own record of the notes it started and ends exactly those. The
@@ -62,11 +62,29 @@
 // stop) also while the newest sequence was made for another rate and the
 // arrangement is silent. A publication without session content plays the
 // arrangement alone.
+//
+// Live MIDI (docs/design/09, "Inputs, outputs and monitoring"; 08,
+// "Recording"). The plugin keeps the track's input settings and reads the
+// MIDI of each block from its input (live_control.hpp). Messages from the
+// track's input are recorded for the takes the scheduler starts and ends
+// (recorder.hpp), and when the track hears its input (hearsInput()) they go
+// to the instrument along with the clips' notes, on channel 1, at most
+// `liveRoom` of them per block. Live notes are kept apart from clip notes:
+// ending a clip's notes never ends a note the musician holds, a note-off
+// whose note-on was not passed on is not passed on either, and when the
+// track stops hearing its input, the notes held live are ended and what it
+// left latched is put back: the sustain, portamento, sostenuto and soft
+// pedals, modulation and expression (as a reset of all controllers would),
+// the pitch wheel and channel pressure. Live MIDI on automatic monitoring
+// plays over the track's clips.
 #ifndef LINA_ENGINE_INTERNAL_SEQUENCER_HPP
 #define LINA_ENGINE_INTERNAL_SEQUENCER_HPP
 
+#include "lina/engine/internal/hand_off.hpp"
+#include "lina/engine/internal/live_control.hpp"
 #include "lina/engine/internal/midi_outlet.hpp"
 #include "lina/engine/internal/note_player.hpp"
+#include "lina/engine/internal/recorder.hpp"
 #include "lina/engine/internal/sequence.hpp"
 #include "lina/engine/internal/session_control.hpp"
 #include "lina/engine/internal/session_pattern.hpp"
@@ -74,10 +92,12 @@
 
 #include <tracktion_engine/tracktion_engine.h>
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace lina::engine::internal {
@@ -99,6 +119,14 @@ public:
   static constexpr const char *xmlTypeName = "linaSequencer";
   /// Room kept in every block for messages that come in from upstream.
   static constexpr std::size_t incomingRoom = 128;
+  /// The most live messages a block passes on, and the room kept for them
+  /// and for ending every note held live.
+  static constexpr std::size_t liveMessages = 256;
+  /// Controllers that latch and are reset when live MIDI stops being heard,
+  /// besides the pitch wheel and channel pressure.
+  static constexpr std::size_t latchedControllers = 6;
+  static constexpr std::size_t liveRoom =
+      liveMessages + midiPitchCount + latchedControllers + 2;
   /// The least and the most room a block's buffer is made with, and the
   /// step in which the room grows.
   static constexpr std::size_t leastRoom = 384;
@@ -130,6 +158,20 @@ public:
   [[nodiscard]] std::shared_ptr<const SessionContent> publishedSession() const;
   /// The track's scheduler. attach() it before a graph holds the plugin.
   [[nodiscard]] LaneDriver &lane() { return lane_; }
+  /// Where the track's live input and the record settings come from. Before
+  /// a graph holds the plugin.
+  void attachLive(const LiveControl &live) { live_ = &live; }
+  /// The track's input settings from the next block on.
+  void setInputSettings(const TrackInputSettings &settings) {
+    inputSettings_.store(settings.pack());
+  }
+  [[nodiscard]] TrackInputSettings inputSettings() const {
+    return TrackInputSettings::unpack(inputSettings_.load());
+  }
+  /// The track's rings from the next block on (null for none).
+  void setRecorder(std::shared_ptr<TakeRecorder> recorder) {
+    recorder_.publish(std::move(recorder));
+  }
   /// What was published last; null before the first publication.
   [[nodiscard]] std::shared_ptr<const TrackSequence> published() const;
   /// Playback begins: the first playing block chases. Call while no graph
@@ -142,7 +184,9 @@ public:
   /// How many blocks were not sent for want of room.
   [[nodiscard]] std::uint64_t blocksDropped() const;
   /// How many publications are kept alive, the newest included.
-  [[nodiscard]] std::size_t sequencesKept() const { return published_.size(); }
+  [[nodiscard]] std::size_t sequencesKept() const {
+    return publications_.kept().size();
+  }
   /// The room the buffers of the newest publication are made with, and how
   /// many fresh ones are ready for the audio thread.
   [[nodiscard]] std::size_t room() const;
@@ -175,15 +219,19 @@ private:
   /// for one.
   void publish(std::vector<SequencedClip> clips, double sampleRate,
                std::shared_ptr<const SessionContent> session, bool newOutlet);
-  /// Frees the publications the audio thread does not read.
-  void retire();
-  /// Loads the current publication and marks it in use; null when there is
-  /// none.
-  const Publication *take() [[clang::nonblocking]];
   /// The block, played from `latest`.
   void play(const Publication &latest,
             const tracktion::PluginRenderContext &context,
             tracktion::MidiMessageArray &out) [[clang::nonblocking]];
+  /// The live MIDI of a block: the input's messages for the part of the
+  /// device's block this call covers, and whether they are heard.
+  struct Live {
+    std::span<const LiveMidiEvent> events;
+    std::int64_t offset{0};
+    std::int64_t length{0};
+    TrackInputSettings settings;
+    bool heard{false};
+  };
   /// What the track's scheduler made of a block: its plan, with the slot
   /// clips and time map it was made from. All null for a publication
   /// without session content.
@@ -191,7 +239,24 @@ private:
     const LanePlan *plan{nullptr};
     const SessionContent *session{nullptr};
     const TimeMap *time{nullptr};
+    Live live;
   };
+  /// The most messages playLive() sends.
+  [[nodiscard]] std::size_t liveBound(const Live &live) const
+      [[clang::nonblocking]];
+  /// Notes what a channel message passed on leaves latched.
+  void latch(std::uint8_t status, int first, int second) [[clang::nonblocking]];
+  /// Puts back what live MIDI left latched.
+  void resetLatched(double sampleRate, tracktion::MidiMessageArray &out)
+      [[clang::nonblocking]];
+  /// Passes the block's live messages on, or ends the notes held live and
+  /// puts back what they latched.
+  void playLive(const Live &live, double sampleRate,
+                tracktion::MidiMessageArray &out) [[clang::nonblocking]];
+  /// Records the block's live messages for the takes of `plan`.
+  void recordLive(const LanePlan &plan, const TimeMap &time,
+                  const SequencerBlock &block, const Live &live)
+      [[clang::nonblocking]];
 
   /// The block's messages, sent through a buffer of the outlet, or the
   /// block dropped for want of room.
@@ -220,7 +285,6 @@ private:
   [[nodiscard]] MidiOutlet *outlet() const;
 
   // Main thread.
-  std::vector<std::unique_ptr<const Publication>> published_;
   std::uint64_t lastNumber_{0};
   std::uint64_t graphsPrepared_{0};
   std::int64_t blockFrames_{assumedBlockFrames};
@@ -228,10 +292,14 @@ private:
   bool inGraph_{false};
 
   // Both threads.
-  std::atomic<const Publication *> current_{nullptr};
-  std::atomic<const Publication *> inUse_{nullptr};
+  HandOff<const Publication> publications_;
   std::atomic<bool> startPending_{false};
   std::atomic<std::uint64_t> blocksDropped_{0};
+  std::atomic<std::uint64_t> inputSettings_{TrackInputSettings{}.pack()};
+  /// Where live input comes from: nothing until attachLive().
+  LiveControl detached_;
+  const LiveControl *live_{&detached_};
+  HandOff<TakeRecorder> recorder_;
   /// The rate of the graph last prepared.
   std::atomic<double> sampleRate_{0.0};
 
@@ -241,6 +309,18 @@ private:
   /// What the track played last, whose notes a change of source ends.
   LaneSource sounding_{LaneSource::Silence};
   LaneDriver lane_;
+  InputCursor cursor_;
+  TakeCapture capture_;
+  std::array<bool, midiPitchCount> liveSounding_{};
+  /// What live MIDI passed on that stays until changed again.
+  struct Latched {
+    std::array<bool, latchedControllers> controllers{};
+    bool bend{false};
+    bool pressure{false};
+
+    [[nodiscard]] std::size_t count() const [[clang::nonblocking]];
+  };
+  Latched latched_;
 };
 
 } // namespace lina::engine::internal

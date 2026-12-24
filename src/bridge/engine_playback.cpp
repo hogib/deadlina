@@ -81,6 +81,16 @@ SlotView slotView(const model::Slot &slot, const engine::TrackSession &state,
       .state = SlotState::Empty,
       .position = {},
   };
+  // An empty slot that records, or waits to: "record queued" until its
+  // boundary (or the next start), "recording" from it.
+  if (state.recordingSlot == slot.id) {
+    shown.state = SlotState::Recording;
+    return shown;
+  }
+  if (state.recordQueued == slot.id) {
+    shown.state = SlotState::RecordQueued;
+    return shown;
+  }
   if (!slot.clip.has_value()) {
     return shown;
   }
@@ -343,6 +353,27 @@ void EnginePlayback::backToArrangement(const model::Project &project,
                                        std::optional<model::TrackId> track) {
   engine_->backToArrangement(project, track);
   settle();
+}
+
+void EnginePlayback::setMetronome(bool on) { engine_->setMetronome(on); }
+
+void EnginePlayback::setCountIn(int bars) {
+  switch (bars) {
+  case 0:
+    engine_->setCountIn(engine::CountIn::None);
+    return;
+  case 1:
+    engine_->setCountIn(engine::CountIn::Bar1);
+    return;
+  case 2:
+    engine_->setCountIn(engine::CountIn::Bar2);
+    return;
+  case 4:
+    engine_->setCountIn(engine::CountIn::Bar4);
+    return;
+  default:
+    throw std::invalid_argument("a count-in is 0, 1, 2 or 4 bars");
+  }
 }
 
 SessionView EnginePlayback::session(const model::Project &project) const {

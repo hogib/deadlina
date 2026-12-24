@@ -203,6 +203,12 @@ order, any white space, and an integer literal where a decimal is expected (`"vo
    files by content and has to compute the name itself; the import service above the format
    library (doc 13) calls it from its worker. Files are copied and hashed in pieces, never read
    whole into memory.
+5. A recording is adopted into `media/` as an import is. The engine writes a take as a 32-bit
+   floating-point WAV file, `take-<track id>-<n>.wav`, in the recording folder it is given. On
+   adoption the file is renamed after its track (`Bass.wav`, then `Bass 2.wav` where that name
+   is taken), stored by rule 1 (`media/Bass-3f9a1c2e.wav`) and removed from the recording
+   folder; if storing fails it keeps its own name there. Adding its clip is one undoable step,
+   "Record" (doc 05).
 
 ## Plugin state
 
@@ -339,3 +345,10 @@ As built, still to confirm:
     state read in one piece, nesting depth 32.
 10. The zoom unit in `view.lina`.
 11. SHA-256 in `lina_format` rather than in the import service above it.
+
+Not built yet:
+
+12. Where takes are written while recording. The engine writes into whatever folder it is
+    given, and the application does not choose one yet. A folder inside the project folder (for
+    example `recording/`, beside `media/`) would keep a take with its project after a crash
+    (doc 10, "Crash recovery", rule 3). *Proposed.*

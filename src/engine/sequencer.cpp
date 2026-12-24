@@ -2,16 +2,52 @@
 #include "lina/engine/internal/sequencer.hpp"
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 namespace lina::engine::internal {
 
 namespace te = tracktion;
 
+namespace {
+
+constexpr std::uint8_t statusMask = 0xF0;
+constexpr std::uint8_t dataMask = 0x7F;
+constexpr std::uint8_t noteOffStatus = 0x80;
+constexpr std::uint8_t noteOnStatus = 0x90;
+constexpr std::uint8_t programChangeStatus = 0xC0;
+constexpr std::uint8_t pressureStatus = 0xD0;
+constexpr std::uint8_t systemStatus = 0xF0;
+constexpr std::uint8_t controlStatus = 0xB0;
+constexpr std::uint8_t pitchBendStatus = 0xE0;
+constexpr int pitchBendCentre = 8'192;
+constexpr unsigned dataBits = 7;
+
+/// The controllers that a reset of all controllers puts back (MIDI RP-015),
+/// and the values they go back to: modulation, expression, and the sustain,
+/// portamento, sostenuto and soft pedals.
+constexpr std::array<std::pair<int, int>, SequencerPlugin::latchedControllers>
+    resettable{
+        {
+            {1, 0},
+            {11, 127},
+            {64, 0},
+            {65, 0},
+            {66, 0},
+            {67, 0},
+        },
+};
+
+} // namespace
+
 SequencerPlugin::SequencerPlugin(const te::PluginCreationInfo &info)
     : Plugin(info) {}
 
-SequencerPlugin::~SequencerPlugin() { notifyListenersOfDeletion(); }
+SequencerPlugin::~SequencerPlugin() {
+  // Whatever was being recorded ends with the track.
+  capture_.abort(recorder_.latest().get());
+  notifyListenersOfDeletion();
+}
 
 juce::ValueTree SequencerPlugin::create() {
   return te::createValueTree(te::IDs::PLUGIN, te::IDs::type, xmlTypeName);
@@ -27,14 +63,14 @@ void SequencerPlugin::publish(std::vector<SequencedClip> clips,
                               double sampleRate,
                               std::shared_ptr<const SessionContent> session,
                               bool newOutlet) {
-  auto publication = std::make_unique<Publication>();
+  auto publication = std::make_shared<Publication>();
   publication->sequence = std::make_shared<const TrackSequence>(
       ++lastNumber_, sampleRate, std::move(clips));
   publication->session = std::move(session);
   const std::size_t room =
       roomFor(*publication->sequence, publication->session.get());
-  if (newOutlet || published_.empty() ||
-      published_.back()->outlet->capacity() < room) {
+  const std::shared_ptr<const Publication> newest = publications_.latest();
+  if (newOutlet || newest == nullptr || newest->outlet->capacity() < room) {
     // The audio thread starts on the new outlet with this publication; the
     // old one goes when the publications that hold it go. Buffers are made
     // only while a playback graph holds the plugin; initialise() makes them
@@ -46,24 +82,23 @@ void SequencerPlugin::publish(std::vector<SequencedClip> clips,
       publication->outlet->releaseFor(room);
     }
   } else {
-    publication->outlet = published_.back()->outlet;
+    publication->outlet = newest->outlet;
     if (inGraph_) {
       publication->outlet->supply();
     }
   }
-  const Publication *raw = publication.get();
-  published_.push_back(std::move(publication));
-  current_.store(raw);
-  retire();
+  publications_.publish(std::move(publication));
 }
 
 std::shared_ptr<const TrackSequence> SequencerPlugin::published() const {
-  return published_.empty() ? nullptr : published_.back()->sequence;
+  const auto newest = publications_.latest();
+  return newest == nullptr ? nullptr : newest->sequence;
 }
 
 std::shared_ptr<const SessionContent>
 SequencerPlugin::publishedSession() const {
-  return published_.empty() ? nullptr : published_.back()->session;
+  const auto newest = publications_.latest();
+  return newest == nullptr ? nullptr : newest->session;
 }
 
 void SequencerPlugin::requestStart() { startPending_.store(true); }
@@ -73,7 +108,8 @@ std::uint64_t SequencerPlugin::blocksDropped() const {
 }
 
 MidiOutlet *SequencerPlugin::outlet() const {
-  return published_.empty() ? nullptr : published_.back()->outlet.get();
+  const auto newest = publications_.latest();
+  return newest == nullptr ? nullptr : newest->outlet.get();
 }
 
 std::size_t SequencerPlugin::room() const {
@@ -95,7 +131,8 @@ std::size_t SequencerPlugin::roomFor(const TrackSequence &sequence,
   // besides its events. A track with slot clips can switch sources twice in
   // a block, ending every pitch each time, and play two clips.
   const bool slots = session != nullptr && !session->patterns.empty();
-  const std::size_t fixed = ((slots ? 4 : 2) * midiPitchCount) + incomingRoom;
+  const std::size_t fixed =
+      ((slots ? 4 : 2) * midiPitchCount) + incomingRoom + liveRoom;
   std::size_t events = 0;
   for (const SequencedClip &clip : sequence.clips()) {
     events += clip.playback->events().events.size();
@@ -121,18 +158,6 @@ std::size_t SequencerPlugin::roomFor(const TrackSequence &sequence,
   return std::clamp(needed, leastRoom, mostRoom);
 }
 
-void SequencerPlugin::retire() {
-  // Stored before this is loaded, in one total order with the audio thread's
-  // store of the mark and its second load (take()).
-  const Publication *used = inUse_.load();
-  const Publication *newest =
-      published_.empty() ? nullptr : published_.back().get();
-  std::erase_if(published_,
-                [newest, used](const std::unique_ptr<const Publication> &p) {
-                  return p.get() != newest && p.get() != used;
-                });
-}
-
 void SequencerPlugin::initialise(const te::PluginInitialisationInfo &info) {
   ++graphsPrepared_;
   sampleRate_.store(info.sampleRate);
@@ -143,10 +168,9 @@ void SequencerPlugin::initialise(const te::PluginInitialisationInfo &info) {
     // and the audio thread may be running it: what it uses is left alone,
     // and the newest sequence goes out again with buffers for the new
     // graph.
-    if (!published_.empty()) {
-      const auto newest = published_.back()->sequence;
-      publish(newest->clips(), newest->sampleRate(), published_.back()->session,
-              true);
+    if (const auto newest = publications_.latest()) {
+      publish(newest->sequence->clips(), newest->sequence->sampleRate(),
+              newest->session, true);
     }
     return;
   }
@@ -155,18 +179,21 @@ void SequencerPlugin::initialise(const te::PluginInitialisationInfo &info) {
   player_.reset();
   slots_.reset();
   sounding_ = LaneSource::Silence;
-  retire();
-  if (auto *current = outlet()) {
-    current->prepare(std::max(current->capacity(),
-                              roomFor(*published_.back()->sequence,
-                                      published_.back()->session.get())));
+  liveSounding_.fill(false);
+  publications_.retire();
+  recorder_.retire();
+  if (const auto newest = publications_.latest()) {
+    newest->outlet->prepare(
+        std::max(newest->outlet->capacity(),
+                 roomFor(*newest->sequence, newest->session.get())));
   }
 }
 
 void SequencerPlugin::initialiseWithoutStopping(
     [[maybe_unused]] const te::PluginInitialisationInfo &info) {
   ++graphsPrepared_;
-  retire();
+  publications_.retire();
+  recorder_.retire();
   if (auto *current = outlet()) {
     current->supply();
   }
@@ -175,28 +202,20 @@ void SequencerPlugin::initialiseWithoutStopping(
 void SequencerPlugin::deinitialise() {
   // The last graph that held the plugin is gone, and with it the engine's
   // buffers that were the sequencer's.
+  // What was being recorded ends here (a device closed, a render, a new
+  // run), and the next graph's blocks are counted afresh.
   inGraph_ = false;
   player_.reset();
   slots_.reset();
   sounding_ = LaneSource::Silence;
-  retire();
+  liveSounding_.fill(false);
+  latched_ = {};
+  capture_.abort(recorder_.latest().get());
+  cursor_ = {};
+  publications_.retire();
+  recorder_.retire();
   if (auto *current = outlet()) {
     current->release();
-  }
-}
-
-const SequencerPlugin::Publication *SequencerPlugin::take()
-    [[clang::nonblocking]] {
-  // Marked, then checked to be still current: once both agree, the main
-  // thread sees the mark before it frees anything (retire()).
-  const Publication *latest = current_.load();
-  for (;;) {
-    inUse_.store(latest);
-    const Publication *again = current_.load();
-    if (again == latest) {
-      return latest;
-    }
-    latest = again;
   }
 }
 
@@ -209,12 +228,13 @@ void SequencerPlugin::applyToBuffer(const te::PluginRenderContext &context)
   if (out->isAllNotesOff) {
     player_.forgetAll();
     slots_.reset();
+    liveSounding_.fill(false);
   }
-  if (const Publication *latest = take()) {
+  if (const Publication *latest = publications_.take()) {
     play(*latest, context, *out);
   }
   // Nothing was ever published, or the block is done with what was.
-  inUse_.store(nullptr, std::memory_order_release);
+  publications_.release();
 }
 
 void SequencerPlugin::play(const Publication &latest,
@@ -224,19 +244,42 @@ void SequencerPlugin::play(const Publication &latest,
   const TrackSequence *sequence = latest.sequence->sampleRate() == sampleRate
                                       ? latest.sequence.get()
                                       : nullptr;
-  const bool playing = context.isPlaying;
+  // A count-in's blocks hold the clips; live MIDI is heard all the same.
+  const bool playing = context.isPlaying && !live_->held();
   const SequencerBlock block{
       .start = te::toSamples(context.editTime.getStart(), sampleRate),
       .length = context.bufferNumSamples,
       .playing = playing,
       .starting = playing && startPending_.exchange(false),
   };
+  const bool rendering = live_->rendering();
+  Live live{
+      .events = {},
+      .offset = 0,
+      .length = block.length,
+      .settings = TrackInputSettings::unpack(
+          inputSettings_.load(std::memory_order_relaxed)),
+      .heard = false,
+  };
+  if (!rendering) {
+    const InputBlock &input = live_->block();
+    const InputCursor::Part part = cursor_.next(input, block.length);
+    live.offset = part.offset;
+    const auto from = std::ranges::lower_bound(input.midi, part.offset, {},
+                                               &LiveMidiEvent::offset);
+    const auto to = std::ranges::lower_bound(
+        input.midi, part.offset + part.frames, {}, &LiveMidiEvent::offset);
+    live.events = std::span(from, to);
+  }
   // What slot clips hold is in ticks: they are placed at the rate the plugin
   // runs at, also while the newest content was made for another.
   const SessionContent *session =
       sampleRate > 0.0 ? latest.session.get() : nullptr;
   if (session == nullptr) {
-    send(latest, sequence, block, Scheduled(), out);
+    live.heard = hearsInput(live.settings, false, rendering);
+    send(latest, sequence, block,
+         {.plan = nullptr, .session = nullptr, .time = nullptr, .live = live},
+         out);
     return;
   }
   const TimeMap time = session->time.atRate(sampleRate);
@@ -246,10 +289,162 @@ void SequencerPlugin::play(const Publication &latest,
           .length = block.length,
           .playing = block.playing,
           .starting = block.starting,
+          .armed = live.settings.armed,
+          .arrangementRecord = live_->arrangementRecord(),
+          .startTick = block.starting ? std::optional(live_->runStartTick())
+                                      : std::nullopt,
       },
       time, session->timings);
+  // Live MIDI plays over the track's clips.
+  live.heard = hearsInput(live.settings, false, rendering);
+  if (!rendering) {
+    recordLive(plan, time, block, live);
+  }
   send(latest, sequence, block,
-       {.plan = &plan, .session = session, .time = &time}, out);
+       {.plan = &plan, .session = session, .time = &time, .live = live}, out);
+}
+
+void SequencerPlugin::recordLive(const LanePlan &plan, const TimeMap &time,
+                                 const SequencerBlock &block, const Live &live)
+    [[clang::nonblocking]] {
+  // Nothing to do on a track that cannot record, or while nothing records.
+  TakeRecorder *recorder = recorder_.take();
+  if (recorder == nullptr ||
+      (plan.recordCount == 0 && capture_.active() == 0)) {
+    recorder_.release();
+    return;
+  }
+  const TakeCapture::Block where{
+      .timelineStart = block.start,
+      .deviceStart = live_->block().deviceFrame + live.offset,
+      .length = block.length,
+      .playing = block.playing,
+  };
+  capture_.begin(recorder, where, plan.recordEvents(), live_->latency().midi, 0,
+                 time);
+  for (const LiveMidiEvent &event : live.events) {
+    const auto status =
+        static_cast<std::uint8_t>(event.bytes.at(0) & statusMask);
+    if (live.settings.takesMidiFrom(event.device) && status >= noteOffStatus &&
+        status < systemStatus) {
+      capture_.captureMidi(*recorder, time,
+                           where.deviceStart + (event.offset - live.offset),
+                           event.bytes);
+    }
+  }
+  capture_.finish(*recorder, where);
+  recorder_.release();
+}
+
+std::size_t SequencerPlugin::liveBound(const Live &live) const
+    [[clang::nonblocking]] {
+  if (!live.heard) {
+    return static_cast<std::size_t>(std::ranges::count(liveSounding_, true)) +
+           latched_.count();
+  }
+  return std::min(live.events.size(), liveMessages);
+}
+
+void SequencerPlugin::playLive(const Live &live, double sampleRate,
+                               te::MidiMessageArray &out)
+    [[clang::nonblocking]] {
+  if (!live.heard) {
+    for (std::size_t pitch = 0; pitch < liveSounding_.size(); ++pitch) {
+      if (liveSounding_.at(pitch)) {
+        sendNoteOff(out, pitch, 0, sampleRate);
+        liveSounding_.at(pitch) = false;
+      }
+    }
+    resetLatched(sampleRate, out);
+    return;
+  }
+  std::size_t sent = 0;
+  for (const LiveMidiEvent &event : live.events) {
+    if (sent == liveMessages) {
+      break;
+    }
+    const auto status =
+        static_cast<std::uint8_t>(event.bytes.at(0) & statusMask);
+    if (!live.settings.takesMidiFrom(event.device) || status < noteOffStatus ||
+        status >= systemStatus) {
+      continue;
+    }
+    const std::int64_t frame = event.offset - live.offset;
+    const std::size_t pitch = event.bytes.at(1) & dataMask;
+    const auto velocity =
+        static_cast<std::uint8_t>(event.bytes.at(2) & dataMask);
+    if (status == noteOnStatus && velocity != 0) {
+      sendNoteOn(out, pitch, velocity, frame, sampleRate);
+      liveSounding_.at(pitch) = true;
+    } else if (status == noteOnStatus || status == noteOffStatus) {
+      // Only a note that was passed on is ended.
+      if (!liveSounding_.at(pitch)) {
+        continue;
+      }
+      sendNoteOff(out, pitch, frame, sampleRate);
+      liveSounding_.at(pitch) = false;
+    } else {
+      // Every other channel message, on the sequencer's channel.
+      const double time =
+          (static_cast<double>(frame) + noteOnOffsetFrames) / sampleRate;
+      const int first = event.bytes.at(1) & dataMask;
+      const int second = event.bytes.at(2) & dataMask;
+      const bool oneByte =
+          status == programChangeStatus || status == pressureStatus;
+      out.addMidiMessage(oneByte
+                             ? juce::MidiMessage(status, first, time)
+                             : juce::MidiMessage(status, first, second, time),
+                         time, te::MPESourceID{});
+      latch(status, first, second);
+    }
+    ++sent;
+  }
+}
+
+void SequencerPlugin::latch(std::uint8_t status, int first, int second)
+    [[clang::nonblocking]] {
+  if (status == pitchBendStatus) {
+    latched_.bend =
+        static_cast<int>((static_cast<unsigned>(second) << dataBits) |
+                         static_cast<unsigned>(first)) != pitchBendCentre;
+  } else if (status == pressureStatus) {
+    latched_.pressure = first != 0;
+  } else if (status == controlStatus) {
+    for (std::size_t index = 0; index < resettable.size(); ++index) {
+      if (resettable.at(index).first == first) {
+        latched_.controllers.at(index) = second != resettable.at(index).second;
+      }
+    }
+  }
+}
+
+void SequencerPlugin::resetLatched(double sampleRate, te::MidiMessageArray &out)
+    [[clang::nonblocking]] {
+  const double time = noteOffOffsetFrames / sampleRate;
+  for (std::size_t index = 0; index < resettable.size(); ++index) {
+    if (latched_.controllers.at(index)) {
+      out.addMidiMessage(juce::MidiMessage::controllerEvent(
+                             sequencerMidiChannel, resettable.at(index).first,
+                             resettable.at(index).second),
+                         time, te::MPESourceID{});
+    }
+  }
+  if (latched_.bend) {
+    out.addMidiMessage(
+        juce::MidiMessage::pitchWheel(sequencerMidiChannel, pitchBendCentre),
+        time, te::MPESourceID{});
+  }
+  if (latched_.pressure) {
+    out.addMidiMessage(
+        juce::MidiMessage::channelPressureChange(sequencerMidiChannel, 0), time,
+        te::MPESourceID{});
+  }
+  latched_ = {};
+}
+
+std::size_t SequencerPlugin::Latched::count() const [[clang::nonblocking]] {
+  return static_cast<std::size_t>(std::ranges::count(controllers, true)) +
+         (bend ? 1U : 0U) + (pressure ? 1U : 0U);
 }
 
 void SequencerPlugin::send(const Publication &latest,
@@ -259,10 +454,11 @@ void SequencerPlugin::send(const Publication &latest,
                            te::MidiMessageArray &out) [[clang::nonblocking]] {
   const double sampleRate = sampleRate_.load(std::memory_order_relaxed);
   const LanePlan *plan = scheduled.plan;
-  const std::size_t ours = plan == nullptr
-                               ? player_.bound(sequence, block)
-                               : planBound(*plan, sequence, *scheduled.session,
-                                           *scheduled.time, block);
+  const std::size_t ours =
+      (plan == nullptr ? player_.bound(sequence, block)
+                       : planBound(*plan, sequence, *scheduled.session,
+                                   *scheduled.time, block)) +
+      liveBound(scheduled.live);
   if (ours == 0) {
     // Nothing to send; the record moves on with the block.
     if (plan == nullptr) {
@@ -276,9 +472,12 @@ void SequencerPlugin::send(const Publication &latest,
   auto *buffer =
       latest.outlet->acquire(static_cast<std::size_t>(out.size()) + ours);
   if (buffer == nullptr) {
-    if (player_.soundingCount() + slots_.soundingCount() > 0) {
+    const bool liveHeld =
+        std::ranges::find(liveSounding_, true) != liveSounding_.end();
+    if (player_.soundingCount() + slots_.soundingCount() > 0 || liveHeld) {
       out.isAllNotesOff = true;
     }
+    liveSounding_.fill(false);
     player_.skip(sequence, block);
     slots_.reset();
     if (plan != nullptr) {
@@ -304,6 +503,7 @@ void SequencerPlugin::send(const Publication &latest,
     playPlan(latest, *plan, sequence, *scheduled.session, *scheduled.time,
              block, *buffer);
   }
+  playLive(scheduled.live, sampleRate, *buffer);
   // What came in and what the sequencer adds, in order of time, a note-off
   // before a note-on at the same time. The sort does not allocate.
   buffer->sortByTimestamp();

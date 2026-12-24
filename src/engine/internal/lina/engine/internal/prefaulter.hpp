@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Loading the pages of mapped audio files before playback reads them
-// (decided by the owner on 2026-12-07). The projection asks for a file
+// Loading the pages of mapped audio files before playback reads them.
+// The projection asks for a file
 // when it maps it, which is when a project is set or a clip's file first
 // enters a plan; a thread of the prefaulter's own then reads a frame on
 // every page of it (MediaFile::prefault()), never the main thread or an

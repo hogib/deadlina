@@ -26,6 +26,12 @@ struct FakeDeviceSpec {
   /// An output channel the device hands over as a null pointer.
   std::optional<int> nullChannel = std::nullopt;
   int outputLatency = 0;
+  /// Input channels, listed as an input device of the same name, and the
+  /// delay it reports for them.
+  int inputChannels = 0;
+  int inputLatency = 0;
+  /// An input channel the device hands over as a null pointer.
+  std::optional<int> nullInputChannel = std::nullopt;
   /// When set, open() refuses with this.
   std::optional<std::string> openError = std::nullopt;
   /// Listed, but the type makes no device of it.
@@ -79,6 +85,8 @@ public:
     int blockSize = 0;
     /// Whether a callback is attached.
     bool started = false;
+    /// The input channels opened.
+    int inputs = 0;
 
     friend bool operator==(const Opened &, const Opened &) = default;
   };
@@ -91,6 +99,10 @@ public:
   /// returns what it played on its first two output channels.
   /// Throws std::logic_error when no device is open and started.
   AudioBuffer run(std::int64_t frames);
+  /// run(), with `inputs` at the device's input channels: one list per
+  /// channel, each at least `frames` long; channels not given are silence.
+  AudioBuffer run(std::int64_t frames,
+                  const std::vector<std::vector<float>> &inputs);
   /// One callback of `frames` frames, of any length, and every output
   /// channel it played (a null channel stays empty).
   std::vector<std::vector<float>> runCallback(int frames);
@@ -108,6 +120,9 @@ public:
   struct State;
 
 private:
+  std::vector<std::vector<float>>
+  runCallbackWith(int frames, const std::vector<const float *> &inputs);
+
   std::shared_ptr<State> state_;
 };
 

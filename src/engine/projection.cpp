@@ -150,6 +150,7 @@ struct Projection::Pending {
   bool timing{false};
   bool trackList{false};
   bool mixer{false};
+  std::set<model::TrackId> inputs;
   bool allChains{false};
   std::set<model::TrackId> chains;
   std::set<model::DeviceId> devices;
@@ -206,6 +207,10 @@ void Projection::Pending::seeTrack(const model::Change &change) {
   if (touches(change, {Property::DeviceOrder})) {
     chains.insert(model::TrackId{change.object.id});
   }
+  if (touches(change,
+              {Property::Armed, Property::Monitoring, Property::Input})) {
+    inputs.insert(model::TrackId{change.object.id});
+  }
   mixer = mixer || touches(change, {
                                        Property::Volume,
                                        Property::Pan,
@@ -243,8 +248,9 @@ void Projection::Pending::seeClip(const model::Change &change) {
   }
 }
 
-Projection::Projection(const DeviceRegistry &devices, SessionControl &session)
-    : registry_(&devices), session_(&session) {}
+Projection::Projection(const DeviceRegistry &devices, SessionControl &session,
+                       LiveControl &live, RecordingWriter &writer)
+    : registry_(&devices), session_(&session), live_(&live), writer_(&writer) {}
 
 void Projection::build(const model::Project &project,
                        const std::filesystem::path &mediaFolder) {
@@ -286,6 +292,7 @@ void Projection::buildAll(const model::Project &project) {
       }
     }
     syncMixer(project);
+    syncInputs(project, {}, true);
   } catch (...) {
     clear();
     throw;
@@ -347,6 +354,7 @@ void Projection::applyChanges(const model::Project &project,
     removeGoneTracks(project);
     orderTracks(project);
   }
+  syncInputs(project, pending.inputs, pending.trackList);
   forgetUnusedFiles();
   edit_->getUndoManager().clearUndoHistory();
 }
@@ -358,6 +366,12 @@ void Projection::setSampleRate(double sampleRate) {
   sampleRate_ = sampleRate;
   placeAllClips();
   republishAll();
+  // Audio rings hold seconds of audio at the rate they were made for.
+  for (auto &[id, entry] : tracks_) {
+    if (entry.recorder != nullptr && entry.recorder->isAudio()) {
+      makeRecorder(id, entry);
+    }
+  }
   edit_->getUndoManager().clearUndoHistory();
 }
 
@@ -380,8 +394,9 @@ void Projection::releaseEngineObjects() {
     }
   }
   devices_.clear();
-  for (const auto &[id, entry] : tracks_) {
+  for (auto &[id, entry] : tracks_) {
     entry.track->removeListener(&quietListener_);
+    forgetRecorder(entry);
   }
   tracks_.clear();
   masterStrip_ = nullptr;
@@ -426,12 +441,17 @@ void Projection::createMissingTracks(const model::Project &project) {
     if (track.kind == model::TrackKind::Midi) {
       entry.sequencer = insertOwn<SequencerPlugin>(list, "a sequencer");
       entry.sequencer->lane().attach(*session_, track.id);
+      entry.sequencer->attachLive(*live_);
       unpublished_.insert(track.id);
     }
     if (track.kind == model::TrackKind::Audio) {
       entry.player = insertOwn<AudioPlayerPlugin>(list, "an audio player");
       entry.cues = insertOwn<SessionCuePlugin>(list, "a session cue plugin");
-      entry.cues->attach(*session_, track.id, *entry.player);
+      entry.cues->attach(*session_, track.id, *entry.player, live_);
+      entry.trackInput =
+          insertOwn<TrackInputPlugin>(list, "a track input plugin");
+      entry.trackInput->attach(*live_, *entry.cues, *entry.player);
+      entry.player->attachLive(*live_);
       unpublished_.insert(track.id);
     }
     if (track.kind == model::TrackKind::Return) {
@@ -457,6 +477,7 @@ void Projection::removeGoneTracks(const model::Project &project) {
     }
     gone.push_back(item.first);
     item.second.track->removeListener(&quietListener_);
+    forgetRecorder(item.second);
     edit_->deleteTrack(item.second.track.get());
     return true;
   });
@@ -502,9 +523,11 @@ void Projection::syncChain(const model::Project &project,
     wanted.push_back(entry.sequencer.get());
   }
   if (entry.player != nullptr) {
-    // The cues for a block are given before the player plays it.
+    // The cues for a block are given before the player plays it, and the
+    // input joins what it played.
     wanted.push_back(entry.cues.get());
     wanted.push_back(entry.player.get());
+    wanted.push_back(entry.trackInput.get());
   }
   if (entry.input != nullptr) {
     wanted.push_back(entry.input.get());
@@ -1014,6 +1037,78 @@ std::vector<model::ClipId> Projection::truncatedClips() const {
     }
   }
   return clips;
+}
+
+void Projection::syncInputs(const model::Project &project,
+                            const std::set<model::TrackId> &only, bool all) {
+  if (!all && only.empty()) {
+    return;
+  }
+  for (const model::Track &track : project.tracks) {
+    if (all || only.contains(track.id)) {
+      syncInput(track, tracks_.at(track.id));
+    }
+  }
+}
+
+void Projection::syncInput(const model::Track &track, TrackEntry &entry) {
+  TrackInputSettings settings{
+      .armed = track.mixer.armed,
+      .monitoring = track.mixer.monitoring,
+      .kind = TrackInputSettings::Kind::None,
+      .channel = 0,
+      .stereo = false,
+      .device = 0,
+  };
+  if (const auto *audio = std::get_if<model::AudioInput>(&track.mixer.input)) {
+    settings.kind = TrackInputSettings::Kind::Audio;
+    settings.channel = audio->channel;
+    settings.stereo = audio->stereo;
+  } else if (std::holds_alternative<model::AllMidiInputs>(track.mixer.input)) {
+    settings.kind = TrackInputSettings::Kind::AllMidi;
+  } else if (const auto *device =
+                 std::get_if<model::MidiDeviceInput>(&track.mixer.input)) {
+    settings.kind = TrackInputSettings::Kind::MidiDevice;
+    settings.device = live_->midiDevice(device->device);
+  }
+  // The rings first: a track the audio thread sees armed has them.
+  entry.armed = settings.armed;
+  if (settings.armed && entry.recorder == nullptr) {
+    makeRecorder(model::TrackId{track.id}, entry);
+  } else if (entry.recorder != nullptr) {
+    writer_->watch(entry.recorder, settings.armed);
+  }
+  if (entry.sequencer != nullptr) {
+    entry.sequencer->setInputSettings(settings);
+  } else {
+    entry.cues->setInputSettings(settings);
+  }
+}
+
+void Projection::makeRecorder(model::TrackId id, TrackEntry &entry) {
+  if (entry.recorder != nullptr) {
+    // What the old rings still hold is written; they are let go after.
+    writer_->forget(entry.recorder.get());
+  }
+  entry.recorder =
+      std::make_shared<TakeRecorder>(id, entry.player != nullptr, sampleRate_);
+  if (entry.sequencer != nullptr) {
+    entry.sequencer->setRecorder(entry.recorder);
+  } else {
+    entry.trackInput->setRecorder(entry.recorder);
+  }
+  writer_->watch(entry.recorder, entry.armed);
+}
+
+bool Projection::anyArmed() const {
+  return std::ranges::any_of(
+      tracks_, [](const auto &item) { return item.second.armed; });
+}
+
+void Projection::forgetRecorder(const TrackEntry &entry) {
+  if (entry.recorder != nullptr) {
+    writer_->forget(entry.recorder.get());
+  }
 }
 
 void Projection::publish() {

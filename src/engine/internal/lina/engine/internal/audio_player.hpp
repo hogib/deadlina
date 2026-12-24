@@ -3,15 +3,14 @@
 // LINA's own audio player: a plugin in the chain of every audio track, just
 // after the track's session cue plugin (session_cues.hpp), that plays the
 // track's audio clips, arrangement and session slots alike
-// (decided by the owner on 2026-12-06, as for MIDI clips with the
-// sequencer). The engine is given no audio clips at all, so an edit of audio
-// clips changes nothing in the engine's edit and its playback graph is not
-// rebuilt.
+// (as for MIDI clips with the sequencer). The engine is given no audio clips at
+// all, so an edit of audio clips changes nothing in the engine's edit and its
+// playback graph is not rebuilt.
 //
 // Main thread to audio thread. What a track plays is a TrackPlan, made on
 // the main thread from the document's ticks through the one TimeMap
 // (audio_plan.hpp) and never changed afterwards. It is published as the
-// sequencer publishes (sequencer.hpp): one atomic pointer to the newest
+// sequencer publishes (hand_off.hpp): one atomic pointer to the newest
 // plan, a second that the audio thread marks the plan it uses with, and on
 // the main thread every plan but those two is freed. A plan holds the files
 // its clips read and, for one publication more, those of the plan before,
@@ -72,6 +71,8 @@
 #define LINA_ENGINE_INTERNAL_AUDIO_PLAYER_HPP
 
 #include "lina/engine/internal/audio_plan.hpp"
+#include "lina/engine/internal/hand_off.hpp"
+#include "lina/engine/internal/live_control.hpp"
 #include "lina/engine/internal/media_file.hpp"
 #include "lina/engine/internal/sinc_kernel.hpp"
 #include "lina/engine/internal/stretcher.hpp"
@@ -84,6 +85,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -181,6 +183,12 @@ struct PlayerCue {
   /// For Slot: the clip, which must be in the track's slots.
   model::ClipId clip;
   std::int64_t frame{0};
+  /// Slot only: the frame the clip's start lies on, when that is before
+  /// `frame` (a clip that joins a launch that has passed, as a recorded clip
+  /// does when it arrives in its slot); the clip then starts where it would
+  /// be had it started there. Unset: on `frame`. Such a cue is given for
+  /// the block that takes it, so it never waits.
+  std::optional<std::int64_t> origin;
 
   friend bool operator==(const PlayerCue &, const PlayerCue &) = default;
 };
@@ -213,6 +221,9 @@ public:
 
   /// From the next block on, the track plays `plan`.
   void publish(std::shared_ptr<const TrackPlan> plan);
+  /// Where the count-in's hold comes from (live_control.hpp). Before a
+  /// playback graph holds the plugin.
+  void attachLive(const LiveControl &live) { live_ = &live; }
   /// What was published last; null before the first publication.
   [[nodiscard]] std::shared_ptr<const TrackPlan> published() const;
   /// Playback begins: the first playing block starts every voice anew and
@@ -220,7 +231,7 @@ public:
   /// one for playback is built. Makes used stretchers anew.
   void requestStart();
   /// How many plans are kept alive, the newest included.
-  [[nodiscard]] std::size_t plansKept() const { return published_.size(); }
+  [[nodiscard]] std::size_t plansKept() const { return plans_.kept().size(); }
   /// How many playback graphs have been prepared with this plugin in them.
   [[nodiscard]] std::uint64_t graphsPrepared() const { return graphsPrepared_; }
 
@@ -307,9 +318,6 @@ private:
     std::span<float> right;
   };
 
-  void retire();
-  const TrackPlan *take() noexcept [[clang::nonblocking]];
-
   void resetVoices() noexcept [[clang::nonblocking]];
   void shiftVoices(std::int64_t delta) noexcept [[clang::nonblocking]];
   void rebind(const TrackPlan &plan, std::int64_t now) noexcept
@@ -369,14 +377,15 @@ private:
       [[clang::nonblocking]];
 
   // Main thread.
-  std::vector<std::shared_ptr<const TrackPlan>> published_;
+  /// Nothing held until attachLive().
+  LiveControl detached_;
+  const LiveControl *live_{&detached_};
   std::uint64_t graphsPrepared_{0};
   bool inGraph_{false};
   SincKernel kernel_;
 
   // Both threads.
-  std::atomic<const TrackPlan *> current_{nullptr};
-  std::atomic<const TrackPlan *> inUse_{nullptr};
+  HandOff<const TrackPlan> plans_;
   std::atomic<double> sampleRate_{0.0};
   std::atomic<std::size_t> activeVoices_{0};
   std::atomic<std::uint64_t> waitingReported_{0};

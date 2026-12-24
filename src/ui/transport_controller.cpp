@@ -229,4 +229,28 @@ void TransportController::projectReset() {
   Q_EMIT positionChanged();
 }
 
+void TransportController::usePreferences(Preferences &preferences) {
+  preferences_ = &preferences;
+  playback_->setMetronome(preferences.metronome());
+  playback_->setCountIn(preferences.countInBars());
+  Q_EMIT preferencesChanged();
+}
+
+void TransportController::setMetronome(bool on) {
+  if (on == metronome()) {
+    return;
+  }
+  preferences_->setMetronome(on);
+  playback_->setMetronome(on);
+  Q_EMIT preferencesChanged();
+}
+
+void TransportController::setCountInBars(int bars) {
+  if (bars == countInBars() || !preferences_->setCountInBars(bars)) {
+    return;
+  }
+  playback_->setCountIn(bars);
+  Q_EMIT preferencesChanged();
+}
+
 } // namespace lina::ui

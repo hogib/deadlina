@@ -34,6 +34,14 @@ Targets need something to be measured on.
 6. **(R1)** Recorded audio and notes are placed within one millisecond of where they were played
    relative to what was heard, using the delays the audio system reports, with a user-adjustable
    correction for interfaces that report wrongly.
+   - Audio is placed by the output delay plus the input delay plus the correction, which may be
+     negative.
+   - Notes are placed by the output delay alone. The delay of a MIDI message on its way in is
+     not known, and the correction moves audio only.
+   - The delays an audio device reports cover its own buffers only, not the buffering of the
+     sound server in front of it. On a current desktop a correction is therefore needed to meet
+     this target until LINA can measure the round trip itself (calibration, not built). The
+     correction is not kept between sessions.
 7. **(R1)** Sample rates from 44.1 kHz to 192 kHz; buffer sizes from 32 to 4096 samples.
 8. **(R1)** Processing uses several processor cores when tracks can be computed independently.
 9. **(R1)** Clip launches, loop points, automation and notes are placed to the exact sample
@@ -100,6 +108,10 @@ Targets need something to be measured on.
 1. **(R1)** Works in both Wayland and X11 sessions.
 2. **(R1)** Follows the desktop's conventions for where settings, caches and user data are
    stored, for file dialogs, and for drag and drop from the file manager.
+   - The application's own preferences, so far whether the metronome is on and the length of the
+     count-in (doc 04), are kept in a file in the desktop's settings folder, never in a project or
+     its view state. A missing file, or one holding values that are not allowed, gives the
+     defaults: the metronome off and no count-in.
 
 ## Privacy
 

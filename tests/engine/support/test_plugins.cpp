@@ -337,6 +337,15 @@ void MidiProbe::applyToBuffer(const te::PluginRenderContext &context)
           .velocity = message.isNoteOn() ? message.getVelocity() : 0,
           .playing = context.isPlaying,
       });
+    } else if (message.isController() || message.isPitchWheel()) {
+      record({
+          .frame = start + std::llround(message.getTimeStamp() * sampleRate),
+          .playing = context.isPlaying,
+          .controller = message.isPitchWheel() ? MidiProbe::pitchWheel
+                                               : message.getControllerNumber(),
+          .value = message.isPitchWheel() ? message.getPitchWheelValue()
+                                          : message.getControllerValue(),
+      });
     }
   }
 }

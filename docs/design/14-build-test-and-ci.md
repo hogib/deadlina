@@ -169,6 +169,7 @@ reconsidered if its quality turns out not to be good enough.
 | Projection | Incremental projection equals a from-scratch build, for generated command sequences (doc 13) | Catch2 | Engine, no audio device |
 | Audio | Offline render of small projects compared with checked-in reference audio within a stated tolerance | Catch2 | Engine, no audio device |
 | Session timing | Launch boundaries, scene launch, stop, record rounding, at the exact sample | Catch2 | Engine driven block by block |
+| Recording | Monitoring, the count-in and the metronome, takes into slots and into the arrangement placed by the record delay, live MIDI, the writer's files and lost frames, takes cut short; taking a recording into the document (`lina_media`) and `clearRange` (`lina_model`) | Catch2 | Engine driven block by block, its manual device fed known input signals and MIDI; the fake sound system's input channels and reported input delay for a system device; the MIDI probe, which also writes down controller and pitch wheel messages |
 | Interface | Controllers and models in C++; QML components and custom items with synthesized input; the application started offscreen without audio | Catch2 and Qt Quick Test, offscreen | Qt; `QT_QUICK_BACKEND=rhi` must be set or the offscreen platform silently picks the software renderer, and `QSG_RHI_BACKEND=null` too, because the offscreen platform has no OpenGL without a display server (the null backend still runs the real scene-graph renderer) |
 | Plugin hosting | Scanning in child processes, caching, hosting, state, placeholders, editors behind a seam | Catch2 | LINA's own test plugins: one LV2 binary with gain, tone (instrument), crash, hang and refuse bundles, and VST3 gain, crash, refuse and twin variants (the twin's class ID has the gain plugin's JUCE hash), built only from the LV2 headers and VST3 SDK bundled in JUCE |
 | Benches | The targets of doc 11 on the reference machine | Own harness | Not part of the gating suite at first |
@@ -184,6 +185,8 @@ reconsidered if its quality turns out not to be good enough.
   - Plugin scanning is about time limits: the hanging test plugin is given a 500 ms limit, and a
     child that runs `sleep 60` a 200 ms one. The application's plugin poll timer is run once for
     real (100 ms).
+  - The recording writer's thread wakes every 20 ms while a track is armed. Tests empty the
+    rings themselves (`Engine::flushRecordings()`), so no result depends on when it wakes.
 - A fuzz target for the project file reader is built when `LINA_BUILD_FUZZERS` is on (Clang
   only). It is not part of the gating suite; its seed corpus is replayed by an ordinary test.
 - Longer runs outside the gating suite: `LINA_PROJECTION_SOAK=<n>` multiplies the projection

@@ -6,6 +6,7 @@
 #include "lina/engine/devices.hpp"
 #include "lina/engine/plugin_catalog.hpp"
 #include "lina/engine/project_report.hpp"
+#include "lina/engine/recording.hpp"
 #include "lina/engine/session.hpp"
 #include "lina/model/change_set.hpp"
 #include "lina/model/project.hpp"
@@ -67,6 +68,11 @@ struct SystemDeviceRequest {
   std::string name;
   /// The format wanted. The device runs at the nearest it offers.
   StreamFormat format;
+  /// Opens the inputs of the device of the same name as well, every channel
+  /// it has, when the sound system lists one: what tracks record and
+  /// monitor. Opening an input may show the desktop's "microphone in use"
+  /// sign.
+  bool inputs = false;
 };
 
 /// The system device that is open, as it runs.
@@ -78,6 +84,11 @@ struct SystemDevice {
   /// device reports them: the device's own buffers, not counting whatever
   /// the sound system behind it adds.
   std::int64_t outputLatency = 0;
+  /// The input channels opened (0 without inputs), and the frames between a
+  /// sound arriving at one and the engine being handed it, as the device
+  /// reports them.
+  int inputChannels = 0;
+  std::int64_t inputLatency = 0;
 
   friend bool operator==(const SystemDevice &, const SystemDevice &) = default;
 };
@@ -100,6 +111,9 @@ struct Playhead {
   /// Blocks the device has run since it was opened. A count that stands
   /// still while playing is a device that has stopped calling.
   std::uint64_t blocks = 0;
+  /// Frames of the count-in still to play (Engine::play()); `frame` stays on
+  /// the start frame meanwhile.
+  std::int64_t countIn = 0;
 
   friend bool operator==(const Playhead &, const Playhead &) = default;
 };
@@ -226,8 +240,10 @@ public:
 
   /// Attaches the edit to a device that produces audio only when process() is
   /// called. Replaces a manual or system device that is already open.
-  /// Playback is stopped afterwards.
-  void openManualDevice(const StreamFormat &format);
+  /// Playback is stopped afterwards. `options` give it inputs and the
+  /// delays a sound device would report.
+  void openManualDevice(const StreamFormat &format,
+                        const ManualDeviceOptions &options = {});
 
   /// Detaches the edit from the manual device. Does nothing without one,
   /// and leaves a system device alone.
@@ -287,7 +303,13 @@ public:
   [[nodiscard]] std::optional<std::string> systemDeviceFailure() const;
 
   /// Rebuilds the playback graph from the edit as it is now and starts
-  /// playback at `startFrame`, counted at the device's sample rate: on the
+  /// playback at `startFrame`, counted at the device's sample rate. When the
+  /// arrangement's record switch is on and a track is armed, or a slot was
+  /// asked to record while the transport was stopped, the count-in
+  /// (setCountIn()) plays first: its clicks, counted from the bar
+  /// `startFrame` lies in, with live input heard and every clip waiting;
+  /// playback starts on `startFrame` exactly after it.
+  /// Otherwise, on the
   /// manual device that is the first frame of the next process() call, on a
   /// system device the first frame of the next block it runs. Every device
   /// in the edit starts from its initial state: nothing of an earlier run is
@@ -342,6 +364,13 @@ public:
   /// system device runs by itself.
   [[nodiscard]] AudioBuffer process(std::int64_t frameCount);
 
+  /// process(), with `input` arriving at the device's inputs meanwhile.
+  /// Each channel given must hold at least `frameCount` samples, and MIDI
+  /// messages must be sorted and within the call (std::invalid_argument
+  /// otherwise).
+  [[nodiscard]] AudioBuffer process(std::int64_t frameCount,
+                                    const ManualInput &input);
+
   /// Renders `request.frameCount` frames of the edit from
   /// `request.startFrame` and returns them.
   ///
@@ -356,7 +385,7 @@ public:
   /// A render ignores the session: it plays the arrangement of every track,
   /// as if no slot clip were playing and no track had been taken over, and
   /// leaves the session's state as it was (remembered clips, suspended
-  /// tracks, waiting requests). Decided 2026-12-07.
+  /// tracks, waiting requests).
   ///
   /// Works with and without a device open, of either kind, and whatever its
   /// format is. Afterwards playback is stopped. A manual device that was
@@ -523,6 +552,82 @@ public:
   void closeAllEditors();
 
   [[nodiscard]] bool isEditorOpen(model::DeviceId device) const;
+
+  /// Asks for recording into an empty slot of an armed audio or MIDI track
+  /// (doc 05, "Recording into slots"): it starts on the next boundary of
+  /// the project's launch quantisation, or, while the transport is stopped,
+  /// on the first such boundary at or after where it next starts (at once
+  /// when that is one), after the count-in. Starting the transport for it
+  /// is for the caller, as for a launch. Asked again for the slot that
+  /// records, the recording ends on the next boundary after the one it
+  /// started on, and the slot plays the new clip from there once the caller
+  /// has put it in (RecordedTake::playsOnArrival). stopTrack() ends it on
+  /// the next boundary, a launch on the launch's boundary, back to
+  /// arrangement at once, stopping the transport where it stops, and
+  /// disarming the track at once (a record that waits is dropped). If the
+  /// take then holds nothing, the slot stops waiting for its clip and the
+  /// arrangement takes the track back (when takeRecordings() hands the take
+  /// over); a take that is never put in leaves the slot waiting until the
+  /// next request for the track or the transport stops. A slot that is not
+  /// empty, or a track that is not armed, throws std::invalid_argument.
+  void recordSlot(const model::Project &project, model::SlotId slot);
+
+  // --- Recording, monitoring and the metronome ---
+  //
+  // A track hears its input by its monitoring setting (docs/design/09,
+  // "Inputs, outputs and monitoring", rule 5): off
+  // never, on always, and automatic while it is armed, except, on an audio
+  // track, while a clip sounds on it (an arrangement clip under the
+  // playhead, a slot clip that plays). An armed MIDI track on automatic
+  // monitoring plays its live MIDI over its clips. Input is heard during
+  // the count-in too. A render never hears or records input. A take ends,
+  // as far as it got, when its track goes, the project is set anew, or the
+  // device closes or is opened anew (a render included).
+  //
+  // What is recorded is placed where it was played against what was heard
+  // (recordLatency()), and handed over by takeRecordings(); audio goes into
+  // the recording folder as it arrives.
+
+  /// The arrangement's record switch (doc 06, "Recording into the
+  /// arrangement"): while it is on and the transport plays, every armed
+  /// track that plays its arrangement records into it, from where the
+  /// transport started (after the count-in), or from the next block when
+  /// the switch or the arm comes on while playing.
+  void setArrangementRecord(bool on);
+  [[nodiscard]] bool arrangementRecord() const;
+
+  /// The metronome, heard from the next block and never in a render.
+  void setMetronome(bool on);
+  [[nodiscard]] bool metronome() const;
+
+  /// The count-in before recording (see play()).
+  void setCountIn(CountIn countIn);
+  [[nodiscard]] CountIn countIn() const;
+
+  /// Frames added to the delays the device reports, for an interface that
+  /// reports its audio delays wrongly (docs/design/11, "Audio", rule 6).
+  /// May be negative. It does not move MIDI.
+  void setRecordLatencyCorrection(std::int64_t frames);
+  /// The delays recordings are placed by, for the open device: its output
+  /// and input delays and the correction for audio, its output delay for
+  /// MIDI; 0 without a device.
+  [[nodiscard]] RecordLatency recordLatency() const;
+
+  /// Where audio takes are written, from the next take on. Folders leading
+  /// to it are made. Without one, an audio take fails (RecordedTake::problem).
+  void setRecordingFolder(const std::filesystem::path &folder);
+
+  /// The takes finished since the last call, in the order they finished. A
+  /// take is finished once its end has passed, what was played up to it has
+  /// arrived (the record delay after its end) and the writer's thread has
+  /// written it. Never waits for the disk: cheap enough for every frame of
+  /// the interface.
+  [[nodiscard]] std::vector<RecordedTake> takeRecordings();
+
+  /// Writes whatever recordings wait to be written, now, on the calling
+  /// thread, which waits for the disk: for tests that run blocks by hand,
+  /// and for shutting down.
+  void flushRecordings();
 
 private:
   friend struct internal::TracktionAccess;

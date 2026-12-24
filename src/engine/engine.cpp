@@ -5,7 +5,10 @@
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/engine_plugins.hpp"
 #include "lina/engine/internal/hosted_plugins.hpp"
+#include "lina/engine/internal/live_control.hpp"
+#include "lina/engine/internal/metronome.hpp"
 #include "lina/engine/internal/projection.hpp"
+#include "lina/engine/internal/recording_writer.hpp"
 #include "lina/engine/internal/session_control.hpp"
 #include "lina/engine/internal/system_devices.hpp"
 #include "lina/engine/internal/tracktion_access.hpp"
@@ -20,6 +23,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -249,16 +253,29 @@ void startPlayback(te::Edit &edit, internal::Projection &projection,
   transport.play(false);
 }
 
+/// What the manual device's inputs get during one call: the channels, one
+/// per input channel of the device, and the MIDI, numbered by device.
+struct ManualFeed {
+  std::vector<const float *> channels;
+  std::vector<internal::LiveMidiEvent> midi;
+};
+
 /// Runs the open manual device, whose format is `format`, on the calling
-/// thread.
+/// thread, with `feed` at its inputs (null for silence).
 AudioBuffer runDevice(internal::BlockRunner &runner, const StreamFormat &format,
-                      std::int64_t frameCount) {
+                      std::int64_t frameCount,
+                      const ManualFeed *feed = nullptr) {
   AudioBuffer result;
   result.sampleRate = format.sampleRate;
   result.channels.assign(
       Engine::outputChannelCount,
       std::vector<float>(static_cast<std::size_t>(frameCount)));
 
+  std::vector<const float *> inputs(feed == nullptr ? 0
+                                                    : feed->channels.size());
+  std::vector<internal::LiveMidiEvent> midi;
+  midi.reserve(internal::LiveControl::maxMidiPerBlock);
+  std::size_t nextMidi = 0;
   for (std::int64_t done = 0; done < frameCount;) {
     const auto count = static_cast<int>(
         std::min<std::int64_t>(format.blockSize, frameCount - done));
@@ -268,7 +285,25 @@ AudioBuffer runDevice(internal::BlockRunner &runner, const StreamFormat &format,
                                  .subspan(static_cast<std::size_t>(done))
                                  .data();
     }
-    runner.runBlock(pointers, count);
+    midi.clear();
+    if (feed != nullptr) {
+      for (std::size_t channel = 0; channel < inputs.size(); ++channel) {
+        inputs.at(channel) = std::span(feed->channels.at(channel),
+                                       static_cast<std::size_t>(frameCount))
+                                 .subspan(static_cast<std::size_t>(done))
+                                 .data();
+      }
+      while (nextMidi < feed->midi.size() &&
+             feed->midi.at(nextMidi).offset < done + count) {
+        if (midi.size() < internal::LiveControl::maxMidiPerBlock) {
+          internal::LiveMidiEvent event = feed->midi.at(nextMidi);
+          event.offset -= done;
+          midi.push_back(event);
+        }
+        ++nextMidi;
+      }
+    }
+    runner.runBlock(pointers, count, inputs, midi);
     done += count;
   }
   return result;
@@ -317,15 +352,19 @@ public:
   explicit SystemCallback(internal::BlockRunner &runner) : runner_(&runner) {}
 
   void audioDeviceIOCallbackWithContext(
-      const float *const * /*inputs*/, int /*inputCount*/,
-      float *const *outputs, int outputCount, int frames,
+      const float *const *inputs, int inputCount, float *const *outputs,
+      int outputCount, int frames,
       const juce::AudioIODeviceCallbackContext & /*context*/) override {
     // Not marked real-time: the runner runs Tracktion's processing, whose
     // own locks and allocations RealtimeSanitizer would report (doc 14).
     // Once the device has failed, the blocks still run, so that the engine
     // goes on as before, and the device plays silence.
-    runner_->render(std::span(outputs, static_cast<std::size_t>(outputCount)),
-                    frames, failed());
+    runner_->render(
+        std::span(outputs, static_cast<std::size_t>(outputCount)),
+        inputs == nullptr
+            ? std::span<const float *const>{}
+            : std::span(inputs, static_cast<std::size_t>(inputCount)),
+        frames, failed());
   }
 
   void audioDeviceAboutToStart(juce::AudioIODevice * /*device*/) override {}
@@ -424,7 +463,7 @@ constexpr std::int64_t fileRenderChunkFrames = 65536;
 struct Engine::Impl {
   explicit Impl(const EngineConfig &config)
       : storage(prepareStorageFolder(config.storageFolder)),
-        projection(devices, session),
+        projection(devices, session, live, writer),
         engine(std::make_unique<FolderPropertyStorage>(storage), nullptr,
                std::make_unique<Behaviour>(std::max(1, config.audioThreads))),
         edit(createEdit(engine, storage)) {
@@ -438,6 +477,7 @@ struct Engine::Impl {
     devices.setFallback([this](const model::PluginDescriptor &plugin) {
       return this->plugins.find(plugin);
     });
+    plugins.createBuiltInType<internal::TrackInputPlugin>();
     projection.attach(*edit);
   }
 
@@ -453,11 +493,21 @@ struct Engine::Impl {
       edit->dispatchPendingUpdatesSynchronously();
     }
     projection.publish();
+    publishClicks();
   }
+
+  /// What the metronome plays from now on: the project's tempo and time
+  /// signature at the open device's rate.
+  void publishClicks();
+  /// The delays recordings are placed by, for the open device.
+  void publishLatency();
+  /// Starts playback, with the count-in when recording waits for it.
+  void startWithCountIn(const StreamFormat &format, std::int64_t startFrame);
 
   /// Sets up the engine's hosted device with `format`, for blocks from
   /// process() or from a system device. Nothing may run blocks yet.
-  void openHosted(const StreamFormat &format, std::int64_t outputLatency);
+  void openHosted(const StreamFormat &format, std::int64_t outputLatency,
+                  std::int64_t inputLatency = 0);
   /// Takes the hosted device down. No device thread may run blocks.
   void closeHosted();
   /// Stops the system device's blocks and starts them again. The device
@@ -476,7 +526,8 @@ struct Engine::Impl {
   [[nodiscard]] std::optional<juce::String>
   defaultName(const juce::StringArray &names);
   /// Starts playback on the open device, whose format is `format`.
-  void start(const StreamFormat &format, std::int64_t startFrame);
+  void start(const StreamFormat &format, std::int64_t startFrame,
+             const internal::CountInRun &countIn = {});
   /// The format of the open device, of either kind. `caller` is named in
   /// the std::logic_error thrown when there is none.
   [[nodiscard]] StreamFormat requireDevice(const char *caller) const;
@@ -498,6 +549,9 @@ struct Engine::Impl {
   internal::DeviceRegistry devices;
   /// Read by the runner and the projection's players, so made before them.
   internal::SessionControl session;
+  internal::LiveControl live;
+  /// Empties the rings the projection's tracks record into.
+  internal::RecordingWriter writer;
   /// The engine objects it holds are let go before the edit is destroyed
   /// (~Engine).
   internal::Projection projection;
@@ -509,7 +563,7 @@ struct Engine::Impl {
   /// The format of the hosted device while it is set up: the manual
   /// device's, the system device's or a render's.
   std::optional<StreamFormat> hosted;
-  internal::BlockRunner runner{session};
+  internal::BlockRunner runner{session, live};
   SystemCallback callback{runner};
   internal::SystemDeviceSource source;
   bool sourceChosen = false;
@@ -517,6 +571,24 @@ struct Engine::Impl {
   /// runner it calls, so that it goes before them.
   std::unique_ptr<juce::AudioIODevice> systemDevice;
   std::optional<SystemDevice> systemOpen;
+
+  // Recording and the metronome, as the caller set them.
+  bool metronomeOn = false;
+  CountIn countInSetting = CountIn::None;
+  std::int64_t latencyCorrection = 0;
+  /// The delays the open device reports.
+  std::int64_t deviceInputLatency = 0;
+  std::int64_t deviceOutputLatency = 0;
+  /// The manual device's input channels.
+  int manualInputs = 0;
+  /// The time signature of the project last given.
+  model::TimeSignature signature;
+  /// Tracks asked to record a slot while the transport was stopped, and
+  /// those of the count-in under way.
+  std::set<model::TrackId> recordNext;
+  std::set<model::TrackId> countingIn;
+  /// The metronome's sounds for the open device's rate.
+  std::shared_ptr<const internal::ClickSounds> clickSounds;
 };
 
 /// The manual device of a render: open with the render's format while the
@@ -534,6 +606,8 @@ public:
     // was (Engine::renderOffline()). Only once the system device has
     // stopped: until then its blocks play the session live.
     impl.session.setRendering(true);
+    impl.live.setRendering(true);
+    impl.runner.setRendering(true);
     impl.closeHosted();
     impl.openHosted(format, 0);
   }
@@ -545,14 +619,17 @@ private:
   public:
     explicit Restore(Impl &impl)
         : impl_(&impl), previous_(impl.hosted),
-          latency_(impl.systemOpen ? impl.systemOpen->outputLatency : 0) {}
+          latency_(impl.deviceOutputLatency),
+          inputLatency_(impl.deviceInputLatency) {}
     ~Restore() {
       // Before any device runs a block again.
       impl_->session.setRendering(false);
+      impl_->live.setRendering(false);
+      impl_->runner.setRendering(false);
       try {
         impl_->closeHosted();
         if (previous_) {
-          impl_->openHosted(*previous_, latency_);
+          impl_->openHosted(*previous_, latency_, inputLatency_);
         }
         if (impl_->systemDevice) {
           impl_->attachSystem();
@@ -573,13 +650,15 @@ private:
     Impl *impl_;
     std::optional<StreamFormat> previous_;
     std::int64_t latency_;
+    std::int64_t inputLatency_;
   };
 
   Restore restore_;
 };
 
 void Engine::Impl::openHosted(const StreamFormat &format,
-                              std::int64_t outputLatency) {
+                              std::int64_t outputLatency,
+                              std::int64_t inputLatency) {
   auto &manager = engine.getDeviceManager();
   te::HostedAudioDeviceInterface::Parameters parameters;
   parameters.sampleRate = format.sampleRate;
@@ -602,6 +681,79 @@ void Engine::Impl::openHosted(const StreamFormat &format,
   // Clips sit on the sample grid of the device that plays them.
   projection.setSampleRate(format.sampleRate);
   projection.publish();
+  deviceOutputLatency = outputLatency;
+  deviceInputLatency = inputLatency;
+  publishLatency();
+  if (clickSounds == nullptr || clickSounds->sampleRate != format.sampleRate) {
+    clickSounds =
+        std::make_shared<const internal::ClickSounds>(format.sampleRate);
+  }
+  publishClicks();
+}
+
+void Engine::Impl::publishClicks() {
+  if (!hosted) {
+    return;
+  }
+  runner.setClicks(
+      std::make_shared<const internal::ClickPlan>(internal::ClickPlan{
+          .time = projection.timeMap(),
+          .signature = signature,
+          .enabled = metronomeOn,
+          .sounds = clickSounds,
+      }));
+}
+
+void Engine::Impl::publishLatency() {
+  if (!hosted) {
+    live.setLatency({});
+    return;
+  }
+  live.setLatency({
+      .audio = deviceInputLatency + deviceOutputLatency + latencyCorrection,
+      // The correction is for an interface's audio input delay; MIDI is
+      // placed by what was heard only.
+      .midi = deviceOutputLatency,
+  });
+}
+
+void Engine::Impl::startWithCountIn(const StreamFormat &format,
+                                    std::int64_t startFrame) {
+  const internal::TimeMap time = projection.timeMap();
+  const std::int64_t startTick = time.firstTickFrom(startFrame);
+  live.setRunStartTick(startTick);
+  // Recording waits for this start: the arrangement's, with a track armed
+  // (doc 06, "Recording into the arrangement", rule 1), or a slot's.
+  const bool recording =
+      (live.arrangementRecordSet() && projection.anyArmed()) ||
+      !recordNext.empty();
+  // Kept until the count-in is over: a stop during it leaves them waiting
+  // for the next start.
+  countingIn = std::exchange(recordNext, {});
+  // Bars of each CountIn, in its order.
+  constexpr std::array<std::int64_t, 4> barsOf{0, 1, 2, 4};
+  const std::int64_t bars = barsOf.at(static_cast<std::size_t>(countInSetting));
+  if (!recording || bars == 0) {
+    start(format, startFrame);
+    return;
+  }
+  const internal::ClickPlan plan{
+      .time = time,
+      .signature = signature,
+      .enabled = metronomeOn,
+      .sounds = clickSounds,
+  };
+  // Counted from the bar the start lies in: the count-in starts as far
+  // into its bar as the start does into its own.
+  const std::int64_t ticks = bars * signature.barLength().ticks;
+  const std::int64_t barTicks = signature.barLength().ticks;
+  start(format, startFrame,
+        {
+            .frames = internal::countInFrames(plan, bars),
+            .ticks = ticks,
+            .phaseTicks =
+                (((startTick - ticks) % barTicks) + barTicks) % barTicks,
+        });
 }
 
 void Engine::Impl::closeHosted() {
@@ -615,6 +767,9 @@ void Engine::Impl::closeHosted() {
   manager.removeHostedAudioDeviceInterface();
   runner.detach();
   hosted.reset();
+  deviceOutputLatency = 0;
+  deviceInputLatency = 0;
+  publishLatency();
 }
 
 void Engine::Impl::detachSystem() {
@@ -691,8 +846,14 @@ Engine::Impl::openSystem(const SystemDeviceRequest &request) {
     return std::unexpected("there is no sound output device named \"" +
                            request.name + "\"");
   }
+  // The inputs of the device of the same name, when asked for and listed.
+  juce::String inputName;
+  if (request.inputs && type.getDeviceNames(true).contains(name)) {
+    inputName = name;
+  }
   // JUCE hands out a device it has made with new; it is ours to delete.
-  std::unique_ptr<juce::AudioIODevice> device(type.createDevice(name, {}));
+  std::unique_ptr<juce::AudioIODevice> device(
+      type.createDevice(name, inputName));
   if (device == nullptr) {
     return std::unexpected(
         cannotOpen(name, "the sound system did not make it"));
@@ -709,8 +870,15 @@ Engine::Impl::openSystem(const SystemDeviceRequest &request) {
   }
   juce::BigInteger outputs;
   outputs.setRange(0, outputChannelCount, true);
+  juce::BigInteger inputs;
+  const int inputCount =
+      std::min(device->getInputChannelNames().size(),
+               static_cast<int>(internal::BlockRunner::maxInputs));
+  if (inputName.isNotEmpty()) {
+    inputs.setRange(0, inputCount, true);
+  }
   const juce::String refused =
-      device->open({}, outputs, *rate, static_cast<int>(*size));
+      device->open(inputs, outputs, *rate, static_cast<int>(*size));
   if (refused.isNotEmpty()) {
     return std::unexpected(cannotOpen(name, refused.toStdString()));
   }
@@ -727,12 +895,15 @@ Engine::Impl::openSystem(const SystemDeviceRequest &request) {
       .name = name.toStdString(),
       .format = obtained,
       .outputLatency = device->getOutputLatencyInSamples(),
+      .inputChannels = device->getActiveInputChannels().countNumberOfSetBits(),
+      .inputLatency =
+          inputName.isNotEmpty() ? device->getInputLatencyInSamples() : 0,
   };
   systemOpen = opened;
   systemDevice = std::move(device);
   callback.reset(name);
   try {
-    openHosted(obtained, opened.outputLatency);
+    openHosted(obtained, opened.outputLatency, opened.inputLatency);
     // The playback context is made now, before the device's thread runs:
     // making it registers the context with the hosted MIDI input, whose
     // list of them the hosted device's processBlock() reads under another
@@ -749,11 +920,12 @@ Engine::Impl::openSystem(const SystemDeviceRequest &request) {
   return opened;
 }
 
-void Engine::Impl::start(const StreamFormat &format, std::int64_t startFrame) {
+void Engine::Impl::start(const StreamFormat &format, std::int64_t startFrame,
+                         const internal::CountInRun &countIn) {
   startPlayback(*edit, projection, format, startFrame);
   // The context exists now (startPlayback), and lives as long as the edit.
   const auto *context = edit->getTransport().getCurrentPlaybackContext();
-  runner.startRun(context->getNodePlayHead(), startFrame);
+  runner.startRun(context->getNodePlayHead(), startFrame, countIn);
 }
 
 internal::SessionControl::Post
@@ -766,6 +938,7 @@ Engine::Impl::request(model::TrackId track, internal::LaneAction action,
               .serial = 0,
               .action = action,
               .clip = clip,
+              .slot = model::SlotId(),
               .gridTicks = grid,
               .forNextStart = !playing(),
           },
@@ -792,6 +965,7 @@ Engine::~Engine() {
 void Engine::setProject(const model::Project &project,
                         const std::filesystem::path &mediaFolder) {
   requireMessageThread("Engine::setProject");
+  impl_->signature = project.timeSignature;
   try {
     impl_->projection.build(project, mediaFolder);
   } catch (...) {
@@ -804,6 +978,12 @@ void Engine::setProject(const model::Project &project,
 void Engine::applyChanges(const model::Project &project,
                           const model::ChangeSet &changes) {
   requireMessageThread("Engine::applyChanges");
+  impl_->signature = project.timeSignature;
+  // A track no longer armed records nothing at the next start.
+  std::erase_if(impl_->recordNext, [&project](model::TrackId track) {
+    const model::Track *found = model::findTrack(project, track);
+    return found == nullptr || !found->mixer.armed;
+  });
   try {
     impl_->projection.apply(project, changes);
   } catch (...) {
@@ -823,11 +1003,19 @@ std::vector<model::ClipId> Engine::truncatedClips() const {
   return impl_->projection.truncatedClips();
 }
 
-void Engine::openManualDevice(const StreamFormat &format) {
+void Engine::openManualDevice(const StreamFormat &format,
+                              const ManualDeviceOptions &options) {
   requireMessageThread("Engine::openManualDevice");
   validate(format);
+  if (options.inputChannels < 0 ||
+      std::cmp_greater(options.inputChannels,
+                       internal::BlockRunner::maxInputs)) {
+    throw std::invalid_argument(
+        "ManualDeviceOptions::inputChannels must be from 0 to 64");
+  }
   impl_->closeAll();
-  impl_->openHosted(format, 0);
+  impl_->manualInputs = options.inputChannels;
+  impl_->openHosted(format, options.outputLatency, options.inputLatency);
 }
 
 void Engine::closeManualDevice() {
@@ -894,11 +1082,16 @@ void Engine::play(std::int64_t startFrame) {
   if (startFrame < 0) {
     throw std::invalid_argument("Engine::play: negative start frame");
   }
-  impl_->start(format, startFrame);
+  impl_->startWithCountIn(format, startFrame);
 }
 
 void Engine::stop() {
   requireMessageThread("Engine::stop");
+  // Stopped during the count-in: the slots still wait for the next start.
+  if (playhead().countIn > 0) {
+    impl_->recordNext.merge(impl_->countingIn);
+  }
+  impl_->countingIn.clear();
   impl_->edit->getTransport().stop(false, false);
 }
 
@@ -929,6 +1122,50 @@ AudioBuffer Engine::process(std::int64_t frameCount) {
     throw std::invalid_argument("Engine::process: negative frame count");
   }
   return runDevice(impl_->runner, format, frameCount);
+}
+
+AudioBuffer Engine::process(std::int64_t frameCount, const ManualInput &input) {
+  requireMessageThread("Engine::process");
+  if (!impl_->hasManual()) {
+    throw std::logic_error("Engine::process needs the manual device");
+  }
+  const auto format = impl_->requireDevice("Engine::process");
+  if (frameCount < 0) {
+    throw std::invalid_argument("Engine::process: negative frame count");
+  }
+  const auto length = static_cast<std::size_t>(frameCount);
+  for (const auto &channel : input.channels) {
+    if (channel.size() < length) {
+      throw std::invalid_argument(
+          "Engine::process: an input channel is shorter than the call");
+    }
+  }
+  std::int64_t previous = 0;
+  for (const MidiInputMessage &message : input.midi) {
+    if (message.frame < previous || message.frame >= frameCount) {
+      throw std::invalid_argument(
+          "Engine::process: MIDI messages must be sorted and within the call");
+    }
+    previous = message.frame;
+  }
+  // Channels the call does not fill, and every channel of a device without
+  // that many, are silence.
+  const std::vector<float> silence(length, 0.0F);
+  ManualFeed feed;
+  for (int channel = 0; channel < impl_->manualInputs; ++channel) {
+    const auto index = static_cast<std::size_t>(channel);
+    feed.channels.push_back(index < input.channels.size()
+                                ? input.channels.at(index).data()
+                                : silence.data());
+  }
+  for (const MidiInputMessage &message : input.midi) {
+    feed.midi.push_back({
+        .offset = message.frame,
+        .device = impl_->live.midiDevice(message.device),
+        .bytes = message.bytes,
+    });
+  }
+  return runDevice(impl_->runner, format, frameCount, &feed);
 }
 
 AudioBuffer Engine::renderOffline(const RenderRequest &request) {
@@ -1034,6 +1271,7 @@ void Engine::launchClip(const model::Project &project, model::ClipId clip) {
                                project)),
   };
   impl_->session.post(posts);
+  impl_->recordNext.erase(found.track->id);
 }
 
 void Engine::launchScene(const model::Project &project, model::SceneId scene) {
@@ -1042,6 +1280,7 @@ void Engine::launchScene(const model::Project &project, model::SceneId scene) {
     throw std::invalid_argument(
         "Engine::launchScene needs a scene of the project");
   }
+  impl_->recordNext.clear();
   // Per-clip launch quantisation is ignored, so that the row starts
   // together (doc 05, "Scenes", rule 1).
   const std::int64_t grid = gridTicks(project.launchQuantisation, project);
@@ -1070,10 +1309,12 @@ void Engine::stopTrack(const model::Project &project, model::TrackId track) {
                      gridTicks(project.launchQuantisation, project)),
   };
   impl_->session.post(posts);
+  impl_->recordNext.erase(track);
 }
 
 void Engine::stopAllClips(const model::Project &project) {
   requireMessageThread("Engine::stopAllClips");
+  impl_->recordNext.clear();
   const std::int64_t grid = gridTicks(project.launchQuantisation, project);
   std::vector<internal::SessionControl::Post> posts;
   posts.reserve(project.tracks.size());
@@ -1093,12 +1334,98 @@ void Engine::backToArrangement(const model::Project &project,
   std::vector<internal::SessionControl::Post> posts;
   for (const model::Track &each : project.tracks) {
     if (!track || each.id == *track) {
+      impl_->recordNext.erase(each.id);
       posts.push_back(impl_->request(each.id,
                                      internal::LaneAction::BackToArrangement,
                                      model::ClipId(), 1));
     }
   }
   impl_->session.post(posts);
+}
+
+void Engine::recordSlot(const model::Project &project, model::SlotId slot) {
+  requireMessageThread("Engine::recordSlot");
+  const model::SlotLocation found = model::findSlot(project, slot);
+  if (found.slot == nullptr) {
+    // Only audio and MIDI tracks have slots.
+    throw std::invalid_argument(
+        "Engine::recordSlot needs a slot of an audio or MIDI track");
+  }
+  if (found.slot->clip.has_value()) {
+    throw std::invalid_argument("Engine::recordSlot needs an empty slot");
+  }
+  if (!found.track->mixer.armed) {
+    throw std::invalid_argument("Engine::recordSlot needs an armed track");
+  }
+  auto post = impl_->request(found.track->id, internal::LaneAction::Record,
+                             model::ClipId(),
+                             gridTicks(project.launchQuantisation, project));
+  post.intent.slot = slot;
+  impl_->session.post(std::span(&post, 1));
+  if (post.intent.forNextStart) {
+    impl_->recordNext.insert(found.track->id);
+  }
+}
+
+void Engine::setArrangementRecord(bool on) {
+  requireMessageThread("Engine::setArrangementRecord");
+  impl_->live.setArrangementRecord(on);
+}
+
+bool Engine::arrangementRecord() const {
+  return impl_->live.arrangementRecordSet();
+}
+
+void Engine::setMetronome(bool on) {
+  requireMessageThread("Engine::setMetronome");
+  impl_->metronomeOn = on;
+  impl_->publishClicks();
+}
+
+bool Engine::metronome() const { return impl_->metronomeOn; }
+
+void Engine::setCountIn(CountIn countIn) {
+  requireMessageThread("Engine::setCountIn");
+  impl_->countInSetting = countIn;
+}
+
+CountIn Engine::countIn() const { return impl_->countInSetting; }
+
+void Engine::setRecordLatencyCorrection(std::int64_t frames) {
+  requireMessageThread("Engine::setRecordLatencyCorrection");
+  impl_->latencyCorrection = frames;
+  impl_->publishLatency();
+}
+
+RecordLatency Engine::recordLatency() const { return impl_->live.latency(); }
+
+void Engine::setRecordingFolder(const std::filesystem::path &folder) {
+  requireMessageThread("Engine::setRecordingFolder");
+  impl_->writer.setFolder(folder);
+}
+
+std::vector<RecordedTake> Engine::takeRecordings() {
+  requireMessageThread("Engine::takeRecordings");
+  std::vector<RecordedTake> takes = impl_->writer.finished();
+  // A slot that waits for a take that holds nothing stops waiting.
+  std::vector<internal::SessionControl::Post> abandoned;
+  for (const RecordedTake &take : takes) {
+    const auto *audio = std::get_if<RecordedAudio>(&take.content);
+    // A take that plays on arrival is a slot's.
+    if (take.playsOnArrival && audio != nullptr && audio->frames == 0) {
+      auto post = impl_->request(take.track, internal::LaneAction::Abandon,
+                                 model::ClipId(), 1);
+      post.intent.slot = take.slot.value_or(model::SlotId());
+      abandoned.push_back(post);
+    }
+  }
+  impl_->session.post(abandoned);
+  return takes;
+}
+
+void Engine::flushRecordings() {
+  requireMessageThread("Engine::flushRecordings");
+  impl_->writer.drain();
 }
 
 std::uint64_t Engine::sessionRequests() const {
@@ -1131,10 +1458,19 @@ std::vector<TrackSession> Engine::sessionState() const {
         .queuedStop = lane.queued == internal::LaneState::Queued::Stop,
         .boundary = std::nullopt,
         .remembered = lane.remembered,
+        .recordQueued = lane.recordNext,
+        .recordingSlot = lane.recordingSlot,
+        .recordingArrangement = lane.recordingArrangement,
+        .recordingSince = {lane.recordingSince},
+        .recordEnding = lane.queued == internal::LaneState::Queued::EndRecord,
+        .awaiting = lane.awaiting,
         .request = lane.seen,
     };
     if (lane.queued == internal::LaneState::Queued::Launch) {
       track.queuedLaunch = lane.queuedClip;
+    }
+    if (lane.queued == internal::LaneState::Queued::Record) {
+      track.recordQueued = lane.queuedSlot;
     }
     if (lane.boundaryTick) {
       track.boundary = model::TickPosition{*lane.boundaryTick};

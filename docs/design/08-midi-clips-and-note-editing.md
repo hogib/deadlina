@@ -27,6 +27,8 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
 2. **(R1)** Each kind of controller data is stored as its own envelope inside the clip, in
    musical time.
 3. Later: viewing and editing those envelopes.
+4. As built, recorded controller data is stored in the clip and saved with the project, but
+   not yet played back.
 
 ## Playback
 
@@ -58,6 +60,19 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
    the note's next start. Rule 3 still applies when playback itself begins in the middle of a
    note. Dragging a clip across the playhead makes many small moves, and starting notes on
    each would make blips. `[own design]`
+10. **(R1)** What is played live into a track's MIDI input, while the track hears its input
+    (doc 09, "Inputs, outputs and monitoring", rule 5), reaches its instrument along with the
+    clips' notes, on channel 1 whatever channel it arrived on. Every channel message passes:
+    notes, control changes, pitch bend, pressure and program changes. System messages do not.
+11. **(R1)** Live notes are kept apart from the clips' notes: a clip that stops never ends a
+    note the musician holds, and a note-off whose note-on was not passed on is not passed on
+    either. Because both share channel 1, the instrument cannot tell a live note from a clip
+    note of the same pitch, and the first note-off of that pitch may end both. This is a limit
+    of the first release.
+12. **(R1)** When a track stops hearing its live MIDI, the notes held live are ended and what
+    live input left changed is put back: the sustain, portamento, sostenuto and soft pedals are
+    released, modulation goes to 0, expression to its full value, pitch bend to centre and
+    channel pressure to 0. Only what live input changed is sent.
 
 ## The note editor (piano roll)
 
@@ -82,10 +97,20 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
 ## Recording
 
 1. **(R1)** Notes are recorded exactly as played, without correction to the grid.
-2. **(R1)** Recorded note times are corrected for the measured input delay, so notes land where
-   the musician played them relative to what they heard (doc 11).
+2. **(R1)** Recorded note times are corrected for the output delay, the time from a sound
+   leaving LINA to its being heard, so notes land where the musician played them relative to
+   what they heard. The delay of a MIDI message on its way in is not known and not corrected,
+   and the user's latency correction does not move notes (doc 11, "Audio", rule 6).
 3. **(R1)** Notes held when recording ends are ended at the end of the recording.
 4. Later: an option to correct timing to the grid while recording.
+5. **(R1)** A note already held when the recording starts is not recorded, neither its start
+   nor its end.
+6. **(R1)** A second note-on of a pitch that is already sounding ends the earlier note there. A
+   note that would last less than one stored time unit is left out.
+7. **(R1)** Pitch bend, channel pressure and every control change are recorded, each kind (and
+   each controller number) as an envelope of its own ("Controller data", rule 2). Polyphonic
+   key pressure, program changes and system messages are not recorded. What arrives on any MIDI
+   channel is recorded alike: notes carry no channel (note model, rule 3).
 
 ## Correcting timing
 

@@ -380,9 +380,18 @@ TEST_CASE("a clip in a slot plays when it is cued, from the cue's frame",
   // from 50000.
   auto &player = fixture.player();
   using Kind = internal::PlayerCue::Kind;
-  CHECK(player.cue({.kind = Kind::Slot, .clip = slotClip, .frame = 12'000}));
-  CHECK(player.cue({.kind = Kind::Arrangement, .clip = {}, .frame = 50'000}));
-  CHECK(player.cue({.kind = Kind::Silence, .clip = {}, .frame = 40'000}));
+  CHECK(player.cue({.kind = Kind::Slot,
+                    .clip = slotClip,
+                    .frame = 12'000,
+                    .origin = std::nullopt}));
+  CHECK(player.cue({.kind = Kind::Arrangement,
+                    .clip = {},
+                    .frame = 50'000,
+                    .origin = std::nullopt}));
+  CHECK(player.cue({.kind = Kind::Silence,
+                    .clip = {},
+                    .frame = 40'000,
+                    .origin = std::nullopt}));
   append(heard, fixture.engine.process(60'000));
   const auto &played = heard.channels.at(0);
   const auto &first = fixture.file.channels.at(0);
@@ -413,9 +422,13 @@ TEST_CASE("a clip in a slot plays when it is cued, from the cue's frame",
        ++count) {
     CHECK(player.cue({.kind = Kind::Silence,
                       .clip = {},
-                      .frame = 1'000'000 + static_cast<std::int64_t>(count)}));
+                      .frame = 1'000'000 + static_cast<std::int64_t>(count),
+                      .origin = std::nullopt}));
   }
-  CHECK(!player.cue({.kind = Kind::Silence, .clip = {}, .frame = 2'000'000}));
+  CHECK(!player.cue({.kind = Kind::Silence,
+                     .clip = {},
+                     .frame = 2'000'000,
+                     .origin = std::nullopt}));
   CHECK(fixture.assertions.count() == 0);
 }
 
@@ -435,17 +448,31 @@ TEST_CASE("a slot clip without a loop plays its length once",
   auto &player = fixture.player();
   using Kind = internal::PlayerCue::Kind;
   // Cued for a frame that has passed: from the next block on.
-  CHECK(player.cue({.kind = Kind::Slot, .clip = once, .frame = -5}));
+  CHECK(player.cue(
+      {.kind = Kind::Slot, .clip = once, .frame = -5, .origin = std::nullopt}));
   const auto heard = fixture.engine.process(40'000);
   CHECK(playsFaded(heard.channels.at(0), 0, fixture.file.channels.at(0), 0,
                    24'000, fade));
   CHECK(silent(heard.channels.at(0), 24'000, 40'000));
   // A clip that is in no slot of the track plays nothing.
-  CHECK(player.cue({.kind = Kind::Slot, .clip = ClipId{9'999}, .frame = 0}));
+  CHECK(player.cue({.kind = Kind::Slot,
+                    .clip = ClipId{9'999},
+                    .frame = 0,
+                    .origin = std::nullopt}));
   const auto nothing = fixture.engine.process(10'000);
   CHECK(silent(nothing.channels.at(0), 0, 10'000));
+  // A clip that joins a launch that has passed plays nothing once its
+  // length has passed too, though its file goes on.
+  CHECK(player.cue(
+      {.kind = Kind::Slot, .clip = once, .frame = 50'000, .origin = 20'000}));
+  const auto late = fixture.engine.process(10'000);
+  CHECK(silent(late.channels.at(0), 0, 10'000));
+  CHECK(player.activeVoices() == 0);
   // Playback started anew forgets the cues and plays the arrangement.
-  CHECK(player.cue({.kind = Kind::Slot, .clip = once, .frame = 100}));
+  CHECK(player.cue({.kind = Kind::Slot,
+                    .clip = once,
+                    .frame = 100,
+                    .origin = std::nullopt}));
   fixture.engine.play();
   const auto anew = fixture.engine.process(1'000);
   CHECK(silent(anew.channels.at(0), 0, 1'000));
@@ -819,9 +846,15 @@ TEST_CASE("the audio player, driven block by block", "[projection][player]") {
     };
     player.publish(planWith(1, Clips{once}));
     // A cue for a clip the slots do not hold, below the ones they do.
-    CHECK(player.cue({.kind = Kind::Slot, .clip = ClipId{2}, .frame = 0}));
+    CHECK(player.cue({.kind = Kind::Slot,
+                      .clip = ClipId{2},
+                      .frame = 0,
+                      .origin = std::nullopt}));
     CHECK(silent(hand.block(0), 0, 512));
-    CHECK(player.cue({.kind = Kind::Slot, .clip = ClipId{5}, .frame = 512}));
+    CHECK(player.cue({.kind = Kind::Slot,
+                      .clip = ClipId{5},
+                      .frame = 512,
+                      .origin = std::nullopt}));
     std::ignore = hand.block(512);
     CHECK(player.activeVoices() == 1);
     // The slot clip changes while it plays: it goes on, as it is now, for
@@ -834,12 +867,17 @@ TEST_CASE("the audio player, driven block by block", "[projection][player]") {
     CHECK(carried.at(200) == 0.5F);
     // The arrangement again: the slot clip fades out while the arrangement
     // starts.
-    CHECK(player.cue(
-        {.kind = Kind::Arrangement, .clip = ClipId{}, .frame = 1'536}));
+    CHECK(player.cue({.kind = Kind::Arrangement,
+                      .clip = ClipId{},
+                      .frame = 1'536,
+                      .origin = std::nullopt}));
     std::ignore = hand.block(1'536, 2, true, 8);
     CHECK(player.activeVoices() == 2);
     // Back to the slot clip, which is then removed while it plays.
-    CHECK(player.cue({.kind = Kind::Slot, .clip = ClipId{5}, .frame = 2'048}));
+    CHECK(player.cue({.kind = Kind::Slot,
+                      .clip = ClipId{5},
+                      .frame = 2'048,
+                      .origin = std::nullopt}));
     std::ignore = hand.block(2'048);
     player.publish(planWith(3, Clips{}));
     std::ignore = hand.block(2'560);
@@ -847,10 +885,15 @@ TEST_CASE("the audio player, driven block by block", "[projection][player]") {
     CHECK(silent(gone, 0, 512));
     // A voice that fades out keeps fading when the next plan comes.
     player.publish(planWith(4, Clips{changed}));
-    CHECK(player.cue({.kind = Kind::Slot, .clip = ClipId{5}, .frame = 3'584}));
+    CHECK(player.cue({.kind = Kind::Slot,
+                      .clip = ClipId{5},
+                      .frame = 3'584,
+                      .origin = std::nullopt}));
     std::ignore = hand.block(3'584);
-    CHECK(
-        player.cue({.kind = Kind::Silence, .clip = ClipId{}, .frame = 4'096}));
+    CHECK(player.cue({.kind = Kind::Silence,
+                      .clip = ClipId{},
+                      .frame = 4'096,
+                      .origin = std::nullopt}));
     std::ignore = hand.block(4'096, 2, true, 4);
     player.publish(planWith(5, Clips{changed}));
     std::ignore = hand.block(4'100, 2, true, 4);
@@ -895,7 +938,8 @@ TEST_CASE("a slot clip that plays once keeps its length in beats across a "
   fixture.engine.openManualDevice({.sampleRate = sampleRate, .blockSize = 512});
   fixture.engine.play();
   using Kind = internal::PlayerCue::Kind;
-  CHECK(fixture.player().cue({.kind = Kind::Slot, .clip = once, .frame = 0}));
+  CHECK(fixture.player().cue(
+      {.kind = Kind::Slot, .clip = once, .frame = 0, .origin = std::nullopt}));
   // At 150 beats per minute two beats are 38400 frames. After 9216 of them
   // (0.48 beats) the tempo goes back to 120: the 1.52 beats left take 36480
   // frames, so the clip ends 45696 frames into what is heard.
@@ -925,7 +969,10 @@ TEST_CASE("a slot clip edited while it plays goes on as it is now",
   fixture.engine.openManualDevice({.sampleRate = sampleRate, .blockSize = 512});
   fixture.engine.play();
   using Kind = internal::PlayerCue::Kind;
-  CHECK(fixture.player().cue({.kind = Kind::Slot, .clip = looped, .frame = 0}));
+  CHECK(fixture.player().cue({.kind = Kind::Slot,
+                              .clip = looped,
+                              .frame = 0,
+                              .origin = std::nullopt}));
   AudioBuffer heard = fixture.engine.process(10'240);
   // Half the level from frame 10240: the old voice fades out as the new one,
   // at the same place in the clip, fades in.
@@ -1174,6 +1221,7 @@ TEST_CASE("waiting cues can be cleared or replaced, follow a change of "
         .kind = Kind::Slot,
         .clip = ClipId{5},
         .frame = frame,
+        .origin = std::nullopt,
     };
   };
   player.publish(planWith(1, Clips{looped}));
@@ -1194,8 +1242,10 @@ TEST_CASE("waiting cues can be cleared or replaced, follow a change of "
     }
     CHECK(!silent(hand.block(2'560), 0, 512));
     // More than fit: refused, and what waits stays.
-    CHECK(
-        player.cue({.kind = Kind::Silence, .clip = ClipId{}, .frame = 4'096}));
+    CHECK(player.cue({.kind = Kind::Silence,
+                      .clip = ClipId{},
+                      .frame = 4'096,
+                      .origin = std::nullopt}));
     std::vector<internal::PlayerCue> many(
         internal::AudioPlayerPlugin::cueCount + 1, slotAt(5'000));
     CHECK(!player.replaceCues(many));
@@ -1214,7 +1264,8 @@ TEST_CASE("waiting cues can be cleared or replaced, follow a change of "
                            ? slotAt(frame)
                            : internal::PlayerCue{.kind = Kind::Silence,
                                                  .clip = ClipId{},
-                                                 .frame = frame}));
+                                                 .frame = frame,
+                                                 .origin = std::nullopt}));
     }
     CHECK(!player.cue(slotAt(100'000)));
     for (std::int64_t frame = 0; frame < 4'096; frame += 512) {
@@ -1269,12 +1320,16 @@ TEST_CASE("waiting cues can be cleared or replaced, follow a change of "
                            ? slotAt(frame)
                            : internal::PlayerCue{.kind = Kind::Silence,
                                                  .clip = ClipId{},
-                                                 .frame = frame}));
+                                                 .frame = frame,
+                                                 .origin = std::nullopt}));
     }
     CHECK(silent(hand.block(512), 0, 512));
     CHECK(player.activeVoices() == 0);
     // The last a launch: it plays from the block's start.
-    CHECK(player.cue({.kind = Kind::Silence, .clip = ClipId{}, .frame = 600}));
+    CHECK(player.cue({.kind = Kind::Silence,
+                      .clip = ClipId{},
+                      .frame = 600,
+                      .origin = std::nullopt}));
     CHECK(player.cue(slotAt(700)));
     const auto played = hand.block(1'024);
     CHECK(player.activeVoices() == 1);
@@ -1328,8 +1383,10 @@ TEST_CASE("waiting cues can be cleared or replaced, follow a change of "
     CHECK(player.cue(slotAt(2'048)));
     std::ignore = hand.block(2'048);
     CHECK(player.waitingSlotClip() == ClipId{5});
-    CHECK(player.cue(
-        {.kind = Kind::Arrangement, .clip = ClipId{}, .frame = 2'560}));
+    CHECK(player.cue({.kind = Kind::Arrangement,
+                      .clip = ClipId{},
+                      .frame = 2'560,
+                      .origin = std::nullopt}));
     std::ignore = hand.block(2'560);
     CHECK(player.waitingSlotClip() == ClipId{});
     player.publish(planWith(5, Clips{looped}));

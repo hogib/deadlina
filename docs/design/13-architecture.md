@@ -42,12 +42,12 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 
 | Library | Contains | May use | Must not use |
 |---|---|---|---|
-| `lina_model` | Document types, exact musical time, identities, commands, undo, change sets | C++23 standard library | Qt, JUCE, Tracktion |
+| `lina_model` | Document types, exact musical time, identities, commands, undo, change sets, commands composed for callers (`clearRange`) | C++23 standard library | Qt, JUCE, Tracktion |
 | `lina_format` | Reading and writing the project document, migrations (doc 16) | `lina_model`, a JSON parser | Qt, JUCE, Tracktion |
-| `lina_media` | Importing audio files (decoding, sample-rate conversion), waveform overviews and tempo estimates, run on a worker; adding an imported file to the document by command | `lina_model`, `lina_format`, Tracktion and JUCE linked privately (their decoders, the bundled libsamplerate and SoundTouch's tempo detector) | Qt; Tracktion or JUCE types in its public headers |
+| `lina_media` | Importing audio files (decoding, sample-rate conversion), waveform overviews and tempo estimates, run on a worker; adding an imported file or a finished recording to the document by command | `lina_model`, `lina_format`, Tracktion and JUCE linked privately (their decoders, the bundled libsamplerate and SoundTouch's tempo detector) | Qt; Tracktion or JUCE types in its public headers |
 | `lina_engine` | Projection into a Tracktion edit, transport and launch control, recording, rendering, plugin hosting, engine-state snapshots | `lina_model`, Tracktion, JUCE | Qt |
 | `lina_bridge` | Event-loop integration; the interface's view of the engine (`Playback`, `EnginePlayback`) | `lina_model`, `lina_engine`'s public headers, Qt | Tracktion or JUCE types in any header QML can see |
-| `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance), QML and custom scene-graph items | `lina_bridge`, `lina_model`, `lina_format`, Qt Quick | Tracktion, JUCE |
+| `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance), the application's preferences, QML and custom scene-graph items | `lina_bridge`, `lina_model`, `lina_format`, Qt Quick | Tracktion, JUCE |
 | `lina_app` | `main`, command line, start-up | all | |
 
 - The build enforces the "must not use" column: `lina_model` and `lina_format` have no Qt or
@@ -75,7 +75,7 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 | Qt render | Scene-graph rendering. Reads item state during the sync phase while the main thread is blocked | Never touches the engine |
 | Audio (several) | The sound device's own thread, which runs Tracktion's node graph, and Tracktion's helper threads: playback, plugins, launch timing | No allocation, locks, I/O or logging (`CLAUDE.md`); never touches the document |
 | Workers | Imports, waveform overviews, tempo detection, file copying and hashing, writing saves and recovery copies; loading the pages of mapped audio files before playback reads them | Deliver results to the main thread; never mutate the document themselves |
-| Recording writer | Writes incoming audio to disk | Tracktion's own |
+| Recording writer | Empties the recording rings of armed tracks every 20 ms; writes audio takes to disk and turns MIDI takes into notes | LINA's own (adopted), made with the first armed track and asleep while nothing is armed or under way. A short lock guards its bookkeeping and another its disk work, so the main thread never waits for the disk; the audio thread takes neither ("The projection as built", 12) |
 
 - **One event loop.** Qt owns it. JUCE's file descriptors are watched with Qt socket notifiers,
   as the first spike did (154 lines, microsecond overhead) and as Zrythm does. This relies on a
@@ -171,7 +171,8 @@ Built ahead of the projection.
      With a sound device of the system the context is made, and the wait paid, at the first
      open, before the device runs (item 8).
      Tracktion has a similar wait of up to 0.1 seconds when launched clips are stopped and when
-     a recording is prepared.
+     a recording is prepared. LINA uses neither path: it launches clips and records itself
+     ("The projection as built", 6, 10 and 12).
    - Edits built by hand in tests, without the projection, still get Tracktion's own note
      timing: every note ends 0.0001 seconds early.
 8. **A sound device of the system.** The engine lists the machine's output
@@ -208,17 +209,26 @@ Built ahead of the projection.
    given: the frame processed, and the frame heard, which is that less the output latency the
    device reports (never earlier than the start of the run). The device reports only its own
    buffers, not what PipeWire adds. After a tempo change the position is Tracktion's, which
-   keeps its musical place.
+   keeps its musical place. During a count-in the playhead stays on the start frame and also
+   gives the count-in's frames still to play ("The projection as built", 12).
+10. **Transport position.** Two behaviours of Tracktion's transport shape recording.
+    - Tracktion clamps the transport position at 0.5 seconds before the start of the edit
+      (before its own count-in, which LINA leaves at none). A count-in of a bar or more cannot
+      be had by starting Tracktion's transport early, so LINA holds its players for the
+      count-in instead and sets Tracktion's play head back when it ends.
+    - Tracktion's stop leaves its play head at the start of the last block it played, not at
+      its end. A recording that ends at a stop therefore ends where the last block that played
+      ended, which each track's scheduler and capture record themselves.
 
 ## The projection as built
 
 Scope: tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's own
 sequencer, audio clips by its own audio player), launching, scenes, stop and back to arrangement,
-volume, pan, mute, solo, sends and returns, and devices: hosted VST3 and LV2 plugins (item 11). The
-time signature is not projected: nothing in the engine needs it, so Tracktion's stays at 4/4 and
-hosted plugins that read the host's bar position see 4/4. Not projected yet: automation, controller
-data, the loop range and start marker, arm, monitoring and inputs. Change sets that touch those are
-ignored safely.
+volume, pan, mute, solo, sends and returns, devices: hosted VST3 and LV2 plugins (item 11), and arm,
+monitoring and inputs, with recording, the count-in and the metronome (item 12). The time signature
+is not projected into Tracktion: Tracktion's stays at 4/4, and hosted plugins that read the host's
+bar position see 4/4. LINA's metronome reads the document's. Not projected yet: automation,
+controller data, the loop range and start marker. Change sets that touch those are ignored safely.
 
 1. **One entry point.** The application hands the engine a whole project once, and after that
    each change set together with the document after the change. While a device is open the
@@ -248,8 +258,8 @@ ignored safely.
    the instrument gets "all notes off" instead and the block is counted; tests and benches
    check that this never happens. Tracktion's MIDI arrays cannot be reserved in advance, so the
    sequencer swaps buffers of its own, made on the main thread, into them. Memory: about 147 KB
-   per MIDI track while it is in a playback graph. It does not yet tell clip notes from live
-   notes (no live input exists before recording is built).
+   per MIDI track while it is in a playback graph. Live notes are kept apart from clip notes
+   (item 12).
 5. **Mixer.** Gain is 10^(dB/20), exactly zero at silence. Pan is a constant-power balance with
    unity gain at centre (+3.01 dB hard to one side). Both are applied by a plugin of LINA's
    own with a 5 millisecond ramp counted in frames; Tracktion's volume and pan plugin is not
@@ -337,6 +347,72 @@ ignored safely.
     Editor windows are JUCE windows behind a seam the tests replace. The engine's property
     storage refuses Tracktion's known-plugin list, so no second, stale copy of the catalog is
     kept. The application polls for plugin state changes every 100 ms (doc 15, "Plugin state").
+12. **Recording and monitoring** (adopted; docs 04, 05, 06, 08 and 09). A track's arm,
+    monitoring and input reach the audio thread as one atomic word, kept by the plugin that
+    runs the track's scheduler; changing them rebuilds nothing. An armed track gets its
+    recording rings, made on the main thread for the device's rate and kept while the track
+    lives.
+    - *Inputs.* Before the graph runs, the block runner hands each block's input (the device's
+      input channels, and the MIDI that arrived, timed on frames of the block) to a live
+      control shared by the runner and LINA's plugins, with a count of the device's frames that
+      never stops or jumps, whether the transport plays or not. A plugin that the engine calls
+      twice for one block reads on from where its first call stopped. The manual device is fed
+      by `process()`; a system device opens its inputs, every channel of the input device of
+      the same name, only when `SystemDeviceRequest::inputs` asks. MIDI from the system's MIDI
+      devices is not built (open question 6).
+    - *Audio tracks.* A track input plugin of LINA's own sits after the audio player and before
+      the devices, where doc 09 puts the input. It records the track's input channels, and adds
+      them to what the player played while the track hears its input. A clip sounds where the
+      player had a voice in the block; hearing the input fades in or out over 5 ms. While the
+      track records, its scheduler cues the player to silence.
+    - *MIDI tracks.* The sequencer records the track's MIDI and, while the track hears it,
+      passes its channel messages to the instrument on channel 1, at most 256 a block, keeping
+      its own record of the notes held live apart from the clips' notes. When the track stops
+      hearing it, the sequencer ends the live notes and resets what they latched (doc 08,
+      "Playback", 12).
+    - *Capture.* The scheduler says where takes start and end, as record events of its block's
+      plan, on frames of the timeline. Each track's capture places them on device frames: a
+      take that starts on timeline frame f captures from the record delay after f was produced,
+      for as many frames as the timeline played up to its end, also after the transport has
+      stopped there. MIDI is kept where the moment it stands for lies within the take, stamped
+      with that moment's tick. The capture pushes into the track's rings, single-producer
+      single-consumer queues of fixed size (about 10 seconds of audio) that never allocate or
+      wait. A full ring loses frames; they are kept as silence in place and counted.
+    - *Writer.* The recording writer (the threads table) empties the rings every 20 ms. Audio
+      goes into a 32-bit floating-point WAV file in the recording folder
+      (`Engine::setRecordingFolder()`), whose header is brought up to date once a second; a MIDI
+      take becomes notes and controller envelopes when it ends. A finished take waits for the
+      main thread, which collects it with `Engine::takeRecordings()` without waiting for the
+      disk; `flushRecordings()` drains the rings on the calling thread, for tests and shutdown.
+      One lock guards what is watched and what has finished and is held only briefly; another
+      is held while the rings are emptied and the files written, by the writer's thread or by
+      `flushRecordings()`. The audio thread takes neither.
+    - *Into the document.* The engine never touches the document. `lina_media` adopts an audio
+      take into `media/` like an import (doc 16, "Media", 5) and adds its clip in one
+      transaction named "Record"; an arrangement take first clears the stretch it covers with
+      `model::clearRange`, which composes the remove, trim and continue commands in
+      `lina_model` for the caller to apply in the same transaction (doc 06, "Clips in the
+      arrangement", 1). An audio take of a slot that holds nothing makes the engine post an
+      abandon request, so the slot stops waiting for its clip and the arrangement takes the
+      track back.
+    - *Placement.* `Engine::recordLatency()`: audio by the device's input and output latency
+      plus the correction (`setRecordLatencyCorrection()`), MIDI by the output latency alone.
+      The device's figures leave out PipeWire's quantum (engine bring-up, item 9).
+    - *Count-in and metronome.* Because Tracktion clamps its transport position (engine
+      bring-up, item 10), the count-in runs on Tracktion's timeline from the start frame. For
+      its length the block runner runs the graph with every LINA player holding its clips, so
+      monitored input and live MIDI are heard, adds the count-in's clicks on top, and splits the
+      block where the count-in ends. Tracktion's play head has moved on meanwhile, so the runner
+      sets it back once (`tracktion::graph::PlayHead::overridePosition`, a public call, on the
+      device's thread between two graph runs) for the next part to play from the start frame.
+      The metronome's clicks, two decaying tones made on the main thread for the device's rate,
+      are added after the graph on the beats of each block's stretch of the timeline, worked
+      out through the same time map as clips. A render gets neither. Tracktion's click track
+      and count-in are not used.
+    - *Ending on detach.* A take ends, as far as it got and marked as cut short, when no
+      playback graph holds its capture any more: its track goes, the project is set anew, or
+      the device closes or is opened again, a render included. A render neither hears nor
+      records input.
 
 ## The interface (`lina_ui`, `lina_bridge`)
 
@@ -379,6 +455,12 @@ bar, the help area, notices and questions, light and dark.
    reports a failure or has run no block for one second, and the interface shows one notice,
    "Playback stopped because …", per loss.
 6. **Leaving or saving during a drag** first ends the drag as it stands. Escape cancels it.
+7. **Preferences.** The application's own preferences (the metronome and the count-in length,
+   doc 04) are an INI file, `preferences.ini`, in Qt's application configuration folder
+   (`QStandardPaths::AppConfigLocation`), read at start and written on every change. The
+   transport controller hands them to the playback. The window has no controls for them yet,
+   nor for arming, the record switch or recording into slots; the application does not yet set
+   a recording folder or collect finished takes.
 
 ## Start-up and shutdown
 
@@ -411,3 +493,9 @@ bar, the help area, notices and questions, light and dark.
    10 ms timer on the main thread. Both are to move before a large project is opened in the
    application. (The calls that open a sound device of the system and report the playhead,
    asked for here earlier, are built: engine bring-up, items 8 and 9.)
+6. MIDI input from the system's MIDI devices is not built: live MIDI reaches the engine only
+   through the manual device (`Engine::process()` with a `ManualInput`). A track's MIDI input
+   names a device by the name the system reports; how the engine opens those devices, reads
+   them on the audio thread without locks or allocation, and copes with devices that come and
+   go while LINA runs (doc 11, "Working with the Linux audio system", rule 3) is still to be
+   designed.

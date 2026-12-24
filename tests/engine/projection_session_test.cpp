@@ -811,7 +811,15 @@ internal::LaneState blockBeganBefore(Engine &engine, TrackId track) {
   const auto content = sequencer.publishedSession();
   REQUIRE(content != nullptr);
   std::ignore = sequencer.lane().advance(
-      {.start = 0, .length = 512, .playing = true, .starting = false},
+      {
+          .start = 0,
+          .length = 512,
+          .playing = true,
+          .starting = false,
+          .armed = false,
+          .arrangementRecord = false,
+          .startTick = std::nullopt,
+      },
       content->time.atRate(48'000.0), content->timings);
   return sequencer.lane().state();
 }

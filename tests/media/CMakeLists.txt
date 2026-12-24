@@ -10,6 +10,7 @@ lina_add_catch_test(lina_media_tests
     clip_import_test.cpp
     import_test.cpp
     media_service_test.cpp
+    recording_test.cpp
   LIBRARIES lina::media lina::format_test_support lina::tracktion
   PROPERTIES
     FAIL_REGULAR_EXPRESSION "JUCE Assertion failure|Leaked objects detected")

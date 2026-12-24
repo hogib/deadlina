@@ -138,6 +138,8 @@ public:
                          std::optional<model::TrackId> track) override;
   [[nodiscard]] SessionView
   session(const model::Project &project) const override;
+  void setMetronome(bool on) override;
+  void setCountIn(int bars) override;
 
   void setPluginCatalog(const engine::PluginCatalog &catalog) override;
   void setStateLoader(engine::StateLoader loader) override;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/engine/internal/session_cues.hpp"
 
+#include <optional>
 #include <span>
 #include <utility>
 
@@ -18,9 +19,13 @@ juce::ValueTree SessionCuePlugin::create() {
 }
 
 void SessionCuePlugin::attach(const SessionControl &control,
-                              model::TrackId track, AudioPlayerPlugin &player) {
+                              model::TrackId track, AudioPlayerPlugin &player,
+                              const LiveControl *live) {
   lane_.attach(control, track);
   player_ = &player;
+  if (live != nullptr) {
+    live_ = live;
+  }
 }
 
 void SessionCuePlugin::publish(std::shared_ptr<const CueContent> content) {
@@ -95,20 +100,36 @@ void SessionCuePlugin::applyToBuffer(const te::PluginRenderContext &context)
   // Without attach() there is no player, but no request either: the lane
   // then plans the arrangement alone, which counts as cued, and nothing is
   // sent.
+  // A count-in's blocks hold the clips: the session waits for the start.
+  const bool playing = context.isPlaying && !live_->held();
+  lastBlock_.timelineStart =
+      sampleRate > 0.0 ? te::toSamples(context.editTime.getStart(), sampleRate)
+                       : 0;
+  lastBlock_.plan.playing = playing;
+  lastBlock_.plan.count = 0;
+  lastBlock_.plan.recordCount = 0;
   if (content != nullptr && sampleRate > 0.0) {
-    const bool playing = context.isPlaying;
+    const bool starting = playing && startPending_.exchange(false);
+    const TrackInputSettings settings = inputSettings();
     const LanePlan &plan = lane_.advance(
         {
-            .start = te::toSamples(context.editTime.getStart(), sampleRate),
+            .start = lastBlock_.timelineStart,
             .length = context.bufferNumSamples,
             .playing = playing,
-            .starting = playing && startPending_.exchange(false),
+            .starting = starting,
+            .armed = settings.armed,
+            .arrangementRecord = live_->arrangementRecord(),
+            .startTick =
+                starting ? std::optional(live_->runStartTick()) : std::nullopt,
         },
         content->time.atRate(sampleRate), content->timings);
+    lastBlock_.plan = plan;
+    lastBlock_.time = content->time.atRate(sampleRate);
     for (const LaneSegment &segment : plan.view()) {
       // A clip launched always starts afresh; anything else only when it
       // differs from what the player was told. The player goes back to the
-      // arrangement by itself when playback starts.
+      // arrangement by itself when playback starts. Recording cues
+      // silence.
       const bool launched =
           segment.begins && segment.source == LaneSource::Clip;
       if (!plan.playing || (!launched && segment.source == cued_)) {
@@ -118,12 +139,19 @@ void SessionCuePlugin::applyToBuffer(const te::PluginRenderContext &context)
           .kind = PlayerCue::Kind::Silence,
           .clip = model::ClipId(),
           .frame = segment.from,
+          .origin = std::nullopt,
       };
       if (segment.source == LaneSource::Arrangement) {
         cue.kind = PlayerCue::Kind::Arrangement;
       } else if (segment.source == LaneSource::Clip) {
         cue.kind = PlayerCue::Kind::Slot;
         cue.clip = segment.clip;
+        // A clip that joins a launch that has passed (a recorded clip that
+        // arrives in its slot) plays from where it would be.
+        if (!segment.begins) {
+          cue.origin =
+              content->time.atRate(sampleRate).frame(segment.launchTick);
+        }
       }
       send(cue);
       cued_ = segment.source;

@@ -36,6 +36,9 @@ lina_add_engine_test(lina_engine_render_test engine_render_test.cpp)
 lina_add_catch_test(lina_engine_unit_tests
   SOURCES
     audio_plan_test.cpp
+    lane_recording_test.cpp
+    live_input_test.cpp
+    metronome_test.cpp
     sinc_kernel_test.cpp
     midi_events_test.cpp
     midi_outlet_test.cpp
@@ -64,6 +67,9 @@ lina_add_projection_test(lina_projection_live_test projection_live_test.cpp)
 lina_add_projection_test(lina_projection_sequencer_test projection_sequencer_test.cpp)
 lina_add_projection_test(lina_projection_session_test projection_session_test.cpp)
 lina_add_projection_test(lina_projection_session_audio_test projection_session_audio_test.cpp)
+# Recording, monitoring and the metronome, fed through the manual device's inputs.
+lina_add_projection_test(lina_recording_test recording_test.cpp)
+lina_add_projection_test(lina_recording_review_test recording_review_test.cpp)
 
 # The engine on a system device of a fake sound system, and the playhead.
 lina_add_projection_test(lina_engine_system_device_test engine_system_device_test.cpp)

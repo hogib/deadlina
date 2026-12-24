@@ -34,11 +34,18 @@
 // audio thread. Its slot clips are in ticks, placed at the rate the plugin
 // runs at.
 //
+// Recording and monitoring. The plugin keeps the track's input settings
+// (armed, monitoring, input; live_control.hpp), which the scheduler reads,
+// and leaves the block's plan for the track's input plugin after the player
+// (track_input.hpp), which records and monitors by it. While the track
+// records, the player is cued to silence.
+//
 // The plugin passes its input through untouched.
 #ifndef LINA_ENGINE_INTERNAL_SESSION_CUES_HPP
 #define LINA_ENGINE_INTERNAL_SESSION_CUES_HPP
 
 #include "lina/engine/internal/audio_player.hpp"
+#include "lina/engine/internal/live_control.hpp"
 #include "lina/engine/internal/session_control.hpp"
 #include "lina/engine/internal/session_lane.hpp"
 #include "lina/engine/internal/time_map.hpp"
@@ -60,6 +67,16 @@ struct CueContent {
   TimeMap time;
   /// Sorted by clip.
   std::vector<SlotClipTiming> timings;
+};
+
+/// A block as the cue plugin's scheduler planned it, for the plugins after
+/// it on the same track.
+struct CueBlock {
+  std::int64_t timelineStart{0};
+  /// No segments when the scheduler did not run (nothing published yet).
+  LanePlan plan;
+  /// How the block's frames fall in ticks.
+  TimeMap time{model::Tempo{}, 48'000.0};
 };
 
 class SessionCuePlugin final : public tracktion::Plugin {
@@ -86,7 +103,11 @@ public:
   /// holds either. The player outlives no track it is on, and this plugin
   /// is on the same one.
   void attach(const SessionControl &control, model::TrackId track,
-              AudioPlayerPlugin &player);
+              AudioPlayerPlugin &player, const LiveControl *live = nullptr);
+  /// The track's input settings from the next block on.
+  void setInputSettings(const TrackInputSettings &settings) {
+    inputSettings_.store(settings.pack());
+  }
   /// From the next block on, the track's slot clips are `content`.
   void publish(std::shared_ptr<const CueContent> content);
   /// What was published last; null before the first publication.
@@ -118,6 +139,18 @@ public:
   void applyToBuffer(const tracktion::PluginRenderContext &context)
       [[clang::nonblocking]] override;
 
+  // --- Audio thread: the plugins after this one on the track ---
+
+  [[nodiscard]] TrackInputSettings inputSettings() const
+      [[clang::nonblocking]] {
+    return TrackInputSettings::unpack(
+        inputSettings_.load(std::memory_order_relaxed));
+  }
+  /// The plan of the block that this plugin ran last.
+  [[nodiscard]] const CueBlock &lastBlock() const [[clang::nonblocking]] {
+    return lastBlock_;
+  }
+
 private:
   void retire();
   const CueContent *take() [[clang::nonblocking]];
@@ -127,6 +160,9 @@ private:
   std::vector<std::shared_ptr<const CueContent>> published_;
   /// Not owned: the plugin after this one on the same track.
   AudioPlayerPlugin *player_{nullptr};
+  /// Where record settings come from: nothing until attach() names them.
+  LiveControl detached_;
+  const LiveControl *live_{&detached_};
 
   // Both threads.
   std::atomic<const CueContent *> current_{nullptr};
@@ -134,11 +170,13 @@ private:
   std::atomic<double> sampleRate_{0.0};
   std::atomic<bool> startPending_{false};
   std::atomic<std::uint64_t> cuesReplaced_{0};
+  std::atomic<std::uint64_t> inputSettings_{TrackInputSettings{}.pack()};
 
   // Audio thread, or main thread while no graph holds the plugin.
   LaneDriver lane_;
   /// What the player was last cued to play.
   LaneSource cued_{LaneSource::Arrangement};
+  CueBlock lastBlock_;
 };
 
 } // namespace lina::engine::internal

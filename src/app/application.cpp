@@ -38,9 +38,11 @@ std::chrono::nanoseconds steadyNow() {
 Application::Application(const Options &options,
                          const std::filesystem::path &storage,
                          const EngineSetup &setup,
-                         std::optional<engine::ScannerConfig> plugins)
+                         std::optional<engine::ScannerConfig> plugins,
+                         const std::filesystem::path &preferences)
     : engine_({.storageFolder = storage}), playback_(engine_),
-      shell_(playback_, files_, writtenBy()),
+      shell_(playback_, files_, writtenBy(),
+             QString::fromStdString(preferences.string())),
       qml_(std::make_unique<QQmlApplicationEngine>()) {
   if (setup) {
     setup(engine_);
@@ -167,6 +169,11 @@ int run(int argc, char **argv) {
     const std::filesystem::path storage =
         QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
             .toStdString();
+    // The preferences go where the desktop keeps settings (doc 11,
+    // "Desktop integration", rule 2).
+    const std::filesystem::path preferences =
+        QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation)
+            .toStdString();
     const Application lina(
         *options, storage / "engine", {},
         engine::ScannerConfig{
@@ -175,7 +182,8 @@ int run(int argc, char **argv) {
                 QCoreApplication::applicationFilePath().toStdString(),
             .folders =
                 engine::defaultPluginFolders(QDir::homePath().toStdString()),
-        });
+        },
+        preferences / "preferences.ini");
     return QCoreApplication::exec();
   } catch (const std::exception &error) {
     std::println(stderr, "lina: {}", error.what());

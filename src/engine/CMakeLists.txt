@@ -15,8 +15,10 @@ lina_add_library(lina_engine
     engine.cpp
     engine_plugins.cpp
     hosted_plugins.cpp
+    live_control.cpp
     media_file.cpp
     message_thread.cpp
+    metronome.cpp
     midi_events.cpp
     midi_outlet.cpp
     mixing.cpp
@@ -26,6 +28,8 @@ lina_add_library(lina_engine
     plugin_scanner.cpp
     prefaulter.cpp
     projection.cpp
+    recorder.cpp
+    recording_writer.cpp
     sequence.cpp
     sequencer.cpp
     session_control.cpp
@@ -37,6 +41,7 @@ lina_add_library(lina_engine
     stretcher.cpp
     system_devices.cpp
     time_map.cpp
+    track_input.cpp
   PUBLIC_LIBRARIES
     lina::model
   PRIVATE_LIBRARIES

@@ -104,6 +104,9 @@ public:
                                                .length = length,
                                                .playing = true,
                                                .starting = starting_,
+                                               .armed = false,
+                                               .arrangementRecord = false,
+                                               .startTick = std::nullopt,
                                            },
                                            time_, clips_);
       starting_ = false;
@@ -129,6 +132,9 @@ public:
                                                .length = blockSize_,
                                                .playing = false,
                                                .starting = false,
+                                               .armed = false,
+                                               .arrangementRecord = false,
+                                               .startTick = std::nullopt,
                                            },
                                            time_, clips_);
       REQUIRE(!plan.playing);
@@ -241,6 +247,11 @@ LaneState state(std::uint64_t serial, bool suspended, std::uint64_t seen) {
       .queuedClip = ClipId(),
       .boundaryTick = std::nullopt,
       .remembered = std::nullopt,
+      .recordNext = std::nullopt,
+      .recordingSlot = std::nullopt,
+      .recordingArrangement = false,
+      .recordingSince = 0,
+      .awaiting = std::nullopt,
       .seen = seen,
   };
 }
@@ -511,7 +522,7 @@ TEST_CASE("requests made while stopped are about the next start, also when "
   run.stoppedBlocks(1);
   CHECK(!run.state().suspended);
   // A launch made while playing and first seen stopped is dropped, as a
-  // queued launch is when the transport stops (decided 2026-12-07): only
+  // queued launch is when the transport stops: only
   // what played is remembered.
   run.forget();
   run.start(0);
@@ -665,8 +676,16 @@ TEST_CASE("requests reach every player of a block from one table, and the "
   };
   const TimeMap time(Tempo{}, 48'000.0);
   std::ignore = driver.advance(
-      {.start = 0, .length = 64, .playing = true, .starting = true}, time,
-      clips);
+      {
+          .start = 0,
+          .length = 64,
+          .playing = true,
+          .starting = true,
+          .armed = false,
+          .arrangementRecord = false,
+          .startTick = std::nullopt,
+      },
+      time, clips);
   // The one-tick clip launched on frame 0 and ended on frame 2.
   CHECK(driver.state() == state(7, true, 7));
   const std::array queue{
@@ -685,8 +704,16 @@ TEST_CASE("requests reach every player of a block from one table, and the "
   control.post(queue);
   control.beginBlock();
   std::ignore = driver.advance(
-      {.start = 64, .length = 64, .playing = true, .starting = false}, time,
-      clips);
+      {
+          .start = 64,
+          .length = 64,
+          .playing = true,
+          .starting = false,
+          .armed = false,
+          .arrangementRecord = false,
+          .startTick = std::nullopt,
+      },
+      time, clips);
   CHECK(driver.state() == LaneState{.serial = 8,
                                     .suspended = true,
                                     .playing = std::nullopt,
@@ -695,10 +722,23 @@ TEST_CASE("requests reach every player of a block from one table, and the "
                                     .queuedClip = clipA,
                                     .boundaryTick = barTicks,
                                     .remembered = std::nullopt,
+                                    .recordNext = std::nullopt,
+                                    .recordingSlot = std::nullopt,
+                                    .recordingArrangement = false,
+                                    .recordingSince = 0,
+                                    .awaiting = std::nullopt,
                                     .seen = 8});
   std::ignore = driver.advance(
-      {.start = 128, .length = 64, .playing = false, .starting = false}, time,
-      clips);
+      {
+          .start = 128,
+          .length = 64,
+          .playing = false,
+          .starting = false,
+          .armed = false,
+          .arrangementRecord = false,
+          .startTick = std::nullopt,
+      },
+      time, clips);
   CHECK(driver.state().queued == LaneState::Queued::None);
 
   // A driver made after the requests (a track added again by an undo) takes
@@ -706,8 +746,16 @@ TEST_CASE("requests reach every player of a block from one table, and the "
   LaneDriver later;
   later.attach(control, two);
   std::ignore = later.advance(
-      {.start = 0, .length = 64, .playing = true, .starting = true}, time,
-      clips);
+      {
+          .start = 0,
+          .length = 64,
+          .playing = true,
+          .starting = true,
+          .armed = false,
+          .arrangementRecord = false,
+          .startTick = std::nullopt,
+      },
+      time, clips);
   CHECK(later.state() == state(8, false, 8));
 
   // Requests of tracks that are gone go from the table; clearing takes
@@ -782,7 +830,16 @@ TEST_CASE("a driver with no requests plays the arrangement",
   LaneDriver driver;
   const TimeMap time(Tempo{}, 48'000.0);
   const LanePlan &plan = driver.advance(
-      {.start = 0, .length = 64, .playing = true, .starting = true}, time, {});
+      {
+          .start = 0,
+          .length = 64,
+          .playing = true,
+          .starting = true,
+          .armed = false,
+          .arrangementRecord = false,
+          .startTick = std::nullopt,
+      },
+      time, {});
   REQUIRE(plan.count == 1);
   CHECK(plan.segments.at(0) == arrangement(0, 64, true));
   CHECK(driver.state() == state(0, false, 0));
@@ -825,7 +882,15 @@ TEST_CASE("the main thread publishes while the audio thread plays: session "
     while (!done.load()) {
       control.beginBlock();
       const LanePlan &plan = driver.advance(
-          {.start = frame, .length = 64, .playing = true, .starting = starting},
+          {
+              .start = frame,
+              .length = 64,
+              .playing = true,
+              .starting = starting,
+              .armed = false,
+              .arrangementRecord = false,
+              .startTick = std::nullopt,
+          },
           time, clips);
       starting = false;
       frame += plan.count > 0 ? 64 : 0;

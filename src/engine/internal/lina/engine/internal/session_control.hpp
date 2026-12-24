@@ -142,7 +142,7 @@ private:
   SessionLane lane_;
   /// The plan of a render block.
   LanePlan renderPlan_;
-  WordSeqlock<8> published_;
+  WordSeqlock<13> published_;
 };
 
 } // namespace lina::engine::internal

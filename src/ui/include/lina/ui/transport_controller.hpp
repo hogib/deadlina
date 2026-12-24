@@ -4,6 +4,7 @@
 
 #include "lina/bridge/playback.hpp"
 #include "lina/model/time.hpp"
+#include "lina/ui/preferences.hpp"
 
 #include <QObject>
 #include <QString>
@@ -42,6 +43,10 @@ class TransportController final : public QObject {
   Q_PROPERTY(QString tempoText READ tempoText NOTIFY tempoChanged FINAL)
   Q_PROPERTY(
       bool tempoDragging READ tempoDragging NOTIFY tempoDraggingChanged FINAL)
+  Q_PROPERTY(bool metronome READ metronome WRITE setMetronome NOTIFY
+                 preferencesChanged FINAL)
+  Q_PROPERTY(int countInBars READ countInBars WRITE setCountInBars NOTIFY
+                 preferencesChanged FINAL)
 
 public:
   /// Hundredths of a beat per minute for each pixel of vertical drag,
@@ -59,6 +64,17 @@ public:
   [[nodiscard]] QString positionText() const;
   [[nodiscard]] QString tempoText() const;
   [[nodiscard]] bool tempoDragging() const { return dragStart_.has_value(); }
+
+  /// The metronome and the count-in: the application's preferences
+  /// (preferences.hpp), kept for every project and handed to the playback.
+  /// usePreferences() hands over the ones kept; until then they are the
+  /// defaults. `preferences` must outlive the controller.
+  void usePreferences(Preferences &preferences);
+  [[nodiscard]] bool metronome() const { return preferences_->metronome(); }
+  void setMetronome(bool on);
+  [[nodiscard]] int countInBars() const { return preferences_->countInBars(); }
+  /// A length that is not offered changes nothing.
+  void setCountInBars(int bars);
 
   Q_INVOKABLE void play();
   Q_INVOKABLE void continuePlayback();
@@ -89,6 +105,7 @@ Q_SIGNALS:
   void canPlayChanged();
   void positionChanged();
   void tempoChanged();
+  void preferencesChanged();
   void tempoDraggingChanged();
 
 private:
@@ -100,6 +117,9 @@ private:
 
   DocumentController *document_;
   bridge::Playback *playback_;
+  /// Session-only defaults until usePreferences().
+  Preferences defaults_;
+  Preferences *preferences_{&defaults_};
   bool playing_{false};
   bool canPlay_{false};
   model::TickPosition position_;

@@ -15,7 +15,8 @@
 //     another track's solo calls for that while the sends keep running. In
 //     front of all of them, a MIDI track has LINA's sequencer
 //     (sequencer.hpp), and an audio track LINA's session cue plugin
-//     (session_cues.hpp) followed by LINA's audio player (audio_player.hpp).
+//     (session_cues.hpp) followed by LINA's audio player (audio_player.hpp)
+//     and LINA's track input (track_input.hpp).
 //   - The plugins of a return track are the engine's bus input, its devices
 //     and the strip gain.
 //   - The master's devices and its strip gain are the edit's master plugins.
@@ -74,10 +75,16 @@
 // again. When that rebuild throws too, the projection is not built any more
 // and the edit is empty.
 //
+// Inputs. A track's arm, monitoring and input are handed to the plugin that
+// holds its scheduler (the sequencer, the cue plugin) as one word. A track
+// that is armed gets the rings it records into (recorder.hpp), made then for
+// the device's rate and kept while the track lives; the RecordingWriter
+// empties them while the track is armed or a take of it is under way. MIDI
+// devices are numbered by name in the LiveControl.
+//
 // Not projected, and ignored when a change set names them: scenes,
 // automation envelopes, controller data in MIDI clips, names and colours,
-// the loop range and the start marker, launch quantisation, arm, monitoring
-// and track inputs.
+// the loop range and the start marker, launch quantisation.
 #ifndef LINA_ENGINE_INTERNAL_PROJECTION_HPP
 #define LINA_ENGINE_INTERNAL_PROJECTION_HPP
 
@@ -85,15 +92,19 @@
 #include "lina/engine/internal/audio_player.hpp"
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/engine_plugins.hpp"
+#include "lina/engine/internal/live_control.hpp"
 #include "lina/engine/internal/media_file.hpp"
 #include "lina/engine/internal/midi_events.hpp"
 #include "lina/engine/internal/prefaulter.hpp"
+#include "lina/engine/internal/recorder.hpp"
+#include "lina/engine/internal/recording_writer.hpp"
 #include "lina/engine/internal/sequence.hpp"
 #include "lina/engine/internal/sequencer.hpp"
 #include "lina/engine/internal/session_control.hpp"
 #include "lina/engine/internal/session_cues.hpp"
 #include "lina/engine/internal/session_pattern.hpp"
 #include "lina/engine/internal/time_map.hpp"
+#include "lina/engine/internal/track_input.hpp"
 #include "lina/engine/project_report.hpp"
 #include "lina/model/change_set.hpp"
 #include "lina/model/project.hpp"
@@ -135,6 +146,7 @@ public:
     /// of its plans, made with the first plan that needs them.
     SessionCuePlugin::Ptr cues;
     AudioPlayerPlugin::Ptr player;
+    TrackInputPlugin::Ptr trackInput;
     std::set<model::ClipId> audioClips;
     std::shared_ptr<StretcherPool> stretchers;
     StripGainPlugin::Ptr strip;
@@ -145,6 +157,9 @@ public:
     int bus{-1};
     /// Audio and MIDI tracks only, in return order.
     std::vector<Send> sends;
+    /// Audio and MIDI tracks that have been armed: their rings.
+    std::shared_ptr<TakeRecorder> recorder;
+    bool armed{false};
   };
 
   struct DeviceEntry {
@@ -195,8 +210,10 @@ public:
   /// A projection of nothing yet: attach() gives it its edit. Launch
   /// requests reach the tracks it makes through `session`; the requests of
   /// tracks it takes away are taken out of it, and all of them when it is
-  /// built anew.
-  Projection(const DeviceRegistry &devices, SessionControl &session);
+  /// built anew. Live input and record settings reach them through `live`,
+  /// and what they record leaves through `writer`.
+  Projection(const DeviceRegistry &devices, SessionControl &session,
+             LiveControl &live, RecordingWriter &writer);
 
   /// The edit to project into. Call once, before anything else.
   void attach(tracktion::Edit &edit) { edit_ = &edit; }
@@ -244,6 +261,8 @@ public:
   void releaseEngineObjects();
 
   [[nodiscard]] bool isBuilt() const { return built_; }
+  /// True when an audio or MIDI track is armed.
+  [[nodiscard]] bool anyArmed() const;
   [[nodiscard]] TimeMap timeMap() const { return {tempo_, sampleRate_}; }
 
   /// The media references of audio clips, in the arrangement and in slots,
@@ -317,6 +336,12 @@ private:
   void syncDevice(const model::Device &device);
   void removeDevice(model::DeviceId device);
   void syncMixer(const model::Project &project);
+  void syncInputs(const model::Project &project,
+                  const std::set<model::TrackId> &only, bool all);
+  void syncInput(const model::Track &track, TrackEntry &entry);
+  /// Rings for `entry`'s track at the current rate.
+  void makeRecorder(model::TrackId id, TrackEntry &entry);
+  void forgetRecorder(const TrackEntry &entry);
 
   void syncClips(const model::Project &project,
                  const std::set<model::ClipId> &clips);
@@ -358,6 +383,8 @@ private:
   tracktion::Edit *edit_{nullptr};
   const DeviceRegistry *registry_;
   SessionControl *session_;
+  LiveControl *live_;
+  RecordingWriter *writer_;
   bool built_{false};
   double sampleRate_{48'000.0};
   model::Tempo tempo_;

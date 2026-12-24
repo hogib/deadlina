@@ -2,5 +2,5 @@
 # Coverage baseline of LINA's own sources (src/), written by
 # tools/pawl.sh --update. Format: <figure> <covered> <total>, or `none`
 # while LINA has no library sources. Do not edit by hand.
-lines 16917 17001
-branches 5455 5521
+lines 19064 19147
+branches 6250 6314

@@ -22,9 +22,12 @@ QList<QKeySequence> keys(std::initializer_list<QKeyCombination> combinations) {
 } // namespace
 
 Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
-             const QString &writtenBy, QObject *parent)
-    : QObject(parent), document_(playback, files, writtenBy),
-      transport_(document_, playback), palette_(commands_), tracks_(document_) {
+             const QString &writtenBy, const QString &preferencesFile,
+             QObject *parent)
+    : QObject(parent), preferences_(preferencesFile),
+      document_(playback, files, writtenBy), transport_(document_, playback),
+      palette_(commands_), tracks_(document_) {
+  transport_.usePreferences(preferences_);
   registerCommands();
 
   for (const auto signal : {

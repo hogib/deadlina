@@ -60,9 +60,24 @@ input or clip playback → clip gain → device chain → volume and pan → out
 4. **(R1)** Every track's output goes to the master.
 5. **(R1)** Monitoring, per track: off, on, or automatic. Automatic means the input is heard
    while the track is armed, and gives way to clip playback when a clip plays on that track.
+   - Off: the input is never heard. On: it is always heard, armed or not.
+   - Automatic on an audio track: the input is heard while the track is armed, except while a
+     clip sounds on the track, that is an arrangement clip under the playhead or a slot clip that
+     plays. Gaps between clips, and an arrangement without clips, let the input through. Where
+     hearing the input starts or stops, it fades in or out over a few milliseconds.
+   - Automatic on a MIDI track: while the track is armed, what is played live always reaches the
+     instrument, layered over the clips' notes (doc 08, "Playback", rules 10 to 12).
+   - Input is heard during the count-in (doc 04, "Metronome") as during playback.
+   - An export or any other render never hears or records input.
 6. Later: routing a track's output into another track; side-chain inputs for devices; recording
    another track's or the master's output; sending tracks to separate hardware outputs; a
    separate cue/headphone output.
+7. **(R1)** The audio interface's inputs are opened only when asked for, never as a side effect
+   of opening its outputs: an open input may make the desktop show that the microphone is in use.
+8. **(R1)** A mono input is recorded as a one-channel file and a stereo pair as a two-channel
+   file. An input channel the interface does not have is silence; a stereo pair whose second
+   channel the interface does not have is its first channel alone, heard on both sides and
+   recorded as one channel.
 
 ## Devices
 

@@ -30,6 +30,10 @@ play from left to right. It is also what gets exported.
 1. **(R1)** Clips on one track do not overlap (doc 03, rule 3). Placing or moving a clip so that
    it covers part of another removes the covered part of the other clip. The underlying audio
    file or notes outside the covered part are not affected.
+   - A clip inside the covered stretch is removed, and a clip that reaches into it from either
+     side is trimmed to its edge. A clip that spans the whole stretch is cut in two: the part
+     before stays where it is, and the part after plays on from where it would have been.
+   - Clearing the stretch and placing the new clip are one undo step.
 2. **(R1)** Operations on one or several selected clips: move (also across tracks of the same
    kind), trim the start or end, split at a position, duplicate, copy and paste, delete, rename,
    colour.
@@ -76,15 +80,33 @@ play from left to right. It is also what gets exported.
 
 1. **(R1)** With the arrangement record switch on and at least one track armed, starting the
    transport records into the armed tracks from the playhead position, after the count-in.
+   - Turning the record switch on, or arming a track, while the transport plays starts recording
+     at once, without a count-in.
+   - A track taken over by the session (playing or recording a slot clip, or suspended) does not
+     record into the arrangement. A recording into the arrangement ends where a slot clip or a
+     recording into a slot takes the track over.
+   - While a track records into the arrangement it does not play its own arrangement clips. On
+     automatic monitoring its input is heard instead (doc 09).
 2. **(R1)** Audio recording creates a new clip and a new audio file. Where it covers existing
    clips, rule 1 of "Clips in the arrangement" applies; the old audio files stay on disk and the
-   operation can be undone.
+   operation can be undone. The same holds for MIDI recording: the stretch a recording covers is
+   cleared in the undo step that adds its clip.
 3. **(R1)** MIDI recording creates a new clip containing the notes played.
-4. **(R1)** Recording stops when the transport stops or the record switch is turned off.
+4. **(R1)** Recording stops when the transport stops, when the record switch is turned off, when
+   the track is disarmed, or where the session takes the track over (rule 1).
 5. **(R1)** Recorded audio is placed so that it lines up with what the musician heard while
-   playing, compensating for the measured input and output delay (doc 11).
+   playing, compensating for the input and output delays and the user's correction (doc 11,
+   "Audio", rule 6).
 6. Later: recording MIDI into an existing clip without replacing it; loop recording with several
    takes; punch-in and punch-out (doc 04).
+7. **(R1)** A finished recording enters the project as one undoable step, "Record" (doc 05,
+   "Recording into slots", rule 8). An audio recording whose audio is shorter than its place,
+   as when it was cut short (rule 8), makes a clip as long as the audio it holds, never
+   stretched over the rest.
+8. **(R1)** A recording ends early, as far as it got and marked as cut short, when its track is
+   deleted, when the whole project is replaced, or when the audio device is closed or opened
+   again; an export, which takes the device for its length, counts as the last. What was
+   recorded up to that point is handed over as for any finished recording.
 
 ## Relation to the session
 
@@ -116,6 +138,3 @@ play from left to right. It is also what gets exported.
 3. Settled, to be moved into the rules above: removing a device or a return track removes the
    automation that targets it in the same undo step, and undo brings both back; a device moved to
    another track takes the automation of its parameters with it.
-4. Placing a clip over another "removes the covered part" (clip rules). The model's commands
-   refuse an overlap; the trimming is composed by the caller in one undo step. Where that
-   composing logic lives is not built yet.

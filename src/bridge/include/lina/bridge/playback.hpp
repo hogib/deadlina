@@ -30,7 +30,7 @@ struct PlaybackState {
 };
 
 /// What a slot shows (docs/design/05-session-workflow.md, "Slot and clip
-/// states"). The record states are not reached before recording is built.
+/// states").
 enum class SlotState : std::uint8_t {
   Empty,
   Stopped,
@@ -183,6 +183,14 @@ public:
   virtual void closeEditor(model::DeviceId device) = 0;
   /// Closes every editor window, as when the main window closes.
   virtual void closeAllEditors() = 0;
+
+  // --- Recording (docs/design/04, "Metronome") ---
+
+  /// The metronome, heard while playing and never in an export.
+  virtual void setMetronome(bool on) = 0;
+  /// The count-in before recording: 0, 1, 2 or 4 bars (std::invalid_argument
+  /// otherwise).
+  virtual void setCountIn(int bars) = 0;
 };
 
 } // namespace lina::bridge

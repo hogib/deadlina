@@ -13,6 +13,7 @@ lina_add_library(lina_media
     executor.cpp
     import.cpp
     media_service.cpp
+    recording.cpp
     resampling.cpp
   PUBLIC_LIBRARIES
     lina::model

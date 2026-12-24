@@ -279,7 +279,7 @@ std::string withoutSession(const std::string &text) {
 TEST_CASE("what the projection does not play is ignored without a trace",
           "[projection]") {
   ProjectionFixture fixture("projection-ignored");
-  const TrackId audio = fixture.addTrack(TrackKind::Audio);
+  fixture.addTrack(TrackKind::Audio);
   const TrackId midi = fixture.addToneTrack();
   const TrackId effects = fixture.addTrack(TrackKind::Return);
   const ClipId clip = fixture.addClip(
@@ -349,16 +349,13 @@ TEST_CASE("what the projection does not play is ignored without a trace",
               .points = {{.time = beat(0), .value = 64}},
           },
   });
-  // Names, colours, the transport's settings, inputs.
+  // Names, colours, the transport's settings. (Arm, monitoring and inputs
+  // are projected: projection_live_input_test.cpp.)
   fixture.set(midi, NameValue{"lead"});
   fixture.set(midi, ColourValue{{0x112233}});
   fixture.set(clip, NameValue{"riff"});
   fixture.set(clip, ColourValue{{0x445566}});
   fixture.set(clip, LaunchOverrideValue{LaunchQuantisation::Quarter});
-  fixture.set(midi, ArmedValue{true});
-  fixture.set(midi, MonitoringValue{Monitoring::On});
-  fixture.set(midi, InputValue{MidiDeviceInput{"keys"}});
-  fixture.set(audio, InputValue{AudioInput{.channel = 1, .stereo = true}});
   fixture.edit(SetProjectProperty{
       LoopRangeValue{{.enabled = true, .start = beat(4), .length = beats(8)}},
   });

@@ -10,6 +10,7 @@ lina_add_library(lina_model
     apply_devices.cpp
     apply_project.cpp
     change_set.cpp
+    clear_range.cpp
     document.cpp
     project.cpp
     rules.cpp

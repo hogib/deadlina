@@ -71,6 +71,31 @@ come later. *Proposed* marks a suggestion not yet adopted.
    first beat of each bar. It is routed so that it is heard but never ends up in an export.
    `[own design]`
 2. **(R1)** Count-in before recording: none, 1 bar, 2 bars or 4 bars. `[own design]`
+3. **(R1)** The metronome clicks on every beat of the time signature, a beat being the note value
+   of its denominator (a quarter note in 4/4, an eighth note in 6/8). The first beat of each bar
+   has a higher and louder click than the other beats. A click is a short tone that dies away
+   within a few hundredths of a second. Clicks fall on the exact samples of their beats, whatever
+   the buffer size, and sound only while the transport plays. `[own design]`
+4. **(R1)** The clicks are added to the output after the master track, past every device and
+   volume control of the project. They are never part of an export or any other render.
+   `[own design]`
+5. **(R1)** The count-in plays when playback starts with the arrangement record switch on and at
+   least one track armed (doc 06), or with a recording into a slot waiting for the start (doc 05).
+   Otherwise playback starts at once. `[own design]`
+6. **(R1)** During the count-in the clicks play whether the metronome is switched on or not.
+   Input is heard as each track's monitoring says, including what is played live on MIDI tracks
+   (doc 09); clips wait. Playback and recording then start exactly on the start position, and the
+   last click rings on into the music. `[own design]`
+7. **(R1)** The count-in's clicks count from the bar the start position lies in: a count-in for a
+   start one beat into a bar begins one beat into its own first bar, so the accents stay on the
+   bar lines and the last click leads straight into the start. `[own design]`
+8. **(R1)** Stopping the transport during the count-in ends it. A recording into a slot that was
+   waiting for that start waits for the next one. `[own design]`
+9. **(R1)** Whether the metronome is on, and the length of the count-in, are preferences of the
+   application, the same for every project. They are kept between sessions in the desktop's
+   settings folder (doc 11, "Desktop integration") and never stored in a project or its view
+   state. The arrangement record switch is not kept: it is off whenever LINA starts.
+   `[own design]`
 
 ## Quantisation grids
 

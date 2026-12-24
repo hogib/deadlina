@@ -17,6 +17,7 @@ lina_add_catch_test(lina_model_tests
   SOURCES
     automation_command_test.cpp
     change_set_test.cpp
+    clear_range_test.cpp
     clip_command_test.cpp
     device_command_test.cpp
     document_test.cpp

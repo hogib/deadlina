@@ -33,7 +33,8 @@ Project
 - **Project.** Everything saved together as one piece of work. The unit of save, load and undo
   history.
 - **Transport.** The project's playback state: playing or stopped, current position, tempo, time
-  signature, loop range, metronome.
+  signature, loop range, metronome. Whether the metronome is on is an application preference,
+  not part of the project (doc 04).
 - **Musical time.** Position measured in bars and beats. It maps to seconds through the tempo map.
 - **Media reference.** A pointer from the project to an audio file on disk, with enough
   information to detect that the file is missing or has changed.

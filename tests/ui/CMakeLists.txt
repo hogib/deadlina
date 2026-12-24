@@ -43,6 +43,7 @@ lina_add_catch_test(lina_ui_tests
     commands_test.cpp
     document_controller_test.cpp
     models_test.cpp
+    preferences_test.cpp
     project_files_test.cpp
     shell_test.cpp
   LIBRARIES lina::ui_test_support lina::model_test_support Qt6::Qml Qt6::Quick

@@ -123,18 +123,48 @@ Every slot shows which of these states it is in, at a glance and without relying
 
 1. **(R1)** A track must be armed to record. Arming chooses its input (doc 09).
 2. **(R1)** Requesting record on an empty slot of an armed track puts the slot in the record
-   queued state; recording starts at the next launch boundary. If the transport is stopped, the
+   queued state; recording starts at the next launch boundary of the project's launch
+   quantisation, and the slot is then in the recording state. If the transport is stopped, the
    count-in (doc 04) plays first.
-3. **(R1)** Ending the recording, by launching the slot again or stopping the track, takes
-   effect at the next launch boundary. The new clip's length is therefore a whole number of
-   launch quantisation units, and it starts looping immediately if it was ended by launching.
-   *Proposed.*
+   - A request made while the transport is stopped starts the transport, as a launch does
+     (rule 7 of "Launching and stopping"). After the count-in, recording starts on the first
+     launch boundary at or after the start position, at once when the start position is one.
+     The clip's length is therefore a whole number of launch quantisation units here too.
+   - Stopping the transport during the count-in keeps the slot record queued for the next start.
+   - A record request replaces a launch or a stop that is waiting on the same track. Requesting
+     record on a slot that is already record queued changes nothing.
+3. **(R1)** Requesting record on the recording slot again ends the recording at the next launch
+   boundary after the one it started on. The new clip's length is therefore a whole number of
+   launch quantisation units. The slot plays the new clip, looping, from that boundary: as soon
+   as the clip is in the slot, it sounds where it would be had it started on the boundary. The
+   recording also ends:
+   - at the next launch boundary when the track is stopped; the track is then silent;
+   - on the launch's boundary when another clip on the track is launched;
+   - on the record's boundary when record is requested on another slot of the track, where the
+     new recording starts;
+   - at once on "back to arrangement";
+   - where playback stopped when the transport stops; the clip is as long as what was played,
+     not rounded to launch quantisation units;
+   - at once when the track is disarmed. A record still queued on a disarmed track is dropped.
 4. **(R1)** With launch quantisation set to none, recording starts and ends at the moment of the
    request, and the clip's length is whatever was played.
 5. **(R1)** Recorded audio is written to disk as it arrives. A crash during recording loses at
-   most the last few seconds (doc 10).
+   most about the last second (doc 10, "Crash recovery", rule 3).
 6. Later: overdubbing more notes into a playing MIDI clip.
 7. Later: recording into several armed tracks' slots in one scene with one action.
+8. **(R1)** A finished recording enters the project as one undoable step, "Record". An audio
+   recording becomes a clip that follows the tempo, with the tempo it was recorded at as its
+   source tempo (doc 07); a MIDI recording becomes a clip of the notes and controller data played
+   (doc 08). A clip recorded into a slot loops over its whole length.
+9. **(R1)** An audio recording that holds nothing, because no audio reached the disk, makes no
+   clip, and the slot is empty again. A slot that was waiting to play it (rule 3) stops waiting,
+   and the track goes back to its arrangement. A MIDI recording always makes a clip, which is
+   empty when nothing was played.
+10. **(R1)** A slot waiting to play its recorded clip (rule 3) whose clip is never put in (the
+    step that adds it is refused, for example because the slot was filled meanwhile) keeps
+    waiting until the next request for the track, or until the transport stops.
+11. **(R1)** A recording into a slot can end early, as far as it got, in the cases of doc 06,
+    "Recording into the arrangement", rule 8.
 
 ## Later
 

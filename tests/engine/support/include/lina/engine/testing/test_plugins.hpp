@@ -127,7 +127,8 @@ private:
   std::atomic<float> gain_{1.0F};
 };
 
-/// Test plugin that writes down the note messages that pass through it, with
+/// Test plugin that writes down the note, controller and pitch wheel messages
+/// that pass through it, with
 /// the frame of the arrangement each one falls on, and changes nothing: audio
 /// and MIDI go on as they came. Placed behind the test instrument, which
 /// hands on the MIDI it is given, it tells what the instrument was asked to
@@ -142,14 +143,21 @@ public:
   static constexpr const char *xmlTypeName = "linaTestMidiProbe";
   static constexpr std::size_t capacity = 262'144;
 
-  /// One message: a note-on (velocity 1 to 127), a note-off (velocity 0), or
-  /// a block that told the instrument to end every note.
+  /// Stands for the pitch wheel among controller numbers.
+  static constexpr int pitchWheel = 128;
+
+  /// One message: a note-on (velocity 1 to 127), a note-off (velocity 0), a
+  /// controller change or pitch wheel (`controller` 0 to 128, with its
+  /// value; -1 for the others), or a block that told the instrument to end
+  /// every note.
   struct Note {
     std::int64_t frame = 0;
     int pitch = 0;
     int velocity = 0;
     bool allNotesOff = false;
     bool playing = false;
+    int controller = -1;
+    int value = 0;
   };
 
   explicit MidiProbe(const tracktion::PluginCreationInfo &info);

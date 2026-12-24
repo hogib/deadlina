@@ -43,9 +43,14 @@ class Shell final : public QObject {
 
 public:
   /// `playback` and `files` must outlive the shell. `writtenBy` names the
-  /// application and its version.
+  /// application and its version. The application's preferences are kept
+  /// in `preferencesFile` (preferences.hpp); with none, for the session
+  /// only.
   Shell(bridge::Playback &playback, format::FileSystem &files,
-        const QString &writtenBy, QObject *parent = nullptr);
+        const QString &writtenBy, const QString &preferencesFile = {},
+        QObject *parent = nullptr);
+
+  [[nodiscard]] Preferences &preferences() { return preferences_; }
 
   [[nodiscard]] DocumentController *document() { return &document_; }
   [[nodiscard]] TransportController *transport() { return &transport_; }
@@ -73,6 +78,7 @@ private:
   void addTrack(model::TrackKind kind, const QString &name);
 
   // Declared in the order they depend on each other.
+  Preferences preferences_;
   DocumentController document_;
   TransportController transport_;
   CommandRegistry commands_;

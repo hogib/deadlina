@@ -33,9 +33,10 @@ struct FakeSoundSystem::State {
 /// outlive the FakeSoundSystem.
 class FakeDevice final : public juce::AudioIODevice {
 public:
-  FakeDevice(std::shared_ptr<FakeSoundSystem::State> state, FakeDeviceSpec spec)
+  FakeDevice(std::shared_ptr<FakeSoundSystem::State> state, FakeDeviceSpec spec,
+             bool withInputs)
       : AudioIODevice(spec.name, "Fake"), state_(std::move(state)),
-        spec_(std::move(spec)) {}
+        spec_(std::move(spec)), withInputs_(withInputs) {}
 
   ~FakeDevice() override { close(); }
 
@@ -51,7 +52,14 @@ public:
     }
     return names;
   }
-  juce::StringArray getInputChannelNames() override { return {}; }
+  juce::StringArray getInputChannelNames() override {
+    juce::StringArray names;
+    for (int channel = 0; withInputs_ && channel < spec_.inputChannels;
+         ++channel) {
+      names.add("in " + juce::String(channel + 1));
+    }
+    return names;
+  }
 
   juce::Array<double> getAvailableSampleRates() override {
     juce::Array<double> rates;
@@ -69,10 +77,13 @@ public:
   }
   int getDefaultBufferSize() override { return 512; }
 
-  juce::String open(const juce::BigInteger & /*inputChannels*/,
+  juce::String open(const juce::BigInteger &inputChannels,
                     const juce::BigInteger & /*outputChannels*/,
                     double sampleRate, int bufferSizeSamples) override {
     close();
+    inputs_ = withInputs_ ? std::min(inputChannels.countNumberOfSetBits(),
+                                     spec_.inputChannels)
+                          : 0;
     if (spec_.openError) {
       return *spec_.openError;
     }
@@ -145,10 +156,15 @@ public:
     return channels;
   }
   [[nodiscard]] juce::BigInteger getActiveInputChannels() const override {
-    return {};
+    juce::BigInteger channels;
+    channels.setRange(0, inputs_, true);
+    return channels;
   }
   int getOutputLatencyInSamples() override { return spec_.outputLatency; }
-  int getInputLatencyInSamples() override { return 0; }
+  int getInputLatencyInSamples() override {
+    return withInputs_ ? spec_.inputLatency : 0;
+  }
+  [[nodiscard]] int openInputs() const { return inputs_; }
 
   // Called with the state's mutex held.
   [[nodiscard]] const FakeDeviceSpec &spec() const { return spec_; }
@@ -172,6 +188,8 @@ private:
   int blockSize_ = 0;
   juce::AudioIODeviceCallback *callback_ = nullptr;
   int starts_ = 0;
+  bool withInputs_ = false;
+  int inputs_ = 0;
 };
 
 namespace {
@@ -186,11 +204,9 @@ public:
   [[nodiscard]] juce::StringArray
   getDeviceNames(bool wantInputNames) const override {
     juce::StringArray names;
-    if (!wantInputNames) {
-      for (const auto &spec : state_->specs) {
-        if (!spec.unlisted) {
-          names.add(spec.name);
-        }
+    for (const auto &spec : state_->specs) {
+      if (!spec.unlisted && (!wantInputNames || spec.inputChannels > 0)) {
+        names.add(spec.name);
       }
     }
     return names;
@@ -213,7 +229,7 @@ public:
 
   juce::AudioIODevice *
   createDevice(const juce::String &outputDeviceName,
-               const juce::String & /*inputDeviceName*/) override {
+               const juce::String &inputDeviceName) override {
     const auto found =
         std::ranges::find_if(state_->specs, [&](const FakeDeviceSpec &spec) {
           return juce::String(spec.name) == outputDeviceName;
@@ -227,7 +243,10 @@ public:
     }
     // JUCE's interface hands the device over as a pointer made with new,
     // for the caller to delete.
-    return std::make_unique<FakeDevice>(state_, *found).release();
+    return std::make_unique<FakeDevice>(state_, *found,
+                                        inputDeviceName.isNotEmpty() &&
+                                            inputDeviceName == outputDeviceName)
+        .release();
   }
 
 private:
@@ -314,6 +333,7 @@ std::optional<FakeSoundSystem::Opened> FakeSoundSystem::opened() const {
       .sampleRate = state_->open->openSampleRate(),
       .blockSize = state_->open->openBlockSize(),
       .started = state_->open->callback() != nullptr,
+      .inputs = state_->open->openInputs(),
   };
 }
 
@@ -328,19 +348,42 @@ AudioBuffer FakeSoundSystem::lastBlockBeforeStop() const {
 }
 
 std::vector<std::vector<float>> FakeSoundSystem::runCallback(int frames) {
+  return runCallbackWith(frames, {});
+}
+
+std::vector<std::vector<float>>
+FakeSoundSystem::runCallbackWith(int frames,
+                                 const std::vector<const float *> &inputs) {
   const std::scoped_lock lock(state_->mutex);
   const FakeDevice *device = state_->open;
   if (device == nullptr || device->callback() == nullptr) {
     throw std::logic_error("the fake sound system has no device running");
   }
   Outputs outputs(device->spec(), frames);
+  // JUCE hands over as many input pointers as channels were opened.
+  const std::vector<float> silence(static_cast<std::size_t>(frames), 0.0F);
+  std::vector<const float *> channels;
+  for (int channel = 0; channel < device->openInputs(); ++channel) {
+    const auto index = static_cast<std::size_t>(channel);
+    const float *input =
+        index < inputs.size() ? inputs.at(index) : silence.data();
+    channels.push_back(device->spec().nullInputChannel == channel ? nullptr
+                                                                  : input);
+  }
   device->callback()->audioDeviceIOCallbackWithContext(
-      nullptr, 0, outputs.pointers.data(),
+      channels.empty() ? nullptr : channels.data(),
+      static_cast<int>(channels.size()), outputs.pointers.data(),
       static_cast<int>(outputs.pointers.size()), frames, {});
   return std::move(outputs.channels);
 }
 
 AudioBuffer FakeSoundSystem::run(std::int64_t frames) {
+  return run(frames, {});
+}
+
+AudioBuffer
+FakeSoundSystem::run(std::int64_t frames,
+                     const std::vector<std::vector<float>> &inputs) {
   AudioBuffer result;
   int blockSize = 0;
   {
@@ -355,7 +398,13 @@ AudioBuffer FakeSoundSystem::run(std::int64_t frames) {
   for (std::int64_t done = 0; done < frames;) {
     const auto count =
         static_cast<int>(std::min<std::int64_t>(blockSize, frames - done));
-    const auto played = runCallback(count);
+    std::vector<const float *> pointers;
+    pointers.reserve(inputs.size());
+    for (const auto &channel : inputs) {
+      pointers.push_back(
+          std::span(channel).subspan(static_cast<std::size_t>(done)).data());
+    }
+    const auto played = runCallbackWith(count, pointers);
     for (std::size_t channel = 0; channel < result.channels.size(); ++channel) {
       auto &into = result.channels.at(channel);
       into.insert(into.end(), played.at(channel).begin(),

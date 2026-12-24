@@ -16,6 +16,11 @@ constexpr std::size_t queuedWord = 4;
 constexpr std::size_t boundaryWord = 5;
 constexpr std::size_t rememberedWord = 6;
 constexpr std::size_t seenWord = 7;
+constexpr std::size_t queuedSlotWord = 8;
+constexpr std::size_t recordNextWord = 9;
+constexpr std::size_t recordingSlotWord = 10;
+constexpr std::size_t recordingSinceWord = 11;
+constexpr std::size_t awaitingWord = 12;
 
 constexpr std::uint64_t playingFlag = 1U << 0U;
 constexpr std::uint64_t launchFlag = 1U << 1U;
@@ -23,6 +28,12 @@ constexpr std::uint64_t stopFlag = 1U << 2U;
 constexpr std::uint64_t boundaryFlag = 1U << 3U;
 constexpr std::uint64_t suspendedFlag = 1U << 4U;
 constexpr std::uint64_t rememberedFlag = 1U << 5U;
+constexpr std::uint64_t recordFlag = 1U << 6U;
+constexpr std::uint64_t endRecordFlag = 1U << 7U;
+constexpr std::uint64_t recordNextFlag = 1U << 8U;
+constexpr std::uint64_t recordingSlotFlag = 1U << 9U;
+constexpr std::uint64_t recordingArrangementFlag = 1U << 10U;
+constexpr std::uint64_t awaitingFlag = 1U << 11U;
 
 bool has(std::uint64_t flags, std::uint64_t flag) {
   return (flags & flag) != 0;
@@ -128,6 +139,7 @@ const LanePlan &LaneDriver::advance(const LaneBlock &block, const TimeMap &time,
     // A render plays the arrangement alone and leaves the lane as it was.
     renderPlan_.playing = block.playing;
     renderPlan_.count = 1;
+    renderPlan_.recordCount = 0;
     renderPlan_.segments.at(0) = {
         .from = block.start,
         .to = block.start + block.length,
@@ -148,8 +160,14 @@ const LanePlan &LaneDriver::advance(const LaneBlock &block, const TimeMap &time,
   flags |= state.playing ? playingFlag : 0;
   flags |= state.queued == LaneState::Queued::Launch ? launchFlag : 0;
   flags |= state.queued == LaneState::Queued::Stop ? stopFlag : 0;
+  flags |= state.queued == LaneState::Queued::Record ? recordFlag : 0;
+  flags |= state.queued == LaneState::Queued::EndRecord ? endRecordFlag : 0;
   flags |= state.boundaryTick ? boundaryFlag : 0;
   flags |= state.remembered ? rememberedFlag : 0;
+  flags |= state.recordNext ? recordNextFlag : 0;
+  flags |= state.recordingSlot ? recordingSlotFlag : 0;
+  flags |= state.recordingArrangement ? recordingArrangementFlag : 0;
+  flags |= state.awaiting ? awaitingFlag : 0;
   published_.store({
       state.serial,
       flags,
@@ -159,6 +177,11 @@ const LanePlan &LaneDriver::advance(const LaneBlock &block, const TimeMap &time,
       static_cast<std::uint64_t>(state.boundaryTick.value_or(0)),
       state.remembered.value_or(model::ClipId{}).value,
       control_ == nullptr ? 0 : control_->blockSerial(),
+      state.queuedSlot.value,
+      state.recordNext.value_or(model::SlotId{}).value,
+      state.recordingSlot.value_or(model::SlotId{}).value,
+      static_cast<std::uint64_t>(state.recordingSince),
+      state.awaiting.value_or(model::SlotId{}).value,
   });
   return plan;
 }
@@ -172,9 +195,15 @@ LaneState LaneDriver::state() const {
       .playing = std::nullopt,
       .launchTick = static_cast<std::int64_t>(words.at(launchWord)),
       .queued = LaneState::Queued::None,
+      .queuedSlot = model::SlotId{words.at(queuedSlotWord)},
       .queuedClip = model::ClipId{words.at(queuedWord)},
       .boundaryTick = std::nullopt,
       .remembered = std::nullopt,
+      .recordNext = std::nullopt,
+      .recordingSlot = std::nullopt,
+      .recordingArrangement = has(flags, recordingArrangementFlag),
+      .recordingSince = static_cast<std::int64_t>(words.at(recordingSinceWord)),
+      .awaiting = std::nullopt,
       .seen = words.at(seenWord),
   };
   if (has(flags, playingFlag)) {
@@ -184,12 +213,25 @@ LaneState LaneDriver::state() const {
     state.queued = LaneState::Queued::Launch;
   } else if (has(flags, stopFlag)) {
     state.queued = LaneState::Queued::Stop;
+  } else if (has(flags, recordFlag)) {
+    state.queued = LaneState::Queued::Record;
+  } else if (has(flags, endRecordFlag)) {
+    state.queued = LaneState::Queued::EndRecord;
   }
   if (has(flags, boundaryFlag)) {
     state.boundaryTick = static_cast<std::int64_t>(words.at(boundaryWord));
   }
   if (has(flags, rememberedFlag)) {
     state.remembered = model::ClipId{words.at(rememberedWord)};
+  }
+  if (has(flags, recordNextFlag)) {
+    state.recordNext = model::SlotId{words.at(recordNextWord)};
+  }
+  if (has(flags, recordingSlotFlag)) {
+    state.recordingSlot = model::SlotId{words.at(recordingSlotWord)};
+  }
+  if (has(flags, awaitingFlag)) {
+    state.awaiting = model::SlotId{words.at(awaitingWord)};
   }
   return state;
 }

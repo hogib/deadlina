@@ -38,6 +38,18 @@ struct TrackSession {
   /// The slot clip that starts again when the transport next starts (doc
   /// 05, "Transport stop and restart").
   std::optional<model::ClipId> remembered;
+  /// A slot whose recording waits for its boundary (or, while stopped, for
+  /// the next start): the slot is "record queued" (doc 05).
+  std::optional<model::SlotId> recordQueued;
+  /// What records now, since a tick: a slot, or the arrangement.
+  std::optional<model::SlotId> recordingSlot;
+  bool recordingArrangement = false;
+  model::TickPosition recordingSince{};
+  /// The slot recording ends at `boundary`, and its clip plays from there.
+  bool recordEnding = false;
+  /// A slot whose recorded clip plays from `launchedAt` as soon as it is in
+  /// the slot.
+  std::optional<model::SlotId> awaiting;
   /// Every session request numbered up to this (Engine::sessionRequests())
   /// has reached the track's player, whether or not it was for the track;
   /// 0 before its first block.

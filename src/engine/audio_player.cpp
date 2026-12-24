@@ -166,26 +166,11 @@ juce::ValueTree AudioPlayerPlugin::create() {
 }
 
 void AudioPlayerPlugin::publish(std::shared_ptr<const TrackPlan> plan) {
-  const TrackPlan *raw = plan.get();
-  published_.push_back(std::move(plan));
-  current_.store(raw);
-  retire();
+  plans_.publish(std::move(plan));
 }
 
 std::shared_ptr<const TrackPlan> AudioPlayerPlugin::published() const {
-  return published_.empty() ? nullptr : published_.back();
-}
-
-void AudioPlayerPlugin::retire() {
-  // Stored before this is loaded, in one total order with the audio thread's
-  // store of the mark and its second load (take()).
-  const TrackPlan *used = inUse_.load();
-  const TrackPlan *newest =
-      published_.empty() ? nullptr : published_.back().get();
-  std::erase_if(published_,
-                [newest, used](const std::shared_ptr<const TrackPlan> &plan) {
-                  return plan.get() != newest && plan.get() != used;
-                });
+  return plans_.latest();
 }
 
 void AudioPlayerPlugin::requestStart() {
@@ -197,7 +182,7 @@ void AudioPlayerPlugin::requestStart() {
   waitingReported_.store(0);
   running_ = false;
   activeVoices_.store(0);
-  for (const auto &plan : published_) {
+  for (const auto &plan : plans_.kept()) {
     if (plan->stretchers() != nullptr) {
       plan->stretchers()->refreshUsed();
     }
@@ -212,20 +197,20 @@ void AudioPlayerPlugin::initialise(const te::PluginInitialisationInfo &info) {
     resetVoices();
     running_ = false;
   }
-  retire();
+  plans_.retire();
 }
 
 void AudioPlayerPlugin::initialiseWithoutStopping(
     [[maybe_unused]] const te::PluginInitialisationInfo &info) {
   ++graphsPrepared_;
-  retire();
+  plans_.retire();
 }
 
 void AudioPlayerPlugin::deinitialise() {
   inGraph_ = false;
   resetVoices();
   running_ = false;
-  retire();
+  plans_.retire();
 }
 
 std::size_t AudioPlayerPlugin::activeVoices() const noexcept {
@@ -233,18 +218,6 @@ std::size_t AudioPlayerPlugin::activeVoices() const noexcept {
 }
 
 // --- Audio thread ---
-
-const TrackPlan *AudioPlayerPlugin::take() noexcept [[clang::nonblocking]] {
-  const TrackPlan *latest = current_.load();
-  for (;;) {
-    inUse_.store(latest);
-    const TrackPlan *again = current_.load();
-    if (again == latest) {
-      return latest;
-    }
-    latest = again;
-  }
-}
 
 bool AudioPlayerPlugin::cue(const PlayerCue &cue) noexcept
     [[clang::nonblocking]] {
@@ -544,26 +517,33 @@ void AudioPlayerPlugin::applyCue(const TrackPlan &plan,
     return;
   }
   program_ = Program::Slot;
+  const std::int64_t origin =
+      std::min(cue.origin.value_or(cue.frame), cue.frame);
   if (const ClipPlan *clip = plan.slotClip(cue.clip)) {
     const std::int64_t end =
-        clip->endFrame == endless ? endless : cue.frame + clip->endFrame;
-    startVoice(plan, *clip, cue.frame, cue.frame, 0.0, end);
+        clip->endFrame == endless ? endless : origin + clip->endFrame;
+    if (end > cue.frame) {
+      startVoice(plan, *clip, origin, cue.frame,
+                 static_cast<double>(cue.frame - origin) * clip->playback.rate,
+                 end);
+    }
   } else {
     waiting_ = cue.clip;
-    waitingFrom_ = cue.frame;
+    waitingFrom_ = origin;
   }
 }
 
 void AudioPlayerPlugin::applyToBuffer(const te::PluginRenderContext &context)
     [[clang::nonblocking]] {
-  const TrackPlan *latest = take();
+  const TrackPlan *latest = plans_.take();
   const double sampleRate = sampleRate_.load(std::memory_order_relaxed);
   auto *buffer = context.destBuffer;
-  if (!context.isPlaying) {
+  // A count-in's blocks hold the clips, as when stopped.
+  if (!context.isPlaying || live_->held()) {
     resetVoices();
     running_ = false;
     activeVoices_.store(0, std::memory_order_relaxed);
-    inUse_.store(nullptr, std::memory_order_release);
+    plans_.release();
     return;
   }
   const std::int64_t start =
@@ -584,7 +564,7 @@ void AudioPlayerPlugin::applyToBuffer(const te::PluginRenderContext &context)
     if (running_) {
       expected_ = start + context.bufferNumSamples;
     }
-    inUse_.store(nullptr, std::memory_order_release);
+    plans_.release();
     return;
   }
   const Block block{
@@ -633,7 +613,7 @@ void AudioPlayerPlugin::applyToBuffer(const te::PluginRenderContext &context)
   activeVoices_.store(static_cast<std::size_t>(std::ranges::count_if(
                           voices_, [](const Voice &v) { return v.active; })),
                       std::memory_order_relaxed);
-  inUse_.store(nullptr, std::memory_order_release);
+  plans_.release();
 }
 
 void AudioPlayerPlugin::takeCues(const TrackPlan &plan,

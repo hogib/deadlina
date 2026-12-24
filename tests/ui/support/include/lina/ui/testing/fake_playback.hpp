@@ -35,6 +35,8 @@ public:
                          std::optional<model::TrackId> track) override;
   [[nodiscard]] bridge::SessionView
   session(const model::Project &project) const override;
+  void setMetronome(bool on) override { metronome = on; }
+  void setCountIn(int bars) override { countInBars = bars; }
 
   void setPluginCatalog(const engine::PluginCatalog &newCatalog) override {
     catalog = newCatalog;
@@ -112,6 +114,9 @@ public:
   /// arrangement all". A launch while stopped also plays from the start
   /// marker, as the engine's playback does.
   std::vector<std::string> sessionRequests;
+  /// The metronome and the count-in it was given last.
+  bool metronome{false};
+  int countInBars{-1};
 };
 
 } // namespace lina::ui::testing

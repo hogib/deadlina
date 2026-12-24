@@ -542,6 +542,12 @@ TEST_CASE("what a slot shows follows the engine's session state",
       .queuedStop = false,
       .boundary = model::TickPosition{4 * quarter},
       .remembered = std::nullopt,
+      .recordQueued = std::nullopt,
+      .recordingSlot = std::nullopt,
+      .recordingArrangement = false,
+      .recordingSince = model::TickPosition(),
+      .recordEnding = false,
+      .awaiting = std::nullopt,
       .request = 1,
   };
   view = lina::bridge::sessionView(project, {state}, model::TickPosition{100});
@@ -575,6 +581,19 @@ TEST_CASE("what a slot shows follows the engine's session state",
                                    model::TickPosition{(5 * quarter) + 3});
   CHECK(slotOf(view, 0, 0).state == SlotState::Queued);
   CHECK(slotOf(view, 0, 0).position == model::TickPosition{quarter + 3});
+
+  // An empty slot that waits to record, and one that records.
+  const model::SlotId empty = project.tracks.at(0).slots.at(1).id;
+  state = TrackSession{};
+  state.track = session.midi();
+  state.recordQueued = empty;
+  view = lina::bridge::sessionView(project, {state}, std::nullopt);
+  CHECK(slotOf(view, 0, 1).state == SlotState::RecordQueued);
+  state.recordQueued.reset();
+  state.recordingSlot = empty;
+  view = lina::bridge::sessionView(project, {state}, std::nullopt);
+  CHECK(slotOf(view, 0, 1).state == SlotState::Recording);
+  CHECK(slotOf(view, 0, 0).state == SlotState::Stopped);
 }
 
 TEST_CASE("launching while stopped starts the transport at the start marker, "
@@ -714,4 +733,26 @@ TEST_CASE("an engine playback passes the plugin calls on to the engine",
     playback.closeAllEditors();
   }
   CHECK(environment.assertions.count() == 0);
+}
+
+TEST_CASE("an engine playback hands the metronome and the count-in to the "
+          "engine",
+          "[bridge][playback]") {
+  const Environment environment("bridge-engine-playback-metronome");
+  lina::engine::Engine engine({.storageFolder = environment.scratch / "e"});
+  EnginePlayback playback(engine);
+  playback.setMetronome(true);
+  CHECK(engine.metronome());
+  playback.setMetronome(false);
+  CHECK(!engine.metronome());
+  for (const auto &[bars, countIn] : std::array{
+           std::pair{0, lina::engine::CountIn::None},
+           std::pair{1, lina::engine::CountIn::Bar1},
+           std::pair{2, lina::engine::CountIn::Bar2},
+           std::pair{4, lina::engine::CountIn::Bar4},
+       }) {
+    playback.setCountIn(bars);
+    CHECK(engine.countIn() == countIn);
+  }
+  CHECK_THROWS_AS(playback.setCountIn(3), std::invalid_argument);
 }

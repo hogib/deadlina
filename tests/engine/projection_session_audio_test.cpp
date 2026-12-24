@@ -349,7 +349,15 @@ internal::LaneState blockBeganBefore(AudioSession &session, TrackId track) {
   const auto content = cues.published();
   REQUIRE(content != nullptr);
   std::ignore = cues.lane().advance(
-      {.start = 0, .length = 512, .playing = true, .starting = false},
+      {
+          .start = 0,
+          .length = 512,
+          .playing = true,
+          .starting = false,
+          .armed = false,
+          .arrangementRecord = false,
+          .startTick = std::nullopt,
+      },
       content->time.atRate(sampleRate), content->timings);
   return cues.lane().state();
 }

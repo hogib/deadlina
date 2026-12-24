@@ -13,6 +13,7 @@ lina_add_library(lina_ui
     command_palette.cpp
     command_registry.cpp
     document_controller.cpp
+    preferences.cpp
     fault_text.cpp
     prompt.cpp
     shell.cpp
@@ -25,6 +26,7 @@ lina_add_library(lina_ui
     include/lina/ui/command_palette.hpp
     include/lina/ui/command_registry.hpp
     include/lina/ui/document_controller.hpp
+    include/lina/ui/preferences.hpp
     include/lina/ui/fault_text.hpp
     include/lina/ui/prompt.hpp
     include/lina/ui/shell.hpp

@@ -137,6 +137,16 @@ private:
     }
   }
 
+  /// A track's arm, monitoring and input as its scheduler's plugin holds
+  /// them.
+  void inputs(const internal::TrackInputSettings &settings) {
+    line("  armed {}, monitoring {}, input kind {} channel {} stereo {} "
+         "device {}",
+         settings.armed, static_cast<int>(settings.monitoring),
+         static_cast<int>(settings.kind), settings.channel, settings.stereo,
+         settings.device);
+  }
+
   void plugin(te::Plugin &plugin, const Projection::TrackEntry *entry) {
     if (entry != nullptr && &plugin == entry->strip.get()) {
       line("  strip {}", gains(*entry->strip));
@@ -144,6 +154,7 @@ private:
     }
     if (entry != nullptr && &plugin == entry->sequencer.get()) {
       line("  sequencer");
+      inputs(entry->sequencer->inputSettings());
       return;
     }
     if (entry != nullptr && &plugin == entry->player.get()) {
@@ -152,6 +163,11 @@ private:
     }
     if (entry != nullptr && &plugin == entry->cues.get()) {
       line("  session cues");
+      inputs(entry->cues->inputSettings());
+      return;
+    }
+    if (entry != nullptr && &plugin == entry->trackInput.get()) {
+      line("  track input");
       return;
     }
     if (entry != nullptr && &plugin == entry->output.get()) {

@@ -52,8 +52,9 @@ public:
   };
 
   /// A QGuiApplication must exist. `storage` is the folder for the
-  /// engine's settings and caches. Throws std::runtime_error when the
-  /// window cannot be made.
+  /// engine's settings and caches, and `preferences` the file of the
+  /// application's preferences (none: kept for the session only). Throws
+  /// std::runtime_error when the window cannot be made.
   ///
   /// With `plugins`, the plugins the scanner's cache lists are known from
   /// the start, and a scan runs on a thread of its own once the window is
@@ -62,7 +63,8 @@ public:
   /// it, as in tests, no plugin is hosted.
   Application(const Options &options, const std::filesystem::path &storage,
               const EngineSetup &setup = {},
-              std::optional<engine::ScannerConfig> plugins = std::nullopt);
+              std::optional<engine::ScannerConfig> plugins = std::nullopt,
+              const std::filesystem::path &preferences = {});
   ~Application();
 
   Application(const Application &) = delete;

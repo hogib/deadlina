@@ -57,6 +57,41 @@
 // queued launches are dropped. When it starts, the remembered clip is
 // launched on the first frame played; a track without one plays its
 // arrangement unless it is suspended.
+//
+// Recording (doc 05, "Recording into slots"; doc 06, "Recording into the
+// arrangement"). The lane says where recording starts and ends, as record
+// events of the plan, and plays a source of its own, Record, while it
+// records: the track's players play nothing there, and what the track hears
+// is its input. Where events are handed on, the recording itself is the
+// recorder's (recorder.hpp).
+//   - Record (a slot, of an armed track; the caller checks): queued for the
+//     next boundary like a launch, and replaces a launch or stop queued
+//     before. Recording the slot that records ends the recording at the next
+//     boundary after the one it started on, and the slot then plays the new
+//     clip from there: the lane waits for a clip to arrive in that slot and
+//     plays it as launched on that boundary. Recording a slot whose record
+//     is queued changes nothing.
+//   - Stop ends a slot recording at the next boundary (nothing plays after
+//     it), and cancels a queued record at once. A launch ends it on the
+//     launch's boundary, back to arrangement at once.
+//   - Posted while stopped, a record is about the next start: recording
+//     starts on the first boundary of its grid at or after the run's start
+//     tick (at once when the run starts on one).
+//   - A track that is not armed ends a slot recording on the first frame of
+//     the block and drops a record that waits, for a boundary or the next
+//     start.
+//   - Abandon (the engine's, for a recorded take that failed): a slot that
+//     waits for its recorded clip stops waiting, and the arrangement takes
+//     the track back.
+//   - The arrangement records while the transport plays, the track is armed,
+//     the record switch is on and the track plays its arrangement (it is not
+//     suspended): from the run's start tick when the transport starts, or
+//     from the first tick of a block that finds it so. It ends on the first
+//     frame of a block that finds any of that no longer so, or where a slot
+//     clip or slot recording takes over.
+//   - When the transport stops, a recording ends where the last block played
+//     ended; a queued record, and a slot waiting for its recorded clip, are
+//     dropped.
 #ifndef LINA_ENGINE_INTERNAL_SESSION_LANE_HPP
 #define LINA_ENGINE_INTERNAL_SESSION_LANE_HPP
 
@@ -72,7 +107,14 @@
 
 namespace lina::engine::internal {
 
-enum class LaneAction : std::uint8_t { Launch, Stop, BackToArrangement };
+enum class LaneAction : std::uint8_t {
+  Launch,
+  Stop,
+  BackToArrangement,
+  Record,
+  /// The engine's own: the recorded clip a slot waits for will not come.
+  Abandon,
+};
 
 /// A request of the message thread for one track.
 struct LaneIntent {
@@ -81,6 +123,8 @@ struct LaneIntent {
   LaneAction action{LaneAction::Stop};
   /// Launch only.
   model::ClipId clip;
+  /// Record and Abandon: the slot.
+  model::SlotId slot{};
   /// Launch and stop: boundaries are the multiples of this, at least 1.
   std::int64_t gridTicks{1};
   /// Posted while the transport was stopped.
@@ -101,7 +145,23 @@ struct SlotClipTiming {
                          const SlotClipTiming &) = default;
 };
 
-enum class LaneSource : std::uint8_t { Silence, Arrangement, Clip };
+enum class LaneSource : std::uint8_t { Silence, Arrangement, Clip, Record };
+
+/// Where a recording starts or ends, on a frame of a block.
+struct RecordEvent {
+  enum class Kind : std::uint8_t { Start, End };
+  Kind kind{Kind::Start};
+  std::int64_t frame{0};
+  /// Start: the tick recording starts on. End: the tick it ends on.
+  std::int64_t tick{0};
+  /// The slot recorded into; unassigned for the arrangement.
+  model::SlotId slot;
+  /// End only: the slot plays its new clip from here.
+  bool thenPlay{false};
+  /// End only: the transport stopped, and the recording ends where the last
+  /// block played ended, which `frame` gives on the timeline.
+  bool atStop{false};
+};
 
 struct LaneSegment {
   std::int64_t from{0};
@@ -126,6 +186,11 @@ struct LaneBlock {
   /// block that plays without starting after one that did not play (a
   /// player made while playing) only goes on.
   bool starting{false};
+  /// The track is armed, and the arrangement's record switch is on.
+  bool armed{false};
+  bool arrangementRecord{false};
+  /// The tick the run started on, for a block that starts.
+  std::optional<std::int64_t> startTick;
 };
 
 struct LanePlan {
@@ -138,10 +203,20 @@ struct LanePlan {
   bool playing{false};
   std::array<LaneSegment, maxSegments> segments{};
   std::size_t count{0};
+  /// A block holds at most two ends and two starts of recordings: there is
+  /// one recording at a time, so starts and ends take turns, and a request
+  /// that ends a recording at once drops the one queued (advance()).
+  static constexpr std::size_t maxRecordEvents = 4;
+  std::array<RecordEvent, maxRecordEvents> records{};
+  std::size_t recordCount{0};
 
   [[nodiscard]] std::span<const LaneSegment> view() const
       [[clang::nonblocking]] {
     return std::span(segments).first(count);
+  }
+  [[nodiscard]] std::span<const RecordEvent> recordEvents() const
+      [[clang::nonblocking]] {
+    return std::span(records).first(recordCount);
   }
 };
 
@@ -151,11 +226,23 @@ struct LaneState {
   bool suspended{false};
   std::optional<model::ClipId> playing;
   std::int64_t launchTick{0};
-  enum class Queued : std::uint8_t { None, Launch, Stop };
+  /// Record: a recording waits for its boundary. EndRecord: the slot
+  /// recording ends at the boundary and its clip plays.
+  enum class Queued : std::uint8_t { None, Launch, Stop, Record, EndRecord };
   Queued queued{Queued::None};
+  /// Record and EndRecord: the slot.
+  model::SlotId queuedSlot{};
   model::ClipId queuedClip;
   std::optional<std::int64_t> boundaryTick;
   std::optional<model::ClipId> remembered;
+  /// A slot to record into when the transport next starts.
+  std::optional<model::SlotId> recordNext;
+  /// What records now: a slot, or the arrangement, since a tick.
+  std::optional<model::SlotId> recordingSlot;
+  bool recordingArrangement{false};
+  std::int64_t recordingSince{0};
+  /// The slot whose recorded clip the track plays as soon as it is there.
+  std::optional<model::SlotId> awaiting;
   /// The latest serial of the requests the lane's last block could see
   /// (SessionControl::blockSerial()); set by LaneDriver.
   std::uint64_t seen{0};
@@ -178,23 +265,35 @@ public:
   void seed(std::uint64_t serial) { serial_ = serial; }
 
 private:
+  /// The clip that plays. Unassigned while the lane waits for a recorded
+  /// clip to arrive in `slot`.
   struct Playing {
     model::ClipId clip;
     model::SlotId slot;
     std::int64_t launch{0};
   };
+  /// What the queue holds besides the requests: the end of a slot
+  /// recording, with its clip played afterwards.
+  enum class Pending : std::uint8_t { Launch, Stop, Record, EndRecord };
   struct Queued {
-    LaneAction action{LaneAction::Launch};
+    Pending action{Pending::Launch};
     model::ClipId clip;
     std::int64_t grid{1};
     std::optional<std::int64_t> boundary;
-    /// Launch: the slot the clip was in when the lane first met it.
+    /// Launch: the slot the clip was in when the lane first met it. Record
+    /// and EndRecord: the slot recorded into.
     model::SlotId slot{};
   };
+  struct Recording {
+    /// Unassigned for the arrangement.
+    model::SlotId slot;
+    std::int64_t since{0};
+  };
 
-  void transportStopped() [[clang::nonblocking]];
+  void transportStopped(const TimeMap &time) [[clang::nonblocking]];
   void takeWhileStopped(const LaneIntent &intent) [[clang::nonblocking]];
-  void takeWhilePlaying(const LaneIntent &intent) [[clang::nonblocking]];
+  void takeWhilePlaying(const LaneIntent &intent, std::int64_t frame,
+                        const TimeMap &time) [[clang::nonblocking]];
   /// What changes next from a frame on: the queued request, and the end
   /// of the clip that plays; and where that clip is in the list.
   struct Changes {
@@ -203,7 +302,7 @@ private:
     std::size_t entry{0};
   };
 
-  void walk(std::int64_t start, std::int64_t end, const TimeMap &time,
+  void walk(const LaneBlock &block, std::int64_t end, const TimeMap &time,
             std::span<const SlotClipTiming> clips) [[clang::nonblocking]];
   [[nodiscard]] Changes changesFrom(std::int64_t cursor, const TimeMap &time,
                                     std::span<const SlotClipTiming> clips)
@@ -212,8 +311,31 @@ private:
   [[nodiscard]] LaneSegment segment(std::int64_t from, std::int64_t to,
                                     std::size_t entry) [[clang::nonblocking]];
   void clipEnded() [[clang::nonblocking]];
-  /// The queued request reaches its boundary.
-  void take(const Queued &queued) [[clang::nonblocking]];
+  /// The queued request reaches its boundary, on `frame`.
+  void take(const Queued &queued, std::int64_t frame) [[clang::nonblocking]];
+  /// Starts or ends the arrangement's recording at the block's start, as
+  /// the block asks.
+  void followArrangementRecord(const LaneBlock &block, const TimeMap &time)
+      [[clang::nonblocking]];
+  /// A record asked for while playing.
+  void takeRecord(model::SlotId slot, std::int64_t grid) [[clang::nonblocking]];
+  /// The transport starts with a record waiting for it.
+  void startRecordNext(const LaneBlock &block, const TimeMap &time)
+      [[clang::nonblocking]];
+  /// The track is not armed in this block.
+  void disarmed(std::int64_t frame, const TimeMap &time) [[clang::nonblocking]];
+  /// The slot waiting for its recorded clip stops waiting.
+  void abandon(model::SlotId slot) [[clang::nonblocking]];
+  void startRecording(model::SlotId slot, std::int64_t frame, std::int64_t tick)
+      [[clang::nonblocking]];
+  void endRecording(std::int64_t frame, std::int64_t tick, bool thenPlay)
+      [[clang::nonblocking]];
+  [[nodiscard]] bool recordingSlot() const [[clang::nonblocking]] {
+    return recording_.has_value() && recording_->slot.assigned();
+  }
+  void record(const RecordEvent &event) [[clang::nonblocking]] {
+    plan_.records.at(plan_.recordCount++) = event;
+  }
   void push(const LaneSegment &segment) [[clang::nonblocking]] {
     plan_.segments.at(plan_.count++) = segment;
   }
@@ -226,6 +348,11 @@ private:
   std::optional<Playing> playing_;
   std::optional<Queued> queued_;
   std::optional<model::ClipId> remembered_;
+  std::optional<model::SlotId> recordNext_;
+  std::int64_t recordNextGrid_{1};
+  std::optional<Recording> recording_;
+  /// Where the last block played ended.
+  std::int64_t playedTo_{0};
   LanePlan plan_;
 };
 
@@ -234,6 +361,11 @@ private:
 [[nodiscard]] std::optional<std::size_t>
 findSlotClip(std::span<const SlotClipTiming> clips, model::ClipId clip,
              model::SlotId slot = model::SlotId()) [[clang::nonblocking]];
+
+/// Where the clip in `slot` is among `clips`; nothing when the slot has none.
+[[nodiscard]] std::optional<std::size_t>
+findClipInSlot(std::span<const SlotClipTiming> clips, model::SlotId slot)
+    [[clang::nonblocking]];
 
 } // namespace lina::engine::internal
 
