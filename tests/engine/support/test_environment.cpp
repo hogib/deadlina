@@ -9,16 +9,8 @@
 #ifdef __has_feature
 #if __has_feature(thread_sanitizer)
 // ThreadSanitizer reads its suppressions from this function when a test
-// executable defines it. Two reports in third-party code are suppressed,
-// for engine tests only:
-//
-//   JUCE 8.0.6, juce_AudioFormatReader.cpp:440. Every engine has a thread
-//   that touches the pages of the audio files it has mapped, and
-//   MemoryMappedAudioFormatReader::touchSample adds each byte it reads to
-//   one static int, `memoryReadDummyVariable`, whose only purpose is to
-//   keep the compiler from dropping the read. Two engines in one process
-//   that both play audio files, which only tests have, write it from two
-//   threads. The value is never used.
+// executable defines it. One report in third-party code is suppressed, for
+// engine tests only:
 //
 //   JUCE 8.0.6, juce_MessageManager.cpp:330. A MessageManagerLock taken on
 //   the message thread, as JUCE's VST3 host does in prepareToPlay(), leaves
@@ -28,8 +20,7 @@
 //
 // NOLINTNEXTLINE(bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp,readability-identifier-naming)
 extern "C" const char *__tsan_default_suppressions() {
-  return "race:juce::MemoryMappedAudioFormatReader::touchSample\n"
-         "mutex:juce::MessageManager::Lock::~Lock\n";
+  return "mutex:juce::MessageManager::Lock::~Lock\n";
 }
 #endif
 #endif

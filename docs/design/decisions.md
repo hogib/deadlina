@@ -92,6 +92,7 @@ implementation milestones, the dates on which "as built" sections of the docs be
 | 2026-12-24 | Adopted: Toxins' pitch bend range is 0 to 48 semitones up and down, default 2. | 18 | |
 | 2026-12-24 | Adopted: the envelope follower stays in Toxins phase B. | 18 | |
 | 2026-12-24 | Adopted: coverage figures must be the same on every machine; tests do not depend on installed plugins or file-system layout, and worker waits do not branch on timing. | 14 | |
+| 2026-12-24 | Adopted: in the `tsan` preset the third-party library is compiled without ThreadSanitizer's checks of plain loads and stores (its atomics stay instrumented), and every test runs under TSan. Every test preset fails a test that runs longer than 600 s. | 14 | 2026-12-24 (hosted-plugin tests left out of `tsan`) |
 
 ## Implementation milestones
 

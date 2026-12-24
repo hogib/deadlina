@@ -98,3 +98,13 @@ endif()
 if(LINA_SANITIZER STREQUAL "address+undefined")
   target_compile_options(lina_tracktion PRIVATE -fno-sanitize=function)
 endif()
+
+# Under load, ThreadSanitizer finds races inside Tracktion and JUCE (JUCE's timers, Tracktion's
+# crash stack tracer, ...), and with the engine's many threads its runtime can deadlock while it
+# builds the report, before suppressions are read (docs/design/14, "Known third-party issues").
+# The third-party library is compiled without TSan's checks of plain loads and stores. Its
+# atomics and function entries stay instrumented, so the synchronisation it does is still seen
+# and LINA's own code is checked as before.
+if(LINA_SANITIZER STREQUAL "thread")
+  target_compile_options(lina_tracktion PRIVATE -fno-sanitize-thread-memory-access)
+endif()

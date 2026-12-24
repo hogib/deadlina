@@ -3,7 +3,9 @@
 # Sanitizers and coverage, selected by the presets.
 #
 # LINA_SANITIZER applies to every target in the build, third-party code included: ThreadSanitizer
-# reports false races through uninstrumented code, and AddressSanitizer sees more with it.
+# reports false races through uninstrumented code, and AddressSanitizer sees more with it. Under
+# ThreadSanitizer the third-party library keeps its atomics instrumented but not its plain loads
+# and stores (cmake/LinaTracktion.cmake).
 #
 # LINA_COVERAGE instruments LINA's own targets only (through lina_target_defaults), so the
 # third-party library is built without it.

@@ -75,14 +75,20 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
     batch size and overlap it does report, to size the buffers and centre the timing (doc 13,
     "The projection as built", 6).
 - **Known third-party issues** (plugin hosting):
-  - Under ThreadSanitizer, two hosted-plugin tests ("a change the plugin makes itself is reported
-    until its state is pulled" and "plugin state is pulled by the caller and handed back from the
-    document") hang under load: TSan deadlocks inside its own runtime while reporting a race in
-    JUCE's timer thread (`Timer::TimerThread::resetTimerCounter`) or its Linux message queue
-    (`InternalMessageQueue::postMessage`), before suppressions are read. On an idle machine they
-    always passed (26 runs); every full parallel TSan run hung (4 of 4). They are left out of the
-    `tsan` test preset only (adopted) and run in every other preset; the other hosted tests still
-    run under TSan.
+  - Under load, ThreadSanitizer finds races inside Tracktion and JUCE: JUCE's `Timer::startTimer`
+    writes the timer's period without the timer thread's lock, which the timer thread reads
+    under it (`juce_Timer.cpp`, lines 379 and 162); Tracktion's `CrashStackTracer` list is
+    written by every thread; earlier runs also named JUCE's Linux message queue
+    (`InternalMessageQueue::postMessage`). With the engine's many threads, a report can
+    deadlock TSan's own runtime: the reporting thread waits for the others, which wait for it
+    while switching trace parts. Suppressions are read only after the report is built, so they
+    cannot help, and any test that hosts plugins could hang this way. In the `tsan` preset the
+    third-party library is compiled with `-fno-sanitize-thread-memory-access` (adopted): its
+    plain loads and stores are not checked, while its atomics and function entries stay
+    instrumented, so the synchronisation it does is still seen and LINA's own code is checked
+    as before. Every test runs under TSan. Before this, about half of the full parallel TSan
+    runs hung (2 of 4, then 2 of 3); with it, six full runs and 20 runs of the two hosted tests
+    that hung most, beside the rest of the suite, all passed.
   - JUCE's `MessageManager::Lock` destructor is reported by TSan; suppressed in the engine
     tests' support code and in the scan child test executable.
   - JUCE's LV2 host leaks lilv's class data each time it reads the LV2 folders (about 21.6 KB a
@@ -140,6 +146,10 @@ reconsidered if its quality turns out not to be good enough.
 | `rtsan` | Clang 20+, RealtimeSanitizer | Tests that drive the audio callback |
 | `coverage` | Clang, source-based coverage | Coverage ratchet |
 
+- Every test preset fails a test that runs longer than 600 s (adopted), so a hang fails its
+  test instead of using up the CI job's time. The slowest test takes about 85 s under TSan on
+  the reference machine.
+
 - **Risk:** RealtimeSanitizer will also see Tracktion's and JUCE's audio-thread code. The fit
   check found at least one place where the engine takes a lock related to the audio callback
   (tempo changes). Expect to need a suppression list for third-party frames, kept in the repo
@@ -187,13 +197,15 @@ reconsidered if its quality turns out not to be good enough.
   with ffmpeg and encoded with LAME and libvorbis; the exact commands are in
   `tests/media/import_test.cpp`. `follow-tempo.wav` and `projection-mix.wav` are written by the
   tests themselves under `LINA_UPDATE_AUDIO_REFS=1`.
-- ThreadSanitizer: one suppression, in the engine tests' support code, for a write-only static
-  inside JUCE's memory-mapped reader that two engines in one process both touch. The interface
-  tests have their own file, `tests/ui/tsan-suppressions.txt`, for races TSan reports inside Qt
-  6.12: the QML type loader's thread, synchronised by Qt's own futex-based mutex that TSan
-  cannot see, and finished threads Qt never joins. The entries match what a report names
-  without Qt's debug symbols; the test presets set `DEBUGINFOD_URLS` empty, so the symbolizer
-  never fetches symbols over the network and reports read the same on every machine.
+- ThreadSanitizer: the third-party library's plain loads and stores are not checked ("Known
+  third-party issues", plugin hosting), which also covers the write-only static that JUCE's
+  memory-mapped reader touches from two engines in one process; the one JUCE suppression left
+  is in the engine tests' support code. The interface tests have their own file,
+  `tests/ui/tsan-suppressions.txt`, for races TSan reports inside Qt 6.12: the QML type
+  loader's thread, synchronised by Qt's own futex-based mutex that TSan cannot see, and
+  finished threads Qt never joins. The entries match what a report names without Qt's debug
+  symbols; the test presets set `DEBUGINFOD_URLS` empty, so the symbolizer never fetches
+  symbols over the network and reports read the same on every machine.
 - The two tests where the main thread and an audio thread run at once (the sequencer's, and a
   sound device's on a thread of its own) are left out of the coverage run: which retry paths
   of their lock-free loops they reach depends on timing, so the figures would differ from run
