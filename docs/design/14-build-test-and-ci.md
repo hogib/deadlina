@@ -12,7 +12,7 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
 | Presets | `CMakePresets.json` | One preset per configuration below, so that local runs and CI use the same commands. |
 | Compilers | GCC and Clang, both required to build cleanly | Verified 2026-11-18 with GCC 16.2 and Clang 23.1: the whole stack builds at C++23 on both, with the two workarounds listed under "Dependencies". Clang uses libstdc++, to stay compatible with the system's Qt. |
 | Formatting | `clang-format`, LLVM style (adopted) | Checked in CI. |
-| Static analysis | `clang-tidy` with a checked-in `.clang-tidy` | Our targets only. The clang-tidy of CI's toolchain (23.1.5) misreads an empty braced list for an aggregate (`{}` or `T{}`) followed by a comma as a trailing comma under `readability-trailing-comma`; code writes `T()` there. Newer releases (23.1.7) accept both. |
+| Static analysis | `clang-tidy` with a checked-in `.clang-tidy` | Our targets only. 23.1.7 or newer: 23.1.5 misreads an empty braced list for an aggregate (`{}` or `T{}`) followed by a comma as a trailing comma under `readability-trailing-comma`. |
 
 ## Dependencies
 
@@ -206,9 +206,10 @@ reconsidered if its quality turns out not to be good enough.
   is in the engine tests' support code. The interface tests have their own file,
   `tests/ui/tsan-suppressions.txt`, for races TSan reports inside Qt 6.12: the QML type
   loader's thread, synchronised by Qt's own futex-based mutex that TSan cannot see, and
-  finished threads Qt never joins. The entries match what a report names without Qt's debug
-  symbols; the test presets set `DEBUGINFOD_URLS` empty, so the symbolizer never fetches
-  symbols over the network and reports read the same on every machine.
+  finished threads Qt never joins, and the file descriptor through which Qt wakes that loader
+  thread's GLib event loop. The entries match what a report names without Qt's debug symbols;
+  the test presets set `DEBUGINFOD_URLS` empty, so the symbolizer never fetches symbols over
+  the network and reports read the same on every machine.
 - The two tests where the main thread and an audio thread run at once (the sequencer's, and a
   sound device's on a thread of its own) are left out of the coverage run: which retry paths
   of their lock-free loops they reach depends on timing, so the figures would differ from run

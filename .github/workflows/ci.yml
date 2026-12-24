@@ -21,7 +21,7 @@ concurrency:
 
 env:
   # Snapshot with GCC 16.2.1, Clang/LLVM 23.1.5, CMake 4.5.0, Ninja 1.13.2.
-  ARCH_ARCHIVE_DATE: 2026/11/17
+  ARCH_ARCHIVE_DATE: 2026/12/20
   # third_party/tracktion_engine, tag v3.2.0. Part of the cache key; keep in step with the
   # submodule.
   TRACKTION_COMMIT: 0a5f4e6a5f53d09c89b414a44386a12df7fa1ec6

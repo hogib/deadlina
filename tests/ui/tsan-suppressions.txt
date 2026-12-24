@@ -24,3 +24,11 @@ race:libQt6Qml.so
 # reports it as leaked when the process ends (seen for the QML type-loader thread). LINA's own
 # code starts no QThread, and JUCE's threads do not go through QThread::start.
 thread:QThread::start
+#
+# libglib-2.0. Qt runs its threads on GLib event loops here. The type-loader thread opens the
+# file descriptor that wakes its loop, and the main thread writes to it to wake that loop; Qt
+# hands the loop over under a mutex ThreadSanitizer does not see. A frame of this library
+# appears in a report only where GLib itself made the call, since GLib is not instrumented and
+# never calls LINA's code directly, so races in LINA's code stay visible. `called_from_lib`
+# would not do: it also drops synchronisation that Qt relies on, and Qt is then reported.
+race:libglib-2.0.so
