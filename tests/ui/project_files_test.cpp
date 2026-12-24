@@ -749,7 +749,7 @@ TEST_CASE("saving keeps the state a device refers to when the plugin could "
       {
           .device = echo,
           .kind = lina::engine::DeviceProblemKind::StateNotRestored,
-          .plugin = {},
+          .plugin = model::PluginDescriptor(),
           .message = "no file",
       },
   };
@@ -891,13 +891,13 @@ TEST_CASE("a plugin given no stored state is not pulled when it changes",
       {
           .device = model::DeviceId{9999},
           .kind = lina::engine::DeviceProblemKind::Missing,
-          .plugin = {},
+          .plugin = model::PluginDescriptor(),
           .message = {},
       },
       {
           .device = echo,
           .kind = lina::engine::DeviceProblemKind::StateNotRestored,
-          .plugin = {},
+          .plugin = model::PluginDescriptor(),
           .message = "no file",
       },
   };

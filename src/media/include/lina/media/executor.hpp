@@ -84,7 +84,8 @@ private:
   std::condition_variable_any wake_;
   std::condition_variable idle_;
   std::deque<Task> tasks_;
-  bool busy_{false};
+  // Tasks posted and not yet run to their end, the one running included.
+  std::size_t unfinished_{0};
   std::jthread thread_;
 };
 

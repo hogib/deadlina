@@ -12,7 +12,7 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
 | Presets | `CMakePresets.json` | One preset per configuration below, so that local runs and CI use the same commands. |
 | Compilers | GCC and Clang, both required to build cleanly | Verified 2026-11-18 with GCC 16.2 and Clang 23.1: the whole stack builds at C++23 on both, with the two workarounds listed under "Dependencies". Clang uses libstdc++, to stay compatible with the system's Qt. |
 | Formatting | `clang-format`, LLVM style (adopted) | Checked in CI. |
-| Static analysis | `clang-tidy` with a checked-in `.clang-tidy` | Our targets only. |
+| Static analysis | `clang-tidy` with a checked-in `.clang-tidy` | Our targets only. The clang-tidy of CI's toolchain (23.1.5) misreads an empty braced list for an aggregate (`{}` or `T{}`) followed by a comma as a trailing comma under `readability-trailing-comma`; code writes `T()` there. Newer releases (23.1.7) accept both. |
 
 ## Dependencies
 
@@ -202,8 +202,9 @@ reconsidered if its quality turns out not to be good enough.
   second QML engine in one process reused the id of a thread Qt had not joined.
 - `catch_discover_tests` cannot take list-valued test properties, so the interface tests set
   their own environment (offscreen platform, renderer, scratch folders).
-- Engine and bridge tests set `HOME` and `TMPDIR` to a scratch folder and unset `DISPLAY`
-  themselves, so a test binary run by hand behaves as it does under CTest.
+- Engine and bridge tests set `HOME` and `TMPDIR` to a scratch folder and `DISPLAY` to the
+  unreachable path `/nonexistent/lina-no-display:0` themselves, so a test binary run by hand
+  behaves as it does under CTest.
 - Reference audio comparisons state their tolerance per test. A test that depends on a
   third-party plugin is not allowed in the gating suite; a small test instrument and effect of
   our own are built for the purpose, and a MIDI probe that records every message reaching it,
@@ -224,6 +225,10 @@ reconsidered if its quality turns out not to be good enough.
    (installed locales, running as the superuser), and the figures would then differ between a
    developer's machine and CI.
 4. Excluded from the figure: generated code (`moc`, QML type registration) and third-party code.
+5. The figures must be the same on every machine. Tests never depend on what is installed:
+   system plugin folders are exercised through `HOME/.lv2` with LINA's own test plugins, and code
+   does not probe the real file system for its choices. Waits on worker threads use a single
+   count of unfinished work, so the branches they take do not depend on timing.
 
 ## Continuous integration
 

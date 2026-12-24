@@ -217,16 +217,19 @@ PluginCatalog::find(const model::PluginDescriptor &descriptor) const {
 }
 
 PluginFolders defaultPluginFolders(const std::filesystem::path &home) {
-  PluginFolders folders;
-  folders.vst3 = {home / ".vst3", "/usr/lib/vst3", "/usr/local/lib/vst3"};
-  folders.lv2 = {home / ".lv2", "/usr/lib/lv2", "/usr/local/lib/lv2"};
-  std::error_code error;
-  for (const char *extra : {"/usr/lib64/lv2", "/usr/local/lib64/lv2"}) {
-    if (std::filesystem::is_directory(extra, error)) {
-      folders.lv2.emplace_back(extra);
-    }
-  }
-  return folders;
+  // Every one, whether it exists or not: one that does not is passed over
+  // when it is searched, and the list stays the same on every machine.
+  return {
+      .vst3 = {home / ".vst3", "/usr/lib/vst3", "/usr/local/lib/vst3"},
+      .lv2 =
+          {
+              home / ".lv2",
+              "/usr/lib/lv2",
+              "/usr/local/lib/lv2",
+              "/usr/lib64/lv2",
+              "/usr/local/lib64/lv2",
+          },
+  };
 }
 
 PluginScanner::PluginScanner(ScannerConfig config)

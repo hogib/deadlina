@@ -138,28 +138,28 @@ TEST_CASE("a catalog lists plugins and failures in its order") {
   cache.units.push_back({
       .format = "VST3",
       .location = "/z.vst3",
-      .stamp = {},
+      .stamp = FileStamp(),
       .plugins = {describe("VST3", "/z.vst3", 1, false)},
       .failure = "one of two failed",
   });
   cache.units.push_back({
       .format = "LV2",
       .location = "urn:b",
-      .stamp = {},
+      .stamp = FileStamp(),
       .plugins = {describe("LV2", "urn:b", 0, false)},
       .failure = {},
   });
   cache.units.push_back({
       .format = "LV2",
       .location = "urn:a",
-      .stamp = {},
+      .stamp = FileStamp(),
       .plugins = {},
       .failure = "crashed",
   });
   cache.units.push_back({
       .format = "LV2",
       .location = "urn:c",
-      .stamp = {},
+      .stamp = FileStamp(),
       .plugins = {describe("LV2", "urn:c", 0, true)},
       .failure = {},
   });
@@ -293,7 +293,7 @@ TEST_CASE("what cannot be stored or stamped is left out") {
   cache.units.push_back({
       .format = "LV2",
       .location = "urn:a",
-      .stamp = {},
+      .stamp = FileStamp(),
       .plugins = {broken},
       .failure = {},
   });
@@ -485,7 +485,7 @@ TEST_CASE("plugin records compare by every member") {
   ScanUnit unit{
       .format = "LV2",
       .location = "urn:a",
-      .stamp = {},
+      .stamp = FileStamp(),
       .plugins = {},
       .failure = {},
   };

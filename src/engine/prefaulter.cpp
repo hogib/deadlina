@@ -18,6 +18,7 @@ void Prefaulter::request(std::shared_ptr<const MediaFile> file) {
     const std::scoped_lock lock(mutex_);
     requested_.push_back(file->path());
     waiting_.push_back(std::move(file));
+    ++unfinished_;
   }
   changed_.notify_all();
 }
@@ -34,7 +35,7 @@ std::vector<Prefaulter::Done> Prefaulter::done() const {
 
 void Prefaulter::waitUntilIdle() const {
   std::unique_lock lock(mutex_);
-  changed_.wait(lock, [this] { return waiting_.empty() && !busy_; });
+  changed_.wait(lock, [this] { return unfinished_ == 0; });
 }
 
 void Prefaulter::run(const std::stop_token &stop) {
@@ -47,14 +48,13 @@ void Prefaulter::run(const std::stop_token &stop) {
       }
       file = std::move(waiting_.front());
       waiting_.pop_front();
-      busy_ = true;
     }
     std::ignore = file->prefault(stop);
     {
       const std::scoped_lock lock(mutex_);
       done_.push_back(
           {.file = file->path(), .thread = std::this_thread::get_id()});
-      busy_ = false;
+      --unfinished_;
     }
     changed_.notify_all();
   }

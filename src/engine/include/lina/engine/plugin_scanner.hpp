@@ -26,8 +26,9 @@ struct PluginFolders {
 };
 
 /// The usual places on Linux: ~/.vst3, /usr/lib/vst3 and /usr/local/lib/vst3
-/// for VST3; ~/.lv2, /usr/lib/lv2 and /usr/local/lib/lv2 for LV2, with the
-/// lib64 forms where they exist. `home` is the user's home folder.
+/// for VST3; ~/.lv2, /usr/lib/lv2, /usr/local/lib/lv2 and their lib64 forms
+/// for LV2. All of them, whether they exist or not. `home` is the user's home
+/// folder.
 [[nodiscard]] PluginFolders
 defaultPluginFolders(const std::filesystem::path &home);
 

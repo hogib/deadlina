@@ -88,7 +88,8 @@ Application::Application(const Options &options,
   if (scanner_) {
     scanning_ = true;
     scanThread_ = std::jthread([this](const std::stop_token &stop) {
-      engine::PluginCatalog catalog = scanner_->scan({}, stop);
+      engine::PluginCatalog catalog =
+          scanner_->scan(engine::ScanRequest(), stop);
       QMetaObject::invokeMethod(
           &scanResults_,
           [this, found = std::move(catalog)] mutable {

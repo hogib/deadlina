@@ -57,7 +57,8 @@ private:
   mutable std::mutex mutex_;
   mutable std::condition_variable_any changed_;
   std::deque<std::shared_ptr<const MediaFile>> waiting_;
-  bool busy_{false};
+  // Files requested and not yet done, the one being read included.
+  std::size_t unfinished_{0};
   std::vector<std::filesystem::path> requested_;
   std::vector<Done> done_;
   std::jthread thread_;

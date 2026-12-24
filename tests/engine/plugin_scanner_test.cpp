@@ -23,6 +23,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
+#include <set>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -148,7 +149,8 @@ TEST_CASE("start-up reads the cache without examining anything") {
       }
     }
     Examined examined;
-    const PluginCatalog again = scanner.scan({}, {}, examined.callback());
+    const PluginCatalog again =
+        scanner.scan(ScanRequest(), {}, examined.callback());
     REQUIRE(examined.locations.size() == 1);
     CHECK(examined.locations.front().ends_with(vst3Gain));
     CHECK(again.plugins.size() == 3);
@@ -222,7 +224,7 @@ TEST_CASE("a scan that is stopped keeps what it had") {
   stop.request_stop();
 
   const PluginCatalog catalog =
-      PluginScanner(config).scan({}, stop.get_token());
+      PluginScanner(config).scan(ScanRequest(), stop.get_token());
 
   CHECK(catalog.plugins.empty());
   CHECK(catalog.failed.empty());
@@ -375,7 +377,7 @@ TEST_CASE("a scan stopped while a plugin is examined keeps what the cache "
   // examines it.
   std::stop_source first;
   const PluginCatalog stopped = PluginScanner(config).scan(
-      {}, first.get_token(),
+      ScanRequest(), first.get_token(),
       [&](const ScanProgress & /*progress*/) { first.request_stop(); });
   CHECK(stopped.plugins.empty());
   CHECK(stopped.failed.empty());
@@ -428,28 +430,58 @@ TEST_CASE("the scanner child refuses what it cannot do") {
         3);
 }
 
-TEST_CASE("listing one of the system's LV2 folders lists every plugin the "
-          "engine reads") {
-  // ~/.lv2 is one of them, and HOME is the scratch folder.
+TEST_CASE("a listing names the plugins of the folders given, and those of "
+          "a system folder only when it is one of them") {
+  // ~/.lv2 is one of the folders the engine always reads, and HOME is the
+  // scratch folder: it holds the test plugins, the folder given the crash.
   const auto scratch = enterScratchFolder("scanner-list-system");
-  const auto report = scratch / "report";
-  // Only the listing runs, which reads descriptions and no plugin code;
-  // what it finds depends on the machine, so only its shape is checked.
-  const auto ended =
-      lina::engine::internal::runChild(LINA_PLUGIN_SCAN_CHILD,
-                                       {
-                                           std::string(pluginScanChildFlag),
-                                           "list-lv2",
-                                           report.string(),
-                                           (scratch / ".lv2").string(),
-                                       },
-                                       std::chrono::minutes(2), {});
-  CHECK(ended.kind == lina::engine::internal::ChildResult::Kind::Exited);
-  CHECK(ended.code == 0);
-  std::ifstream in(report);
-  const std::string text((std::istreambuf_iterator<char>(in)),
-                         std::istreambuf_iterator<char>());
-  CHECK(lina::engine::internal::readLv2List(text).has_value());
+  std::filesystem::rename(copyTestPlugins(scratch, {lv2Test}).lv2.front(),
+                          scratch / ".lv2");
+  const auto given = copyTestPlugins(scratch, {lv2Crash}).lv2.front();
+  const auto list = [&](const std::filesystem::path &folder) {
+    const auto report = scratch / "report";
+    const auto ended =
+        lina::engine::internal::runChild(LINA_PLUGIN_SCAN_CHILD,
+                                         {
+                                             std::string(pluginScanChildFlag),
+                                             "list-lv2",
+                                             report.string(),
+                                             folder.string(),
+                                         },
+                                         std::chrono::minutes(2), {});
+    REQUIRE(ended.kind == lina::engine::internal::ChildResult::Kind::Exited);
+    REQUIRE(ended.code == 0);
+    std::ifstream in(report);
+    const std::string text((std::istreambuf_iterator<char>(in)),
+                           std::istreambuf_iterator<char>());
+    std::set<std::string> uris;
+    for (const auto &unit : lina::engine::internal::readLv2List(text).value_or(
+             std::vector<lina::engine::internal::ScanUnit>())) {
+      uris.insert(unit.location);
+    }
+    return uris;
+  };
+
+  CHECK(list(given) == std::set<std::string>{"urn:lina:test:crash"});
+  // Listing a system folder lists everything the engine reads, the other
+  // system folders' plugins too.
+  const std::set<std::string> system = list(scratch / ".lv2");
+  CHECK(system.contains(std::string(gainUri)));
+  CHECK(system.contains(std::string(toneUri)));
+  CHECK_FALSE(system.contains("urn:lina:test:crash"));
+}
+
+TEST_CASE("the default folders are the user's and the system's, the same on "
+          "every machine") {
+  const PluginFolders folders = defaultPluginFolders("/home/someone");
+
+  CHECK(folders.vst3 ==
+        std::vector<std::filesystem::path>{
+            "/home/someone/.vst3", "/usr/lib/vst3", "/usr/local/lib/vst3"});
+  CHECK(folders.lv2 == std::vector<std::filesystem::path>{
+                           "/home/someone/.lv2", "/usr/lib/lv2",
+                           "/usr/local/lib/lv2", "/usr/lib64/lv2",
+                           "/usr/local/lib64/lv2"});
 }
 
 TEST_CASE("two scans of one cache at once each finish and leave a whole "

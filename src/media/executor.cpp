@@ -46,13 +46,14 @@ void WorkerThread::post(Task task) {
   {
     const std::scoped_lock lock(mutex_);
     tasks_.push_back(std::move(task));
+    ++unfinished_;
   }
   wake_.notify_one();
 }
 
 void WorkerThread::waitUntilIdle() {
   std::unique_lock lock(mutex_);
-  idle_.wait(lock, [this] { return tasks_.empty() && !busy_; });
+  idle_.wait(lock, [this] { return unfinished_ == 0; });
 }
 
 Task WorkerThread::takeNext(const std::stop_token &stop) {
@@ -62,14 +63,13 @@ Task WorkerThread::takeNext(const std::stop_token &stop) {
   }
   Task task = std::move(tasks_.front());
   tasks_.pop_front();
-  busy_ = true;
   return task;
 }
 
 void WorkerThread::finished() {
   {
     const std::scoped_lock lock(mutex_);
-    busy_ = false;
+    --unfinished_;
   }
   idle_.notify_all();
 }

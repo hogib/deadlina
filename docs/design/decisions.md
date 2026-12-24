@@ -91,6 +91,7 @@ implementation milestones, the dates on which "as built" sections of the docs be
 | 2026-12-24 | Adopted: in phase A, legato applies in mono mode only. | 18 | |
 | 2026-12-24 | Adopted: Toxins' pitch bend range is 0 to 48 semitones up and down, default 2. | 18 | |
 | 2026-12-24 | Adopted: the envelope follower stays in Toxins phase B. | 18 | |
+| 2026-12-24 | Adopted: coverage figures must be the same on every machine; tests do not depend on installed plugins or file-system layout, and worker waits do not branch on timing. | 14 | |
 
 ## Implementation milestones
 
