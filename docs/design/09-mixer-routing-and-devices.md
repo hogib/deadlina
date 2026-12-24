@@ -1,7 +1,7 @@
 # 09 Mixer, routing and devices
 
-Status: **draft**. Terms are from doc 03, source tags from doc 01. **(R1)** marks what the first
-release needs. Items marked *proposed* are suggestions waiting for a yes or no. Statements are
+Status: **draft**. Stack-independent. Terms from doc 03, source tags from doc 01. **(R1)** marks
+what the first release needs; *proposed* marks a suggestion not yet adopted. Statements are
 `[own design]` unless tagged otherwise and describe mixing as it is commonly done across DAWs.
 
 ## Signal flow of a track
@@ -25,15 +25,14 @@ input or clip playback → clip gain → device chain → volume and pan → out
 1. **(R1)** Volume, from silence to +6 dB, with the default at 0 dB.
 2. **(R1)** Pan, with a centre detent. Panning keeps perceived loudness steady across the range:
    pan is a constant-power balance with unity gain at centre, so a signal panned hard to one
-   side is 3 dB louder on that side and silent on the other. Decided 2026-11-22.
+   side is 3 dB louder on that side and silent on the other.
 3. **(R1)** Mute. A muted track keeps processing, so unmuting is instant and reverbs do not
    restart from silence.
 4. **(R1)** Solo. Soloing a track silences all tracks that are not soloed. Return tracks stay
    audible so that a soloed track is heard with its send effects. Clicking solo on another track
    moves the solo there; a modifier adds to the soloed set. *Proposed.* Soloing a return track
    silences the other returns and the direct output of tracks that are not soloed, while their
-   sends keep feeding the soloed return; soloing a track never silences returns. Decided
-   2026-11-22.
+   sends keep feeding the soloed return; soloing a track never silences returns.
 5. **(R1)** Arm for recording, with the input chosen on the strip.
 6. **(R1)** A level meter showing peak level, with an indicator that latches when the level has
    exceeded full scale until the user clears it.
@@ -68,7 +67,7 @@ input or clip playback → clip gain → device chain → volume and pan → out
 ## Devices
 
 1. **(R1)** A device is either a hosted third-party plugin or a built-in device of the GRAVE
-   suite (doc 17); the first release has GRAVE's tier 1. Decided 2026-12-23.
+   suite (doc 17); the first release has GRAVE's tier 1.
 2. **(R1)** A MIDI track's chain is one instrument followed by any number of audio effects. An
    audio track's chain is any number of audio effects.
 3. **(R1)** A MIDI track with no instrument makes no sound, and the interface says so on the
@@ -87,9 +86,8 @@ input or clip playback → clip gain → device chain → volume and pan → out
 10. **(R1)** Looking for and examining installed plugins is isolated from LINA: a plugin that
     crashes while being examined cannot take LINA down, and is listed as failed.
 11. **(R1)** A plugin that crashes while running in a project can take LINA down with it. The
-    loss is then limited to what the recovery copy does not hold (doc 10). Decided 2026-11-13 as
-    the first-release position; the earlier draft required that a plugin crash cost no unsaved
-    work at all.
+    loss is then limited to what the recovery copy does not hold (doc 10). This is the
+    first-release position.
 12. Later: running plugins isolated from LINA, so that a crashing or hanging plugin costs
     nothing but that plugin.
 13. Later: more built-in devices (doc 17); note effects before the instrument; device groups with
@@ -114,9 +112,9 @@ input or clip playback → clip gain → device chain → volume and pan → out
 3. Group tracks (also asked in doc 06): first release or later?
 4. Should the first release offer any way to record what the master outputs into a new clip?
    It is the simple way to "bounce" something before track freezing exists.
-5. Decided 2026-11-21, to be moved into the rules above: value ranges are volume from
-   silence (stored as -96 dB) to +6 dB; pan -1 to 1; send level from silence to 0 dB; plugin
-   parameter values normalised 0 to 1. Mute and solo are allowed on return tracks.
-6. A track's input is stored without depending on a device being present: an audio input by
-   channel number, mono or stereo; a MIDI input as "all" or one device by the name the system
-   reports. A device that is missing is kept as stored. Decided 2026-11-21.
+5. Settled, to be moved into the rules above: value ranges are volume from silence (stored as
+   -96 dB) to +6 dB; pan -1 to 1; send level from silence to 0 dB; plugin parameter values
+   normalised 0 to 1. Mute and solo are allowed on return tracks.
+6. Settled: a track's input is stored without depending on a device being present: an audio
+   input by channel number, mono or stereo; a MIDI input as "all" or one device by the name the
+   system reports. A device that is missing is kept as stored.

@@ -1,0 +1,108 @@
+# Decision log
+
+The numbered design docs state LINA's current rules in the present tense. They do not say when a
+rule was adopted or what it replaced. This log records that: each decision and approval, with its
+date, the docs it affects, and the earlier decision it superseded, if any. A second table records
+implementation milestones, the dates on which "as built" sections of the docs became true.
+
+## Decisions
+
+| Date | Decision | Docs | Supersedes |
+|---|---|---|---|
+| 2026-11-13 | Adopted: the stack. C++23, CMake, Tracktion Engine on JUCE as a runtime playback engine, and Qt 6 Quick (Qt 6.12 LTS) for the interface. | README, 13, 14 | |
+| 2026-11-13 | Adopted: LINA owns its document; the playback engine works from a one-way projection of it. Musical time rule 4 is narrowed to match after the engine fit check: exactness is a property of the document, the same build gives the same sample positions, and identical positions across builds are a goal. | 04, 13 | The earlier, unnarrowed form of doc 04 musical time rule 4. |
+| 2026-11-13 | Adopted: Tracktion Engine release tag v3.2.0, which pins JUCE 8.0.6, as a git submodule pinned to the tag. | 13, 14 | |
+| 2026-11-13 | Adopted: SoundTouch, bundled with Tracktion, as the time-stretch backend for the first release. Rubber Band is reconsidered if the quality is not good enough. | 14 | |
+| 2026-11-13 | Approved: nlohmann/json as a dependency, for parsing only. | 14, 16 | |
+| 2026-11-13 | Adopted: CI runs on GitHub Actions. | 14 | |
+| 2026-11-13 | Adopted: the project keeps the name LINA and the expansion "Lina is not Ableton" in public material, with a statement that LINA is not affiliated with Ableton. | 01 | |
+| 2026-11-13 | Deferred: importing Live project files. The format is not studied until the question is reopened. | 01, 02 | |
+| 2026-11-13 | Adopted: device parity is a goal. LINA builds functional equivalents of Live's devices under its own names, interface designs and DSP. | 01 | |
+| 2026-11-13 | Adopted: devices and tooling get GNU-style silly names. | 01 | |
+| 2026-11-13 | Adopted: vision and scope. The audience is Linux musicians who have not used Live; the first release contains the items listed in doc 02, including recording, saving and loading, undo, export, tempo sync, tempo detection, a piano roll with a basic quantise command, and automation; Windows is a non-goal. The first release has no built-in devices. | 02 | |
+| 2026-11-13 | Adopted: the concept names "session" and "arrangement". | 03 | |
+| 2026-11-13 | Adopted: tempo range 20 to 300 beats per minute with a resolution of 0.01. | 04 | |
+| 2026-11-13 | Adopted: play starts from a start marker set by clicking in the arrangement; stop leaves the playhead where it stopped, and a second stop returns it to the start marker. | 04 | |
+| 2026-11-13 | Adopted: note quantisation in the first release, in its basic form (starts move to the nearest grid line, lengths are kept). | 04, 08 | |
+| 2026-11-13 | Adopted: launching a scene stops the clip on every track whose slot in that scene is empty. | 05 | |
+| 2026-11-13 | Adopted: capturing a session performance into the arrangement is not in the first release; dragging clips between the views is the bridge. | 05 | |
+| 2026-11-13 | Adopted: moving, splitting or deleting clips does not move automation. | 06 | |
+| 2026-11-13 | Adopted: the first release needs tempo sync only; editable warp markers come later. Tempo detection is part of the first release. | 02, 07 | |
+| 2026-11-13 | Adopted: when playback begins in the middle of a note, the note sounds for the rest of its length. | 08 | |
+| 2026-11-13 | Adopted: in the first release plugins run inside the LINA process. A plugin crash may take LINA down; the recovery copy limits the loss. | 09, 15 | The earlier draft requirement that a plugin crash cost no unsaved work at all. |
+| 2026-11-13 | Adopted: imported audio files are copied into the project folder by default; a setting turns copying off. | 10 | |
+| 2026-11-13 | Adopted: the project document is text that a person can read and a version control system can compare meaningfully. | 10 | |
+| 2026-11-13 | Adopted: the maintainer's development machine (AMD Ryzen 5 5600, 32 GB, Arch Linux) is the reference machine. | 11 | |
+| 2026-11-13 | Adopted: changes made inside a plugin's own editor are not undoable, as an exception to "everything can be undone". | 12, 15 | Superseded by the entry of 2026-12-24 on plugin editor changes. |
+| 2026-11-13 | Adopted: the session and the arrangement can be visible together, stacked one above the other with a draggable divider. | 12 | |
+| 2026-11-13 | Adopted: musical time is a 64-bit count of ticks, 15,120 per quarter note. | 13 | |
+| 2026-11-13 | Adopted: undo by inverse commands, not by keeping earlier versions of the document. | 13 | |
+| 2026-11-18 | Adopted: under Clang, translation units that include JUCE are compiled with `-fdelayed-template-parsing`. | 14 | |
+| 2026-11-18 | Adopted: in the `asan` preset the third-party library is built with UBSan's function-type check off. | 14 | |
+| 2026-11-18 | Adopted: tool names `grid`, `flat` and `pawl`. | 14 | |
+| 2026-11-21 | Adopted: removing a device or a return track removes the automation that targets it in the same undo step; a device moved to another track takes its automation with it. | 06 | |
+| 2026-11-21 | Adopted: value ranges (volume from silence, stored as -96 dB, to +6 dB; pan -1 to 1; send level from silence to 0 dB; plugin parameters normalised 0 to 1); mute and solo are allowed on return tracks. | 09 | |
+| 2026-11-21 | Adopted: a track's input is stored without depending on a device being present. | 09 | |
+| 2026-11-21 | Adopted: a clip's start and loop positions are always stored in musical time; with "follow tempo" off the interface may show them in seconds. | 07 | |
+| 2026-11-21 | Accepted: two departures from the docs in the engine, its own render path and the playback context's wall-clock wait of about 0.2 seconds. | 13 | |
+| 2026-11-22 | Adopted: a file at another sample rate is converted once, on import, and the converted copy is what the project uses. | 07 | |
+| 2026-11-22 | Adopted: a note chased at the start of playback starts on the exact first frame played. | 08 | |
+| 2026-11-22 | Adopted, following Live: a note that starts before the clip's content start does not sound, and splitting a clip does not split the notes that cross the cut. | 08 | |
+| 2026-11-22 | Adopted: in the first release every note is sent to the track's instrument on MIDI channel 1. | 08 | |
+| 2026-11-22 | Adopted: an edit made while playing does not start a note that already covers the playhead. | 08 | |
+| 2026-11-22 | Adopted: pan is a constant-power balance with unity gain at centre. | 09 | |
+| 2026-11-22 | Adopted: soloing a return track silences the other returns and the direct output of tracks that are not soloed; soloing a track never silences returns. | 09 | |
+| 2026-11-22 | Adopted: LINA plays MIDI clips itself, through a sequencer of its own on every MIDI track; Tracktion keeps audio clips, the mixer and plugins. | 13 | Partly superseded by the entry of 2026-12-06 on audio clips. |
+| 2026-11-22 | Confirmed: project format version 1 as built, including plugin state in separate files named by content, the required `written_by` string, the record shapes, no optional or ignored keys, and the lock held through the kernel. | 16 | |
+| 2026-11-23 | Deferred: the interface shell's provisional choices (doc 12, open question 4) stay provisional until the session and arrangement views are built. | 12 | |
+| 2026-12-06 | Adopted: LINA plays and launches audio clips itself as well as MIDI clips; Tracktion's clip launcher and launch handles are not used. | 07, 13 | The part of the entry of 2026-11-22 that left audio clips to Tracktion. |
+| 2026-12-06 | Adopted: restarting the transport relaunches the clips that were playing when it stopped; "stop all clips" clears that memory. This closes doc 05's open question. | 05 | |
+| 2026-12-06 | Adopted: transposition for clips in stretch mode is in the first release. | 07 | |
+| 2026-12-06 | Adopted: import formats are uncompressed WAV and AIFF, FLAC, MP3 and Ogg Vorbis; Opus comes later. | 07 | |
+| 2026-12-06 | Adopted: tempo detection does not find bar one; the clip start is trimmed to the downbeat by hand. | 07 | |
+| 2026-12-06 | Approved: direct use of libsamplerate, bundled with Tracktion, for sample-rate conversion of imported files. | 14 | |
+| 2026-12-06 | Approved: direct use of the ALSA library (libasound) to read device name hints and find the shared default output. | 13, 14 | |
+| 2026-12-07 | Adopted: changing a playing clip's loop range takes effect without stopping the clip, which keeps its launch boundary. | 05 | |
+| 2026-12-07 | Adopted: "back to arrangement" takes effect at once, and arrangement notes under the playhead sound from that moment. | 05 | |
+| 2026-12-07 | Adopted: transport stop and restart rules 3 to 5 (what is remembered, stopping a track while stopped, exports ignoring the session). | 05 | |
+| 2026-12-07 | Adopted: deleting or moving a playing clip stops it at once; a queued one is dropped. | 05 | |
+| 2026-12-07 | Adopted: export always renders the arrangement, unaffected by the session and without affecting it. | 06 | |
+| 2026-12-23 | Adopted: the policy for other reference products. A LINA device that is a functional counterpart of another vendor's product follows the same rules as for Live and Ableton. | 01 | |
+| 2026-12-23 | Adopted: the first release includes tier 1 of the GRAVE suite of built-in devices. | 02, 09, 17 | The 2026-11-13 scope entry's "the first release has no built-in devices". |
+| 2026-12-23 | Adopted: the GRAVE suite. Devices run inside LINA as built-in devices and are also published as LV2, VST3 and CLAP plugins from one implementation; the rules every device follows; the devices by tier. | 15, 17 | |
+| 2026-12-23 | Adopted: names GRAVE ("GRAVE Renders Audio Via Effects") for the suite and Toxins for its flagship synthesiser. | 17, 18 | |
+| 2026-12-23 | Adopted: no separate subtractive synthesiser is built; Toxins phase A covers classic subtractive sounds. | 17, 18 | |
+| 2026-12-23 | Approved in principle: CLAP for the standalone GRAVE plugins. The exact library is approved when that work starts. | 15 | |
+| 2026-12-23 | Adopted: Toxins, a wavetable synthesiser with Serum 2 as its reference product, built in phases, phase A in the first release. | 18 | |
+| 2026-12-23 | Adopted: Toxins imports wavetables in the common WAV layout with a frame-size marker chunk described by public sources, and any WAV file cut into frames. | 18 | |
+| 2026-12-24 | Adopted: a vendor's own public description of its file format counts as source type 1 and may be used. Toxins' wavetable import may use the vendor's description of the `clm ` layout. | 01, 18 | Widens the source scope of the 2026-12-23 wavetable import entry. |
+| 2026-12-24 | Adopted: changes made inside a plugin's own editor are captured once the plugin goes quiet and are undoable, one step per gesture, named after the device. | 12, 15 | The 2026-11-13 entry making them not undoable. |
+| 2026-12-24 | Adopted: plugin state is pulled as built (checked every 100 ms; 0.5 s of quiet makes one undo step "Change <device name>"; pending changes are taken before every edit, undo and redo). | 15 | |
+| 2026-12-24 | Adopted: an explicit save still pulls every plugin's state and records a difference as one undo step, "Plugin state". | 12, 15 | |
+| 2026-12-24 | Adopted: LV2 hosting in the first release. | 15 | |
+| 2026-12-24 | Approved: the JUCE setting `JUCE_DISABLE_CAUTIOUS_PARAMETER_ID_CHECKING=1`. | 14, 15 | |
+| 2026-12-24 | Adopted: two hosted-plugin tests that hang under ThreadSanitizer are left out of the `tsan` test preset only. | 14 | |
+| 2026-12-24 | Adopted: plugin and parameter identifiers in the project file are the plugin format's own, never a host library's. | 15, 16 | |
+| 2026-12-24 | Adopted: Toxins rule 1 (no audible aliasing, with its limits), rule 3 (processing budget) and the benchmark patch. | 18 | |
+| 2026-12-24 | Adopted: Toxins phase A has eight LFOs; the reference's ten come in phase B. | 18 | |
+| 2026-12-24 | Adopted: Toxins phase A noise is generated and has no pitch; sample-based noise is phase B. | 18 | |
+| 2026-12-24 | Adopted: Toxins phase A has ten warp modes, one at a time on each wavetable oscillator. | 18 | |
+| 2026-12-24 | Adopted: Toxins mixes a stereo wavetable file to mono on import. | 18 | |
+| 2026-12-24 | Adopted: in phase A, legato applies in mono mode only. | 18 | |
+| 2026-12-24 | Adopted: Toxins' pitch bend range is 0 to 48 semitones up and down, default 2. | 18 | |
+| 2026-12-24 | Adopted: the envelope follower stays in Toxins phase B. | 18 | |
+
+## Implementation milestones
+
+| Date | Milestone | Docs |
+|---|---|---|
+| 2026-11-13 | A VST3 editor opened through Xwayland next to the Wayland main window, responded, and left the main window live (manual test). | 15 |
+| 2026-11-18 | The spike sources were removed from the tree; they remain in git history at commit `389c082`. | 14 |
+| 2026-11-19 | Engine bring-up built, ahead of the projection. | 13 |
+| 2026-11-22 | Projection built, with MIDI clips played by LINA's own sequencer. | 13 |
+| 2026-11-23 | Interface shell built. The application offers an existing recovery copy on opening but does not write one. | 12, 13, 16 |
+| 2026-12-06 | Sound device of the system and playhead reporting built (engine bring-up, items 8 and 9). LINA's audio-thread functions marked real-time. Known third-party issues of the sound device recorded. | 13, 14 |
+| 2026-12-07 | Audio clips played by LINA's own player and the session added to the projection: clip-edge fades, gain ramps, import conversion, the follow-tempo default, tempo read from files, stretch timing, loop-join crossfades. Known third-party issues of SoundTouch recorded. | 06, 07, 13, 14 |
+| 2026-12-23 | CI actions pinned by commit to their Node 24 releases (checkout v7.0.1, cache v6.1.0). | 14 |
+| 2026-12-24 | Hosted VST3 and LV2 plugins built (WP8), with LINA's own out-of-process scanner. Known third-party issues of plugin hosting recorded. | 13, 14, 15 |
+| 2026-12-24 | Toxins stage 0: the phase A list checked against the sources and the spec drafted, awaiting review. | 18 |

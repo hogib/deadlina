@@ -1,14 +1,14 @@
 # 13 Architecture
 
-Status: **draft**. This doc is stack-dependent. Decided by the project owner on 2026-11-13: C++23,
-CMake, Tracktion Engine on JUCE as a runtime playback engine, Qt 6 Quick for the interface, and
-LINA owning its own document. Everything else here is *proposed* unless marked decided.
+Status: **draft**. Stack-dependent. Adopted: C++23, CMake, Tracktion Engine on JUCE as a runtime
+playback engine, Qt 6 Quick for the interface, and LINA owning its own document. Everything else
+here is *proposed* unless marked adopted.
 
 Evidence referred to below comes from throwaway spikes and a source-level fit check of docs 03 to
 10 against Tracktion Engine v3.2.0. The spikes were deleted once their measurements were recorded;
 the sources of the two C++ spikes remain in git history at commit `389c082` under `spike/`.
 
-Engine version, decided 2026-11-13: Tracktion Engine release tag v3.2.0, which pins JUCE 8.0.6.
+Engine version (adopted): Tracktion Engine release tag v3.2.0, which pins JUCE 8.0.6.
 This is what every spike and the fit check used. Its `develop` branch (JUCE 9, unreleased) is not
 used; LINA moves when a new release is tagged.
 
@@ -25,7 +25,7 @@ engine state (playhead, slot states, meters) ◄──────────�
         read by the interface every frame; never written into the document
 ```
 
-Why (decided 2026-11-13): the engine stores positions as floating-point seconds and beats, has
+Why (adopted): the engine stores positions as floating-point seconds and beats, has
 its own file format with user names and timestamps, and gives notes no stored identity. Docs 04
 and 10 require the opposite.
 
@@ -90,13 +90,13 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 
 1. **Musical time** is a 64-bit integer count of ticks, 15,120 per quarter note. That number
    divides evenly by 16, 20, 24 and 28, which covers straight, quintuplet, triplet and septuplet
-   subdivisions down to 1/64 notes (doc 04). Decided 2026-11-13.
+   subdivisions down to 1/64 notes (doc 04). Adopted.
 2. **Identities** are 64-bit integers taken from a counter stored in the document, never reused
    and never random, so tests and saves are deterministic (doc 10).
-3. **Commands** are plain values (`MoveClip`, `SetProjectProperty` with a tempo, ...). `apply` is the only way to change
-   the document. Each command yields its inverse; undo applies inverses. One user gesture is one
-   transaction of one or more commands (doc 12). Decided 2026-11-13: undo by inverse commands,
-   not by keeping earlier versions of the document. Tests check, for generated command
+3. **Commands** are plain values (`MoveClip`, `SetProjectProperty` with a tempo, ...). `apply` is
+   the only way to change the document. Each command yields its inverse; undo applies inverses. One
+   user gesture is one transaction of one or more commands (doc 12). Adopted: undo by inverse
+   commands, not by keeping earlier versions of the document. Tests check, for generated command
    sequences, that applying a command and then its inverse restores the document exactly.
 4. **Rules of the model are enforced in `apply`:** clips on a track never overlap, same-pitch
    notes never overlap, every track has one slot per scene (docs 03, 06, 08). The engine is
@@ -127,10 +127,10 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
    generated command sequences.
 4. Tracktion's own undo manager and file saving are not used.
 5. Policies the engine leaves to the application live here. LINA plays and launches every clip
-   itself, MIDI and audio (decided 2026-12-06; "The projection as built", 3, 6 and 10), and
-   Tracktion's launch handles are not used: one clip per track, scene launch with empty slots
-   stopping, "stop all", the relaunch set, launch boundaries computed in ticks, rounding record
-   length to quantisation, return-track and send bookkeeping, exclusive solo.
+   itself, MIDI and audio (adopted; "The projection as built", 3, 6 and 10), and Tracktion's launch
+   handles are not used: one clip per track, scene launch with empty slots stopping, "stop all", the
+   relaunch set, launch boundaries computed in ticks, rounding record length to quantisation,
+   return-track and send bookkeeping, exclusive solo.
 6. **What flows back, and how:**
    - *Engine state* (playhead, slot states, meters, dropout count, total compensated delay) is
      published as snapshots and atomics that the interface polls once per frame.
@@ -139,7 +139,7 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 
 ## Engine bring-up (`lina_engine`, `lina_bridge`)
 
-Built 2026-11-19, ahead of the projection.
+Built ahead of the projection.
 
 1. **No device, driven by hand.** Tests open a manual device and ask for a number of frames.
    The engine runs Tracktion's playback graph on the calling thread and returns the audio. The
@@ -165,8 +165,7 @@ Built 2026-11-19, ahead of the projection.
 6. **Event loop.** The bridge registers JUCE's file descriptors with Qt's event loop, so one
    loop serves both. File descriptors registered from other threads are tolerated, not
    supported.
-7. **Known departures from the docs.** The own render path and the wait below were accepted
-   on 2026-11-21.
+7. **Known departures from the docs.** The own render path and the wait below are accepted.
    - Creating Tracktion's playback context waits about 0.2 seconds of wall-clock time when the
      device is driven by hand. It is created once per engine, so each engine test pays it once.
      With a sound device of the system the context is made, and the wait paid, at the first
@@ -175,7 +174,7 @@ Built 2026-11-19, ahead of the projection.
      a recording is prepared.
    - Edits built by hand in tests, without the projection, still get Tracktion's own note
      timing: every note ends 0.0001 seconds early.
-8. **A sound device of the system.** Built 2026-12-06. The engine lists the machine's output
+8. **A sound device of the system.** The engine lists the machine's output
    devices, opens one at the nearest sample rate and block size it offers (a tie goes to the
    larger) and reports what it obtained. At most one device is open: opening the system
    device or the manual one closes the other. Tracktion sees the same hosted device for both
@@ -189,7 +188,7 @@ Built 2026-11-19, ahead of the projection.
      JUCE's own default is not used: its list shows descriptions only, falls back to the first
      entry when `default` is missing, and on the reference machine `sysdefault`, which goes
      straight to the card, is described as "Default Audio Device". LINA therefore reads ALSA's
-     name hints itself (libasound, approved 2026-12-06) to find the description of `default`.
+     name hints itself (libasound, an approved dependency) to find the description of `default`.
    - **Order of opening.** The playback context is made before the device's thread is
      attached. Tracktion v3.2.0 has a race in its hosted MIDI input: the device thread walks
      the list of input instances under one lock while making a playback context adds to it
@@ -213,14 +212,13 @@ Built 2026-11-19, ahead of the projection.
 
 ## The projection as built
 
-Built 2026-11-22; audio clips by LINA's own player and the session added 2026-12-07. Scope so far:
-tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's own
+Scope: tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's own
 sequencer, audio clips by its own audio player), launching, scenes, stop and back to arrangement,
-volume, pan, mute, solo, sends and returns, and devices: hosted VST3 and LV2 plugins since
-2026-12-24 (item 11). The time signature is not projected: nothing in the engine needs it, so
-Tracktion's stays at 4/4 and hosted plugins that read the host's bar position see 4/4. Not projected
-yet: automation, controller data, the loop range and start marker, arm, monitoring and inputs.
-Change sets that touch those are ignored safely.
+volume, pan, mute, solo, sends and returns, and devices: hosted VST3 and LV2 plugins (item 11). The
+time signature is not projected: nothing in the engine needs it, so Tracktion's stays at 4/4 and
+hosted plugins that read the host's bar position see 4/4. Not projected yet: automation, controller
+data, the loop range and start marker, arm, monitoring and inputs. Change sets that touch those are
+ignored safely.
 
 1. **One entry point.** The application hands the engine a whole project once, and after that
    each change set together with the document after the change. While a device is open the
@@ -256,8 +254,8 @@ Change sets that touch those are ignored safely.
    unity gain at centre (+3.01 dB hard to one side). Both are applied by a plugin of LINA's
    own with a 5 millisecond ramp counted in frames; Tracktion's volume and pan plugin is not
    used. Sends are after the fader.
-6. **LINA plays audio clips itself.** Decided 2026-12-06: Tracktion's clip launcher plays the
-   arrangement and the slot together for up to about 100 ms when a slot clip takes over, adds
+6. **LINA plays audio clips itself** (adopted). Tracktion's clip launcher plays the arrangement
+   and the slot together for up to about 100 ms when a slot clip takes over, adds
    fades of its own, keeps its own timing and cannot repitch. Audio clips do not become
    Tracktion clips. An audio player plugin of LINA's own sits on every audio track, first but
    for the session's cue plugin (item 10). On
@@ -324,7 +322,7 @@ Change sets that touch those are ignored safely.
     exports ignore the session (doc 06, "Export", 2). A track made after a request was posted
     (an undo, a project set anew) never takes it. While stopped, the silent output runs one
     block after a stop so that the slot states show it; otherwise nothing runs while stopped.
-11. **Hosted plugins.** Built 2026-12-24 (doc 15). The application hands the engine the plugin
+11. **Hosted plugins** (doc 15). The application hands the engine the plugin
     catalog from the scan cache, and later from each scan, and a state loader that reads state
     files from the project folder. One device binding in the registry makes every hosted device:
     a LINA subclass of Tracktion's external plugin that hands the device's parameter values over
@@ -358,7 +356,7 @@ Change sets that touch those are ignored safely.
 
 ### The shell as built
 
-Built 2026-11-23: main window, session and arrangement panes (placeholders until their views
+Built: main window, session and arrangement panes (placeholders until their views
 are built), focus, the command registry and command list, undo and redo naming, the transport
 bar, the help area, notices and questions, light and dark.
 
@@ -398,12 +396,11 @@ bar, the help area, notices and questions, light and dark.
 
 1. How a recovery copy is taken without stalling the main thread on a large project.
 2. Editing while playing misses doc 11's response targets on a large project, because
-   Tracktion rebuilds its whole graph per edit ("The projection as built", 8). Decided
-   2026-11-22: LINA plays MIDI clips itself, through a sequencer of its own on every MIDI
-   track, and Tracktion keeps audio clips, the mixer and plugins. Built the same day ("The
-   projection as built", 3, 4 and 8): a note or MIDI clip edit costs under 0.2 ms and rebuilds
-   nothing. Decided 2026-12-06 and built 2026-12-07: LINA plays audio clips too ("The
-   projection as built", 6), so an audio clip edit costs about 0.03 ms and rebuilds nothing.
+   Tracktion rebuilds its whole graph per edit ("The projection as built", 8). Adopted and
+   built: LINA plays MIDI clips itself, through a sequencer of its own on every MIDI track ("The
+   projection as built", 3, 4 and 8), so a note or MIDI clip edit costs under 0.2 ms and
+   rebuilds nothing. LINA plays audio clips too ("The projection as built", 6), so an audio clip
+   edit costs about 0.03 ms and rebuilds nothing. Tracktion keeps the mixer and plugins.
    A tempo change still rebuilds Tracktion's graph (about 55 ms at that size). Every clip is
    launched by LINA, not through Tracktion's launch handles.
 3. The model finds objects by scanning and has no index by identity. Its cost on the large
@@ -413,4 +410,4 @@ bar, the help area, notices and questions, light and dark.
    threads table gives them to workers, and the silent output runs Tracktion's graph from a
    10 ms timer on the main thread. Both are to move before a large project is opened in the
    application. (The calls that open a sound device of the system and report the playhead,
-   asked for here earlier, were built on 2026-12-06: engine bring-up, items 8 and 9.)
+   asked for here earlier, are built: engine bring-up, items 8 and 9.)

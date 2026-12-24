@@ -1,10 +1,10 @@
 # 12 Interaction principles
 
-Status: **draft**. These are the rules every part of the interface follows. They say nothing about
-what LINA looks like; the visual design is original work done separately (doc 01). The audience
-is Linux musicians who have not used Live (doc 02), so nothing here assumes habits from it.
-**(R1)** marks what the first release needs. Items marked *proposed* are suggestions waiting for a
-yes or no. All statements are `[own design]`.
+Status: **draft**. Stack-independent. These are the rules every part of the interface follows.
+They say nothing about what LINA looks like; the visual design is original work done separately
+(doc 01). The audience is Linux musicians who have not used Live (doc 02), so nothing here
+assumes habits from it. **(R1)** marks what the first release needs; *proposed* marks a
+suggestion not yet adopted. All statements are `[own design]`.
 
 ## Principles
 
@@ -25,9 +25,9 @@ yes or no. All statements are `[own design]`.
 
 - **(R1)** Every change to the project is undoable, including mixer moves and device changes.
   Changes made inside a third-party plugin's own window are captured once the plugin goes quiet
-  and become one undo step per gesture, named after the device (decided 2026-12-24, replacing the
-  exception of 2026-11-13; doc 15). An explicit save that finds a plugin's state changed without
-  the plugin saying so adds one undo step, "Plugin state".
+  and become one undo step per gesture, named after the device (doc 15). An explicit save that
+  finds a plugin's state changed without the plugin saying so adds one undo step, "Plugin
+  state".
 - **(R1)** One gesture is one undo step. Dragging a fader or a clip is a single step, however far
   it moved.
 - **(R1)** Undo does not touch things that are not part of the project's content: selection,
@@ -93,13 +93,13 @@ yes or no. All statements are `[own design]`.
 ## Layout
 
 1. **(R1)** The session and the arrangement can be visible together in the main window, so that
-   clips can be dragged directly from one to the other. Decided 2026-11-13.
+   clips can be dragged directly from one to the other.
 2. **(R1)** Either view can also be shown alone, using the whole area, for small screens and for
    focused work. *Proposed.*
 3. **(R1)** Both views show the same tracks in the same order, and a track selected in one is
    selected in the other.
 4. **(R1)** When both are visible they are stacked, one above the other, with a divider the user
-   can drag. Decided 2026-11-13. The session keeps tracks as columns and the arrangement keeps
+   can drag. The session keeps tracks as columns and the arrangement keeps
    them as rows.
 5. Where the clip editor, the device chain and the mixer sit is open question 1.
 
@@ -109,8 +109,8 @@ yes or no. All statements are `[own design]`.
    and the mixer go? A stacked pair already uses most of the window's height.
 2. The searchable command list in the first release: yes (proposed) or later?
 3. The fixed help area that explains whatever is under the pointer: yes (proposed) or later?
-4. The shell built on 2026-11-23 made provisional choices, to be confirmed when the session and
-   arrangement views are built (the owner deferred them then):
+4. The shell as built made provisional choices, to be confirmed when the session and
+   arrangement views are built:
    - The session is on top. The divider's position is not saved, because the view file has no
      field for it; the pane that has the keys is saved.
    - The command list (question 2) and the help area (question 3) are built as proposed. The

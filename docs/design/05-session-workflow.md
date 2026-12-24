@@ -1,8 +1,8 @@
 # 05 Session workflow
 
-Status: **draft**. Terms are from doc 03, timing rules from doc 04, source tags from doc 01.
-**(R1)** marks what the first release needs. Items marked *proposed* are suggestions waiting for a
-yes or no. Unless tagged otherwise, statements are `[own design]`: they describe the clip-launching
+Status: **draft**. Stack-independent. Terms from doc 03, timing rules from doc 04, source tags
+from doc 01. **(R1)** marks what the first release needs; *proposed* marks a suggestion not yet
+adopted. Unless tagged otherwise, statements are `[own design]`: they describe the clip-launching
 workflow common to several DAWs and hardware loopers, written for people who have not used it.
 
 ## What the session is for
@@ -64,7 +64,7 @@ Every slot shows which of these states it is in, at a glance and without relying
 4. **(R1)** A clip may override the project's launch quantisation with its own value.
 5. **(R1)** Changing a playing clip's loop range takes effect without stopping the clip. The clip
    keeps the boundary it was launched on, and its position is worked out again from there, so
-   what is heard may jump to the place the new loop range gives. Decided 2026-12-07.
+   what is heard may jump to the place the new loop range gives.
 
 ## Scenes
 
@@ -72,7 +72,7 @@ Every slot shows which of these states it is in, at a glance and without relying
    the project's launch quantisation. Per-clip overrides are ignored for scene launches so that
    the row starts together. *Proposed.*
 2. **(R1)** For tracks whose slot in that scene is empty, launching the scene stops the clip
-   currently playing on that track. A scene means "exactly this row". Decided 2026-11-13.
+   currently playing on that track. A scene means "exactly this row".
 3. **(R1)** After a scene is launched, the next scene becomes selected, so that repeatedly
    pressing one key walks down the rows. *Proposed.*
 4. Later: a scene may carry a tempo and time signature (doc 04).
@@ -89,7 +89,7 @@ Every slot shows which of these states it is in, at a glance and without relying
    suspended. It exists per track and for all tracks at once. Using it resumes arrangement
    playback at the current playhead position. It takes effect at once, not at a launch
    boundary, and notes of the arrangement already under the playhead sound from that moment, as
-   when playback starts inside a note (doc 08, "Playback", rule 3). Decided 2026-12-07.
+   when playback starts inside a note (doc 08, "Playback", rule 3).
 5. **(R1)** The interface always makes it plain which tracks are suspended. A newcomer who hears
    silence where they expect their arrangement must be able to see why.
 
@@ -98,14 +98,13 @@ Every slot shows which of these states it is in, at a glance and without relying
 1. **(R1)** Stopping the transport stops all session clips.
 2. **(R1)** LINA remembers which clips were playing when the transport stopped. Starting the
    transport again relaunches them from their start positions. "Stop all clips" clears that
-   memory. Decided 2026-12-06.
+   memory.
 3. **(R1)** What is remembered is the clip that was sounding. A launch still waiting for its
    boundary is dropped when the transport stops, and a clip whose stop was waiting is not
-   remembered. Decided 2026-12-07.
+   remembered.
 4. **(R1)** Stopping a track while the transport is stopped forgets the clip remembered for it.
-   Decided 2026-12-07.
 5. **(R1)** Exporting and rendering ignore the session (doc 06, "Export", rule 2): they neither
-   relaunch remembered clips nor change what is remembered. Decided 2026-12-07.
+   relaunch remembered clips nor change what is remembered.
 
 ## Editing in the session
 
@@ -118,7 +117,7 @@ Every slot shows which of these states it is in, at a glance and without relying
 5. **(R1)** Selecting a clip shows its contents in the clip editor (docs 07 and 08).
 6. **(R1)** Every one of these edits is undoable.
 7. **(R1)** Deleting a clip that is playing, or moving it to another slot, stops it at once; one
-   that is queued is dropped. Decided 2026-12-07.
+   that is queued is dropped.
 
 ## Recording into slots
 
@@ -141,11 +140,10 @@ Every slot shows which of these states it is in, at a glance and without relying
 
 - Follow actions (doc 03).
 - Capturing a session performance into the arrangement: recording which clips were launched and
-  when, as arrangement clips. Decided 2026-11-13: not in the first release; dragging clips
-  between the views is the bridge until then.
+  when, as arrangement clips. Not in the first release; dragging clips between the views is the
+  bridge until then.
 - Launching from hardware controllers.
 
 ## Open questions
 
-None open. Decided 2026-12-06: restarting the transport relaunches the clips that were playing
-("Transport stop and restart", rule 2).
+None open.

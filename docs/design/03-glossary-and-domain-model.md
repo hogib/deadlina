@@ -1,10 +1,10 @@
 # 03 Glossary and domain model
 
-Status: **draft**. The names "session" and "arrangement" were decided by the project owner on
-2026-11-13. Every other name is *proposed* until agreed. The audience has not used Live (doc 02),
-so concept terms are chosen to be self-explanatory or standard across DAWs. Names marked
-**(name open)** are placeholders. Device and tool names follow the silly-names rule in doc 01 and
-are not listed here.
+Status: **draft**. Stack-independent. The names "session" and "arrangement" are adopted; every
+other name is *proposed* until agreed. The audience has not used Live (doc 02), so concept terms
+are chosen to be self-explanatory or standard across DAWs. Names marked **(name open)** are
+placeholders. Device and tool names follow the silly-names rule in doc 01 and are not listed
+here.
 
 This doc defines what things are and how they contain each other. How they behave is specified in
 docs 04 to 09.

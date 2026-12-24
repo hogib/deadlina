@@ -1,17 +1,17 @@
 # 11 Non-functional requirements
 
-Status: **draft**. Every number in this doc is *proposed*: a starting point to argue with, not a
-measurement and not a promise the stack has been shown to keep. **(R1)** marks what the first
-release needs. All statements are `[own design]`.
+Status: **draft**. Stack-independent. Every number in this doc is *proposed*: a starting point to
+argue with, not a measurement and not a promise the stack has been shown to keep. **(R1)** marks
+what the first release needs. All statements are `[own design]`.
 
 ## Reference points
 
 Targets need something to be measured on.
 
-- **Reference machine** (decided 2026-11-13: the project owner's development machine): AMD
-  Ryzen 5 5600, 6 cores and 12 threads, 32 GB of memory, Arch Linux. Audio hardware present:
-  onboard HD-Audio and a USB audio interface (Burr-Brown USB Audio CODEC). The audio targets are
-  measured on the USB interface.
+- **Reference machine** (the maintainer's development machine): AMD Ryzen 5 5600, 6 cores and
+  12 threads, 32 GB of memory, Arch Linux. Audio hardware present: onboard HD-Audio and a USB
+  audio interface (Burr-Brown USB Audio CODEC). The audio targets are measured on the USB
+  interface.
 - This machine is faster than what many first-release users will have. Targets met here say
   nothing about a four-core laptop with 8 GB; a second, weaker reference machine should be added
   once one is available to test on.

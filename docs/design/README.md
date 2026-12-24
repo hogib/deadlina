@@ -23,9 +23,13 @@ A doc marked stack-independent must not name a language, framework or library.
 | 16 | [Project file format: encoding](16-project-file-format-encoding.md) | Project folder layout, canonical JSON, migrations, save sequence | no | draft |
 | 17 | [Built-in devices](17-built-in-devices.md) | The GRAVE suite: how it is delivered, rules every device follows, the devices by tier | yes | draft |
 | 18 | [Toxins](18-toxins-wavetable-synthesiser.md) | GRAVE's flagship wavetable synthesiser: reference product, rules, phases, phase A in detail, methods, delivery plan | yes | draft |
+| – | [Decision log](decisions.md) | When each decision and approval was made, what it superseded, and implementation milestones | no | draft |
 
-Stack, decided 2026-11-13: C++23, CMake, Tracktion Engine on JUCE as a runtime playback engine,
-Qt 6 Quick for the interface. LINA owns its document; see doc 13.
+Stack: C++23, CMake, Tracktion Engine on JUCE as a runtime playback engine, Qt 6 Quick for the
+interface. LINA owns its document; see doc 13.
+
+The numbered docs state the current rules only. The decision log records when each rule was
+adopted and what it replaced.
 
 Docs 04 to 09, 17 and 18 are behaviour specifications. Each statement in them records its source as
 required by the clean-room policy.

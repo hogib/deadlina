@@ -1,9 +1,9 @@
 # 06 Arrangement workflow
 
-Status: **draft**. Terms are from doc 03, timing rules from doc 04, source tags from doc 01.
-**(R1)** marks what the first release needs. Items marked *proposed* are suggestions waiting for a
-yes or no. Unless tagged otherwise, statements are `[own design]` and describe timeline editing
-as it is commonly done across DAWs.
+Status: **draft**. Stack-independent. Terms from doc 03, timing rules from doc 04, source tags
+from doc 01. **(R1)** marks what the first release needs; *proposed* marks a suggestion not yet
+adopted. Unless tagged otherwise, statements are `[own design]` and describe timeline editing as
+it is commonly done across DAWs.
 
 ## What the arrangement is for
 
@@ -38,7 +38,7 @@ play from left to right. It is also what gets exported.
 4. **(R1)** Extending the end of a clip whose loop switch is on repeats its loop range to fill
    the new length. *Proposed.*
 5. **(R1)** Every audio clip edge gets a very short automatic fade so that cuts do not click.
-   As built 2026-12-07: 2 ms in and out. An edit that changes a clip while it plays crossfades
+   As built: 2 ms in and out. An edit that changes a clip while it plays crossfades
    from the old clip to the new over the same 2 ms.
 6. **(R1)** Dropping an audio file on an audio track creates a clip at the drop position.
 7. **(R1)** An empty MIDI clip can be created over a selected time range on a MIDI track.
@@ -68,7 +68,7 @@ play from left to right. It is also what gets exported.
    overridden and offers a control to re-enable its automation. `[own design]`, following common
    DAW practice.
 5. **(R1)** Moving, splitting or deleting clips does not move automation. Automation stays with
-   the time, not with the clip. Decided 2026-11-13.
+   the time, not with the clip.
 6. Later: recording automation by moving controls during playback.
 7. Later: curved segments, and automation inside session clips.
 
@@ -98,7 +98,7 @@ play from left to right. It is also what gets exported.
    start to the end of the last clip plus a user-set tail for reverbs and delays to ring out.
 2. **(R1)** Export always renders the arrangement. Session clips, and any tracks currently
    suspended by them, do not change what is exported, and exporting does not change what the
-   session plays afterwards. Decided 2026-12-07.
+   session plays afterwards.
 3. **(R1)** Choices: file format (at least uncompressed WAV and lossless FLAC), sample rate, bit
    depth, with dithering applied when reducing bit depth.
 4. **(R1)** Export runs offline, as fast as the machine allows, and its result does not depend on
@@ -113,9 +113,9 @@ play from left to right. It is also what gets exported.
    only ever be as long as their content, with repetition done by duplicating?
 2. Are group tracks needed in the first release? They are in the glossary but not in the agreed
    first-release list.
-3. Decided 2026-11-21, to be moved into the rules above: removing a device or a return track
-   removes the automation that targets it in the same undo step, and undo brings both back; a
-   device moved to another track takes the automation of its parameters with it.
+3. Settled, to be moved into the rules above: removing a device or a return track removes the
+   automation that targets it in the same undo step, and undo brings both back; a device moved to
+   another track takes the automation of its parameters with it.
 4. Placing a clip over another "removes the covered part" (clip rules). The model's commands
    refuse an overlap; the trimming is composed by the caller in one undo step. Where that
    composing logic lives is not built yet.

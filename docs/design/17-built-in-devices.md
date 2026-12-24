@@ -1,16 +1,14 @@
 # 17 Built-in devices: the GRAVE suite
 
-Status: **draft**. Terms are from doc 03, device rules from doc 09, source tags from doc 01.
-**(R1)** marks what the first release needs. Items marked *proposed* are suggestions waiting for a
-yes or no. Statements are `[own design]` unless tagged otherwise. Decisions recorded here were made
-by the project owner on 2026-12-23.
+Status: **draft**. Stack-independent. Terms from doc 03, device rules from doc 09, source tags
+from doc 01. **(R1)** marks what the first release needs; *proposed* marks a suggestion not yet
+adopted. Statements are `[own design]` unless tagged otherwise.
 
 ## What the suite is for
 
 LINA ships its own instruments and effects, so that a new project makes sound without the user
 first finding and installing plugins, and so that the devices a clip-launching workflow relies on
-are always there. The suite is called **GRAVE** ("GRAVE Renders Audio Via Effects"). This replaces
-the decision of 2026-11-13 that the first release has no built-in devices (doc 02).
+are always there. The suite is called **GRAVE** ("GRAVE Renders Audio Via Effects").
 
 ## How the suite is delivered
 
@@ -44,7 +42,7 @@ the decision of 2026-11-13 that the first release has no built-in devices (doc 0
 7. **(R1)** Each device has factory presets. Every preset is LINA's own: no preset content,
    parameter layout or factory sound is carried over from another product (doc 01).
 8. Each device gets a silly name under doc 01's rules, proposed with candidates and picked by the
-   project owner. The suite name is GRAVE; the flagship synthesiser is Toxins (doc 18); the other
+   maintainer. The suite name is GRAVE; the flagship synthesiser is Toxins (doc 18); the other
    device names are open.
 
 ## The devices
@@ -55,7 +53,7 @@ Tier 1 ships in the first release. Tiers 2 and 3 follow it, in that order *propo
 
 1. **Toxins, phase A**: the first stage of GRAVE's flagship wavetable synthesiser (doc 18), which
    also covers classic subtractive sounds. It is the instrument a new MIDI track starts with
-   *proposed*. Decided 2026-12-23: no separate subtractive synthesiser is built.
+   *proposed*. No separate subtractive synthesiser is built.
 2. **A sample instrument and drum pads**: plays one sample across the keyboard, or one sample per
    pad for drums, with per-pad volume, pan, pitch and choke groups.
 3. **An equaliser**: eight bands, each a shelf, peak or cut filter.

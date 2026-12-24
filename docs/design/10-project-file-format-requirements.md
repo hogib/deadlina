@@ -1,9 +1,8 @@
 # 10 Project file format: requirements
 
-Status: **draft**. This doc states what the saved form of a project must guarantee. How it is
-encoded on disk is doc 16, which waits for the stack decision. **(R1)** marks what the first
-release needs. Items marked *proposed* are suggestions waiting for a yes or no. All statements
-are `[own design]`.
+Status: **draft**. Stack-independent. This doc states what the saved form of a project must
+guarantee. How it is encoded on disk is doc 16. **(R1)** marks what the first release needs;
+*proposed* marks a suggestion not yet adopted. All statements are `[own design]`.
 
 ## What a saved project consists of
 
@@ -12,7 +11,7 @@ are `[own design]`.
 2. **(R1)** Cached data can be deleted at any time without losing anything; LINA recomputes it.
 3. **(R1)** Audio files the user imports are copied into the project folder by default, so a
    project folder is complete without the user doing anything. A setting turns copying off, and
-   files are then referenced where they already are. Decided 2026-11-13.
+   files are then referenced where they already are.
 4. **(R1)** Importing the same file twice into one project stores it once.
 5. **(R1)** For projects that do contain outside references, a "collect files into project"
    command copies every referenced file into the project folder and updates the references.
@@ -62,7 +61,6 @@ are `[own design]`.
 
 1. **(R1)** The project document is text that a person can read and that a version control
    system can compare meaningfully: one property per line where practical, stable ordering.
-   Decided 2026-11-13.
 2. **(R1)** A plugin's saved state is opaque data from the plugin and is the one exception. It is
    kept out of the text document, in a file of its own inside the project folder that the
    document refers to (doc 16). The document itself holds the plugin's format, identifier, name,

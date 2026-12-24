@@ -1,8 +1,8 @@
 # 08 MIDI clips and note editing
 
-Status: **draft**. Terms are from doc 03, timing rules from doc 04, source tags from doc 01.
-**(R1)** marks what the first release needs. Items marked *proposed* are suggestions waiting for a
-yes or no. Statements are `[own design]` unless tagged otherwise; the MIDI value ranges are from
+Status: **draft**. Stack-independent. Terms from doc 03, timing rules from doc 04, source tags
+from doc 01. **(R1)** marks what the first release needs; *proposed* marks a suggestion not yet
+adopted. Statements are `[own design]` unless tagged otherwise; the MIDI value ranges are from
 the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
 
 ## The note model
@@ -37,28 +37,27 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
    end sounds until that boundary and is cut there. The stored note keeps its full length.
 3. **(R1)** When playback begins in the middle of a note, the note sounds from that point for
    the rest of its length, so that a long held note or pad is not silent just because play
-   started after its beginning. Decided 2026-11-13. It starts on the exact first frame played.
-   Decided 2026-11-22.
+   started after its beginning. It starts on the exact first frame played.
 4. **(R1)** When a clip stops, held sustain pedal and pitch bend are returned to rest so that the
    next clip does not inherit them.
 5. **(R1)** Note timing is sample-accurate within the audio buffer; notes are not rounded to
    buffer boundaries.
 6. **(R1)** A note that starts before the clip's content start, or before the loop start once the
    loop has wrapped, does not sound, even where its end lies in the played part. Rule 3 applies
-   only to notes the clip would have played had playback begun at its content start. Decided
-   2026-11-22 to follow Live. `[public: unverified]` (user forum reports, not the manual)
-7. **(R1)** Splitting a clip does not split the notes that cross the cut: in the second clip such
-   a note starts before the content start and does not sound (rule 6). Splitting notes is a
-   separate command of the note editor. Decided 2026-11-22 to follow Live; Live's manual
-   describes a separate note-splitting command, and user reports describe the clip split.
+   only to notes the clip would have played had playback begun at its content start. This
+   follows Live. `[public: unverified]` (user forum reports, not the manual)
+7. **(R1)** Splitting a clip does not split the notes that cross the cut: in the second clip such a
+   note starts before the content start and does not sound (rule 6). Splitting notes is a separate
+   command of the note editor. This follows Live; Live's manual describes a separate note-splitting
+   command, and user reports describe the clip split.
    `[manual]` for the separate command, `[public: unverified]` for the clip split
 8. **(R1)** Notes carry no MIDI channel. Every note is sent to the track's instrument on channel 1.
-   Decided 2026-11-22 for the first release; multi-channel setups need another mechanism later.
+   This holds for the first release; multi-channel setups need another mechanism later.
 9. **(R1)** An edit made while playing does not start a note that already covers the playhead:
    a note drawn under the playhead, or a clip moved so that it covers the playhead, sounds from
    the note's next start. Rule 3 still applies when playback itself begins in the middle of a
    note. Dragging a clip across the playhead makes many small moves, and starting notes on
-   each would make blips. Decided 2026-11-22. `[own design]`
+   each would make blips. `[own design]`
 
 ## The note editor (piano roll)
 
@@ -92,7 +91,7 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
 
 1. **(R1)** A "quantise" command moves the start of every selected note (or of every note in the
    clip when nothing is selected) to the nearest line of a chosen grid value. Note lengths are
-   kept; rule 4 of the note model resolves any overlaps that result. Decided 2026-11-13.
+   kept; rule 4 of the note model resolves any overlaps that result.
 2. **(R1)** The grid value defaults to the editor's current snap value and can be chosen in the
    command.
 3. Later: partial strength, quantising note ends, swing.
@@ -108,4 +107,4 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
    existing note material.
 2. Live lets the user turn chasing of notes (rule 3) off. Should LINA offer that switch? `[manual]`
 3. Rules 6 and 7 of "Playback" rest on user reports of Live's behaviour; check them against
-   Live itself if the owner has a copy (doc 01, open question 1 on observation).
+   Live itself if the maintainer has a copy of Live (doc 01, open question 1 on observation).

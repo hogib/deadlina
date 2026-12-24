@@ -1,7 +1,7 @@
 # 02 Vision and scope
 
-Status: **draft**. Decisions recorded here were made by the project owner on 2026-11-13 unless a
-line is marked *proposed*, which means it is a suggestion waiting for a yes or no.
+Status: **draft**. Stack-independent. Everything here is adopted except lines marked
+*proposed*, which are suggestions not yet adopted.
 
 ## What LINA is
 
@@ -35,10 +35,9 @@ The smallest thing that counts as LINA:
 - A basic arrangement: clips on a timeline, with the usual move, trim, split and duplicate.
 - A mixer: volume, pan, mute, solo, sends and return tracks, a master.
 - Hosting of third-party plugins as instruments and effects.
-- A core set of built-in instruments and effects, tier 1 of the GRAVE suite (doc 17). Decided
-  2026-12-23, replacing the decision of 2026-11-13 that the first release has none.
+- A core set of built-in instruments and effects, tier 1 of the GRAVE suite (doc 17).
 
-Also in the first release (confirmed 2026-11-13):
+Also in the first release:
 
 - Recording audio and MIDI into clip slots and into the arrangement.
 - Saving and loading projects, with the format guarantees of doc 10.

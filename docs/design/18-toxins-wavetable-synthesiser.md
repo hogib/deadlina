@@ -1,9 +1,8 @@
 # 18 Toxins: the flagship wavetable synthesiser
 
-Status: **draft**. Terms are from doc 03, device rules from doc 17, source tags and the rules for
-reference products from doc 01. **(R1)** marks what the first release needs. Items marked
-*proposed* are suggestions waiting for a yes or no. Decisions recorded here were made by the
-project owner on 2026-12-23 and 2026-12-24.
+Status: **draft**. Stack-independent. Terms from doc 03, device rules from doc 17, source tags
+and the rules for reference products from doc 01. **(R1)** marks what the first release needs;
+*proposed* marks a suggestion not yet adopted.
 
 ## What Toxins is
 
@@ -32,7 +31,7 @@ same structure `[public: Truss 2025]` `[public: Kirn 2025]`.
    manual and marketing for facts about what it offers (restated in our own words), independent
    public material, and DSP literature for how to build it.
 2. Every statement carries a source tag. The feature lists below were first drafted from an AI
-   assistant's recall and tagged `[public: unverified]`. Stage 0 (2026-12-24) checked them
+   assistant's recall and tagged `[public: unverified]`. Stage 0 checked them
    against the sources listed under "Sources" at the end of this doc; a statement that could not
    be checked keeps the `[public: unverified]` tag (doc 01, "Use of AI assistants").
 3. Where Toxins deliberately does something differently, the statement says so and is tagged
@@ -50,7 +49,7 @@ same structure `[public: Truss 2025]` `[public: Kirn 2025]`.
 
 Toxins follows every rule of doc 17 ("Rules every device follows"), and also:
 
-1. **(R1)** No audible aliasing. Decided 2026-12-24. At 48 kHz, for any note up to the top of
+1. **(R1)** No audible aliasing. At 48 kHz, for any note up to the top of
    the 88-key range, any frame, any wavetable position and any shaping warp (sync, pinch, lean,
    squeeze, mirror, flip), every aliased component of an oscillator's output that lands between
    20 Hz and 20 kHz stays at least 90 dB below the output's strongest component. With a
@@ -60,14 +59,13 @@ Toxins follows every rule of doc 17 ("Rules every device follows"), and also:
    off, the spectrum taken over at least one second.
 2. **(R1)** Modulation is applied smoothly at audio rate: a modulated parameter never steps
    audibly, however fast the source.
-3. **(R1)** Processing budget. Decided 2026-12-24. Playing the benchmark patch ("Phase A in
+3. **(R1)** Processing budget. Playing the benchmark patch ("Phase A in
    detail", "Benchmark patch") on the reference machine at 48 kHz with 256-frame blocks
    (doc 11), Toxins takes at most a quarter of one core with no warp or with shaping warps only,
    and at most half a core with a cross-modulation warp active.
 4. **(R1)** Wavetables in the common WAV layout other synthesisers write, with fixed-size frames
    and the frame-size marker chunk that public sources describe (the vendor's own and independent
-   ones, doc 01), can be imported, as can any WAV file cut into frames. Decided 2026-12-23; sources
-   widened 2026-12-24.
+   ones, doc 01), can be imported, as can any WAV file cut into frames.
 5. **(R1)** Every factory wavetable and preset is LINA's own (doc 17 rule 7).
 
 ## Phases
@@ -87,11 +85,9 @@ product offers that capability; how Toxins provides it is in "Phase A in detail"
    white, pink and brown noise, a stereo spread and a tone control `[manual: UG pp.129-130]`. The
    reference's noise oscillator is a sample player with its own pitch `[manual: UG pp.128-132]`;
    Toxins' phase A noise is generated, has no pitch, and sample noise is phase B `[own design]`.
-   Decided 2026-12-24.
-4. One warp mode at a time on each wavetable oscillator `[own design]`, ten modes (decided
-   2026-12-24): sync with adjustable
-   softness, symmetric and asymmetric bend, pulse-width squeeze, mirror, polarity flip, and
-   frequency, phase, amplitude and ring modulation from the other oscillator, the sub or the
+4. One warp mode at a time on each wavetable oscillator `[own design]`, ten modes: sync with
+   adjustable softness, symmetric and asymmetric bend, pulse-width squeeze, mirror, polarity flip,
+   and frequency, phase, amplitude and ring modulation from the other oscillator, the sub or the
    noise `[manual: UG pp.50-56]`. The reference offers two warp slots per oscillator
    `[manual: UG p.48]` `[manual: WN p.7]`.
 5. Unison of up to 16 voices per oscillator `[manual: UG p.45]` with detune amount and range,
@@ -109,7 +105,7 @@ product offers that capability; how Toxins provides it is in "Phase A in detail"
 8. Four envelopes, the first fixed to amplitude, each with attack, hold, decay, sustain and
    release, curved segments, times in milliseconds or note values, and a per-envelope choice to
    retrigger under legato `[manual: UG pp.183-186]`.
-9. Eight LFOs `[own design]` (decided 2026-12-24) with drawable shapes, tempo-synced or free
+9. Eight LFOs `[own design]` with drawable shapes, tempo-synced or free
    rates with triplet and dotted values, free-running, retriggered and one-shot modes with a
    loop-back point, a choice of per-voice or shared, start phase, delay, fade-in and smoothing
    `[manual: UG pp.188-193]`. The reference has up to ten `[manual: UG p.188]`.
@@ -146,7 +142,7 @@ product offers that capability; how Toxins provides it is in "Phase A in detail"
 5. Ten LFOs, as in the reference `[manual: UG p.188]`, with path, chaotic (two attractor types)
    and sample-and-hold LFO types `[manual: UG p.191]`, and modulation of individual LFO points
    `[manual: UG pp.198-200]`. An envelope follower `[own design]`, though the reference manual
-   describes none; kept in phase B, decided 2026-12-24.
+   describes none; it stays in phase B.
 6. Oscillators and filters as audio-rate modulation sources `[manual: UG pp.208, 210]`.
 7. Per-voice character: a short per-voice step sequence of modulation values and per-voice
    random offsets of pan, detune, cutoff and envelope times `[manual: UG pp.316-318]`; global
@@ -378,9 +374,9 @@ source `[manual: UG pp.49-56]`. Unless stated, the amount runs 0 to 1 and 0 mean
 
 ### LFOs
 
-1. Eight LFOs `[own design]`, decided 2026-12-24; the reference has up to ten
-   `[manual: UG p.188]`. Each outputs a shape value from 0 to 1; the matrix decides whether
-   it acts one-sided or around a centre (see "Modulation matrix") `[own design]`.
+1. Eight LFOs `[own design]`; the reference has up to ten `[manual: UG p.188]`. Each outputs a shape
+   value from 0 to 1; the matrix decides whether it acts one-sided or around a centre (see
+   "Modulation matrix") `[own design]`.
 2. **Shape**: a drawn curve of up to 64 points over one cycle, each segment straight, curved or
    held, with a grid for snapping and step drawing `[manual: UG pp.189-192]` `[own design]`.
    Toxins ships its own preset shapes (sine, triangle, ramps, square, steps) `[own design]`.
@@ -409,9 +405,8 @@ source `[manual: UG pp.49-56]`. Unless stated, the amount runs 0 to 1 and 0 mean
 3. Also available `[manual: UG pp.210-211]`: release velocity, modulation wheel, pitch bend
    (centred), channel aftertouch, polyphonic aftertouch, two independent random values per note,
    a value that alternates between 0 and 1 on successive notes, and a constant.
-4. **Pitch bend range**: up and down set separately, 0 to 48 semitones, default 2
-   `[own design]`, decided 2026-12-24; the reference manual gives no range outside per-note
-   expression.
+4. **Pitch bend range**: up and down set separately, 0 to 48 semitones, default 2 `[own design]`;
+   the reference manual gives no range outside per-note expression.
 5. The sustain pedal holds released notes until the pedal is lifted `[own design]`.
 
 ### Modulation matrix
@@ -453,9 +448,9 @@ source `[manual: UG pp.49-56]`. Unless stated, the amount runs 0 to 1 and 0 mean
    `[manual: UG p.217]`.
 5. **Mono**: one note sounds; a new note re-pitches the sounding voice `[manual: UG p.216]`.
    Releasing it returns to the most recent note still held `[own design]`.
-6. **Legato** (mono only): overlapping notes do not restart envelopes and LFOs
-   `[manual: UG p.216]`. The reference also gives legato an effect in poly mode
-   `[manual: UG p.216]`; Toxins does not in phase A `[own design]`. Decided 2026-12-24.
+6. **Legato** (mono only): overlapping notes do not restart envelopes and LFOs `[manual: UG p.216]`.
+   The reference also gives legato an effect in poly mode `[manual: UG p.216]`; Toxins does not in
+   phase A `[own design]`.
 7. **Glide time**: 0 to 10 s `[manual: UG p.218]` `[own design]`. **Glide curve**: −1 to +1;
    positive leaves the old pitch quickly and slows into the new, negative the reverse
    `[manual: UG p.218]`. **Glide from silence**: when on, a note glides from the last pitch even
@@ -488,8 +483,8 @@ source `[manual: UG pp.49-56]`. Unless stated, the amount runs 0 to 1 and 0 mean
 
 1. Toxins plays frames of 2048 samples `[manual: UG p.38]`; a wavetable of other frame size is
    resampled to 2048 on import `[own design]`.
-2. **The common WAV layout**. Decided 2026-12-24 that the vendor's own public description may
-   be used (doc 01, "Other reference products").
+2. **The common WAV layout**. The vendor's own public description may be used (doc 01, "Other
+   reference products").
    - The file is an ordinary RIFF WAVE file: a sequence of chunks, each a four-character
      identifier, a four-byte little-endian length, the data, and a pad byte when the length is
      odd; a `fmt ` chunk describes the samples and a `data` chunk holds them
@@ -528,9 +523,9 @@ source `[manual: UG pp.49-56]`. Unless stated, the amount runs 0 to 1 and 0 mean
      readers assume `[public: Synthstrom 2022]`).
    - The frame count is the sample count divided by the frame length; a trailing partial frame is
      dropped, and frames beyond 256 are dropped with a notice.
-   - 8-, 16-, 24- and 32-bit integer and 32-bit float data at any sample rate are accepted. A
-     stereo file is mixed to mono `[own design]`, decided 2026-12-24; the reference splits
-     channels between oscillators instead `[manual: UG p.291]`.
+   - 8-, 16-, 24- and 32-bit integer and 32-bit float data at any sample rate are accepted. A stereo
+     file is mixed to mono `[own design]`; the reference splits channels between oscillators instead
+     `[manual: UG p.291]`.
    - When Toxins writes wavetables (with the editor, phase B), it writes the `clm ` chunk in
      this layout with its own name in the free text and flag 2 left at 0, as the vendor asks
      `[public: Duda 2018]`.
@@ -555,7 +550,7 @@ effects global `[manual: UG p.159]`.
 
 ### Benchmark patch
 
-The patch rule 3 is measured with. Decided 2026-12-24; every setting is `[own design]`.
+The patch rule 3 is measured with. Every setting is `[own design]`.
 
 1. **Notes**: eight notes held together, C2, G2, C3, E3, G3, B3, D4 and G4, velocity 100,
    all started on the same sample and held for 11 s.
@@ -742,7 +737,7 @@ literature each method rests on.
 
 1. **Stage 0, the spec.** Verify the phase A list against permitted sources, fill in the detail
    (ranges, defaults, curves, warp formulas from DSP literature), and record the result here for
-   the owner to review. Drafted 2026-12-24; awaiting review.
+   the maintainer to review. Drafted; awaiting review.
 2. **Stage 1, the phase A sound engine**, on GRAVE's framework (doc 17), tested by offline render
    against the rules above.
 3. **Stage 2, the phase A panel** inside LINA.
@@ -758,11 +753,6 @@ literature each method rests on.
    observation alone.
 2. **Factory presets.** Who designs the preset library? Generated patches cover the basics; a
    library worthy of a flagship needs a sound designer.
-
-Decided 2026-12-24 and recorded above: rules 1 and 3 with their numbers and the benchmark
-patch; eight LFOs in phase A; the `clm ` layout from the vendor's public description; generated
-noise without pitch, ten warp modes, stereo wavetables mixed to mono, legato only in mono mode,
-a default bend range of 2 semitones, and the envelope follower in phase B.
 
 ## Sources
 

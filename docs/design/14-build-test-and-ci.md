@@ -1,60 +1,59 @@
 # 14 Build, test and CI
 
 Status: **draft**. Stack-dependent. This doc turns the testing and maintainability rules in
-`CLAUDE.md` into concrete tooling. Items are *proposed* unless marked decided.
+`CLAUDE.md` into concrete tooling. Items are *proposed* unless marked adopted.
 
 ## Toolchain
 
 | Item | Choice | Note |
 |---|---|---|
-| Language | C++23 (decided) | Headers, not modules. Qt's `moc` handles module units only from Qt 6.13 with CMake 4.5, and not yet with GCC. Revisit then. |
-| Build system | CMake with Ninja (decided) | JUCE and Tracktion Engine support nothing else. |
+| Language | C++23 (adopted) | Headers, not modules. Qt's `moc` handles module units only from Qt 6.13 with CMake 4.5, and not yet with GCC. Revisit then. |
+| Build system | CMake with Ninja (adopted) | JUCE and Tracktion Engine support nothing else. |
 | Presets | `CMakePresets.json` | One preset per configuration below, so that local runs and CI use the same commands. |
 | Compilers | GCC and Clang, both required to build cleanly | Verified 2026-11-18 with GCC 16.2 and Clang 23.1: the whole stack builds at C++23 on both, with the two workarounds listed under "Dependencies". Clang uses libstdc++, to stay compatible with the system's Qt. |
-| Formatting | `clang-format`, LLVM style (decided) | Checked in CI. |
+| Formatting | `clang-format`, LLVM style (adopted) | Checked in CI. |
 | Static analysis | `clang-tidy` with a checked-in `.clang-tidy` | Our targets only. |
 
 ## Dependencies
 
 | Dependency | How it is obtained | Status |
 |---|---|---|
-| Tracktion Engine v3.2.0, with JUCE 8.0.6 as its submodule | Git submodule pinned to the release tag | Decided 2026-11-13 |
-| Qt 6.12 LTS (Core, Gui, Qml, Quick, QuickControls2, QuickTest) | System packages | Decided as a dependency |
+| Tracktion Engine v3.2.0, with JUCE 8.0.6 as its submodule | Git submodule pinned to the release tag | Adopted |
+| Qt 6.12 LTS (Core, Gui, Qml, Quick, QuickControls2, QuickTest) | System packages | Adopted as a dependency |
 | Catch2 | System package if present, otherwise fetched by CMake at v3.16.1, pinned by commit | Approved in `CLAUDE.md` |
-| nlohmann/json | System package, 3.12 or newer; parsing only (doc 16) | Approved 2026-11-13 |
-| SoundTouch | Bundled with Tracktion Engine | Decided 2026-11-13 as the time-stretch backend. LINA calls its time-domain stretcher and its tempo detector directly, declared in the namespace the engine compiles them into |
-| libsamplerate (2-clause BSD) | Bundled with Tracktion Engine | Approved 2026-12-06 for direct use: `lina_media` converts the sample rate of imported files with it (doc 07) |
-| ALSA library (libasound) | System package; JUCE links it too | Approved 2026-12-06 for direct use: `lina_engine` reads ALSA's device name hints to find the shared default output (doc 13, "Engine bring-up", item 8) |
+| nlohmann/json | System package, 3.12 or newer; parsing only (doc 16) | Approved |
+| SoundTouch | Bundled with Tracktion Engine | Adopted as the time-stretch backend. LINA calls its time-domain stretcher and its tempo detector directly, declared in the namespace the engine compiles them into |
+| libsamplerate (2-clause BSD) | Bundled with Tracktion Engine | Approved for direct use: `lina_media` converts the sample rate of imported files with it (doc 07) |
+| ALSA library (libasound) | System package; JUCE links it too | Approved for direct use: `lina_engine` reads ALSA's device name hints to find the shared default output (doc 13, "Engine bring-up", item 8) |
 
 - JUCE and Tracktion compile once into a static library with their warnings silenced, and are
   included as system headers so that our warning flags do not fire on them.
 - No third-party source is patched (`CLAUDE.md`). Tracktion's vendored `nanorange.hpp` has a
   typo that GCC 14 and later reject; the workaround is the flag `-Wno-template-body` on the
   third-party target only.
-- **Clang workaround (decided 2026-11-18).** JUCE 8.0.6 has a
-  never-instantiated constructor template in `juce_AudioPluginInstance.h` whose body does not
-  compile. GCC accepts it; Clang 23 rejects it at every language level. Under Clang, every
-  translation unit that includes JUCE is therefore compiled with `-fdelayed-template-parsing`.
+- **Clang workaround (adopted).** JUCE 8.0.6 has a never-instantiated constructor template in
+  `juce_AudioPluginInstance.h` whose body does not compile. GCC accepts it; Clang 23 rejects it at
+  every language level. Under Clang, every translation unit that includes JUCE is therefore compiled
+  with `-fdelayed-template-parsing`.
   - Cost: in those files, Clang does not check the bodies of templates that are never
     instantiated, so Clang diagnostics, `clang-tidy` and coverage do not see them. GCC still
     does. `lina_model` and `lina_format` never include JUCE and are unaffected.
   - Risk: Clang deprecates this mode after C++20 and may remove it. The remaining ways out would
     be a JUCE version that fixes the header, or a patch, which the project rules forbid.
-- **UBSan workaround (decided 2026-11-18).** In the `asan` preset
-  the third-party library is built with UBSan's function-type check off. JUCE's bundled LV2
-  libraries call a function through a pointer of a slightly different type when an engine
-  starts, and that check aborts on it. All other UBSan checks and ASan stay on for third-party
-  code, and LINA's own code keeps every check.
+- **UBSan workaround (adopted).** In the `asan` preset the third-party library is built with UBSan's
+  function-type check off. JUCE's bundled LV2 libraries call a function through a pointer of a
+  slightly different type when an engine starts, and that check aborts on it. All other UBSan checks
+  and ASan stay on for third-party code, and LINA's own code keeps every check.
 - Build options set for JUCE: web browser and curl off, JACK off for now, VST3 and LV2 hosting
   on, LADSPA off, its MP3 decoder on (an import format, doc 07; FLAC and Ogg Vorbis are on by
-  default), and `JUCE_DISABLE_CAUTIOUS_PARAMETER_ID_CHECKING=1` (approved 2026-12-24): JUCE's
+  default), and `JUCE_DISABLE_CAUTIOUS_PARAMETER_ID_CHECKING=1` (approved): JUCE's
   debug-only parameter-ID checks are meant for AAX plugins but fire on hosted LV2 plugins, whose
   parameter names JUCE builds from the plugin URI. JUCE's application and plugin wrappers are not
   built.
 - In debug builds JUCE assertions are routed through its logger, so that tests can fail when one
   fires. In release builds assertions are compiled out, and a test's "no assertion fired" check
   proves nothing there.
-- **Known third-party issues** (worked around without patching, recorded 2026-12-06):
+- **Known third-party issues** (sound device; worked around without patching):
   - Tracktion v3.2.0's hosted MIDI input iterates its list of input instances on the device
     thread under one lock while making a playback context adds to that list under another, a
     use-after-free if the list reallocates. ThreadSanitizer found it. LINA makes the playback
@@ -65,7 +64,7 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
     fails; its thread just ends. A lost device is noticed only by its blocks standing still.
   - JUCE 8.0.6's ALSA `open()` waits up to about 5 seconds, sleeping in steps of 5 ms, for the
     first callback of a device that does not start.
-- **Known third-party issues** (recorded 2026-12-07):
+- **Known third-party issues** (audio clips):
   - SoundTouch's tempo detector (the version bundled with Tracktion v3.2.0) reads past its
     buffer when picking the peak of material without a pulse, such as a drone; AddressSanitizer
     found it. LINA takes the detector's correlation and picks the peak with its own code, which
@@ -75,15 +74,15 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
     for its sequence and seek lengths in automatic mode; LINA works them out from the latency,
     batch size and overlap it does report, to size the buffers and centre the timing (doc 13,
     "The projection as built", 6).
-- **Known third-party issues** (recorded 2026-12-24, plugin hosting):
-  - Under ThreadSanitizer, two hosted-plugin tests ("a change the plugin makes itself is
-    reported until its state is pulled" and "plugin state is pulled by the caller and handed
-    back from the document") hang under load: TSan deadlocks inside its own runtime while
-    reporting a race in JUCE's timer thread (`Timer::TimerThread::resetTimerCounter`) or its
-    Linux message queue (`InternalMessageQueue::postMessage`), before suppressions are read. On
-    an idle machine they always passed (26 runs); every full parallel TSan run hung (4 of 4).
-    They are left out of the `tsan` test preset only (decided 2026-12-24) and run in every other
-    preset; the other hosted tests still run under TSan.
+- **Known third-party issues** (plugin hosting):
+  - Under ThreadSanitizer, two hosted-plugin tests ("a change the plugin makes itself is reported
+    until its state is pulled" and "plugin state is pulled by the caller and handed back from the
+    document") hang under load: TSan deadlocks inside its own runtime while reporting a race in
+    JUCE's timer thread (`Timer::TimerThread::resetTimerCounter`) or its Linux message queue
+    (`InternalMessageQueue::postMessage`), before suppressions are read. On an idle machine they
+    always passed (26 runs); every full parallel TSan run hung (4 of 4). They are left out of the
+    `tsan` test preset only (adopted) and run in every other preset; the other hosted tests still
+    run under TSan.
   - JUCE's `MessageManager::Lock` destructor is reported by TSan; suppressed in the engine
     tests' support code and in the scan child test executable.
   - JUCE's LV2 host leaks lilv's class data each time it reads the LV2 folders (about 21.6 KB a
@@ -107,7 +106,7 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
 
 ### Time-stretch
 
-Doc 07 requires stretching in the first release. At the Tracktion tag used so far, all stretch
+Doc 07 requires stretching in the first release. At the Tracktion tag in use, all stretch
 backends are off by default and the choices are:
 
 | Backend | Bundled with Tracktion | Licence as stated in the checkout | Note |
@@ -116,7 +115,7 @@ backends are off by default and the choices are:
 | Rubber Band | no | GPL, licensed separately | A new system dependency. Generally regarded as higher quality. |
 | Elastique | no | proprietary | Not usable in a GPL project. |
 
-Decided 2026-11-13: SoundTouch for the first release, since it adds no dependency. Rubber Band is
+Adopted: SoundTouch for the first release, since it adds no dependency. Rubber Band is
 reconsidered if its quality turns out not to be good enough.
 
 ## Our compile flags
@@ -145,11 +144,11 @@ reconsidered if its quality turns out not to be good enough.
   check found at least one place where the engine takes a lock related to the audio callback
   (tempo changes). Expect to need a suppression list for third-party frames, kept in the repo
   and reviewed when the engine is upgraded.
-- As built (2026-12-06), LINA's own audio-thread functions are marked real-time, and so is
-  what a sound device's thread runs of LINA's (the sequence lock, publishing the playhead,
-  copying the output). The glue that calls Tracktion's block processing from the device
-  callback is not marked, since RealtimeSanitizer would then report Tracktion's and JUCE's own
-  locks; a comment at each such function says so.
+- As built, LINA's own audio-thread functions are marked real-time, and so is what a sound device's
+  thread runs of LINA's (the sequence lock, publishing the playhead, copying the output). The glue
+  that calls Tracktion's block processing from the device callback is not marked, since
+  RealtimeSanitizer would then report Tracktion's and JUCE's own locks; a comment at each such
+  function says so.
 
 ## Test tiers
 
@@ -217,8 +216,7 @@ reconsidered if its quality turns out not to be good enough.
 1. The `coverage` preset runs the gating suite and produces line and branch coverage with
    `llvm-cov`, for LINA's own sources under `src/` only. A source file under `src/` that no test
    executable links fails the run, since it would otherwise be invisible to the measurement.
-   Until the first library source exists the stored baseline is `none`, not a number; the commit
-   that adds the first source records the first real figures.
+   The stored baseline may be `none` only while LINA has no library source.
 2. The current figures are stored in a small checked-in file. CI fails if either figure is lower
    than the stored one. It also fails if a figure is higher, until the file is updated in the
    same commit, so the stored figures never lag behind.
@@ -231,8 +229,7 @@ reconsidered if its quality turns out not to be good enough.
 
 1. Every push and pull request runs: format check, `dev` and `release` builds with GCC, `asan`,
    `tsan`, `rtsan`, `coverage` with the ratchet, `clang-tidy`.
-   - Until LINA has audio-thread functions marked real-time, the `rtsan` job proves only that
-     the stack builds and starts with that runtime.
+   - The `rtsan` job checks the functions LINA marks real-time (see "Configurations" above).
 2. All jobs run in the official Arch Linux container image, pinned by digest, and install their
    packages from the Arch Linux Archive snapshot of one fixed day, which pins the compiler and
    CMake and Qt versions. The pins live in the workflow file. Installing in
@@ -244,14 +241,13 @@ reconsidered if its quality turns out not to be good enough.
    text offscreen and fail on any Qt warning, such as one about a missing font.
 4. The third-party static library is cached between runs, keyed by the pinned commit and the
    compiler version.
-5. CI runs on GitHub Actions (decided 2026-11-13). The workflow is added with the first buildable
-   code, not before. Each action the workflow uses is pinned to a commit, with its release in a
-   comment, and runs on the runner's current Node.js (checkout v7.0.1, cache v6.1.0 since
-   2026-12-23).
+5. CI runs on GitHub Actions (adopted). Each action the workflow uses is pinned to a commit, with
+   its release in a comment, and runs on the runner's current Node.js (checkout v7.0.1, cache
+   v6.1.0).
 
 ## Tools
 
-The project's tooling carries silly names (`CLAUDE.md`, "Naming"). Decided 2026-11-18.
+The project's tooling carries silly names (`CLAUDE.md`, "Naming"). Adopted.
 
 | Script | CMake target | Name | Does |
 |---|---|---|---|
@@ -284,5 +280,5 @@ docs/design/
 1. `clang-tidy`'s analyzer reports a finding inside a Catch2 header when `REQUIRE_FALSE` is used
    in a loop, despite the header filter. Tests write `REQUIRE(!x)` until that is understood.
 
-(The spike sources were removed from the tree on 2026-11-18; they remain in git
-history at commit `389c082`.)
+(The spike sources are no longer in the tree; they remain in git history at commit
+`389c082`.)

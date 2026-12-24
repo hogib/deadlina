@@ -2,8 +2,8 @@
 
 Status: **draft**. Stack-dependent. Requirements come from doc 10; this doc says how they are
 encoded on disk. It describes format version 1 **as built** in `lina_format`. Version 1 is not
-released: until it is, anything here can still change without a migration. Choices the owner has
-not confirmed are listed under "Open questions" as "as built 2026-11, to confirm".
+released: until it is, anything here can still change without a migration. Choices still to be
+confirmed are listed under "Open questions" as "as built, still to confirm".
 
 ## Project folder
 
@@ -64,10 +64,10 @@ My Song/
    released, is never reused for something else.
 5. **Absent values** are `null`; the key is always there. Variants are objects with a `"type"`
    member that says which shape follows.
-6. **Parsing** uses nlohmann/json (MIT licence, header-only, version 3.12 or later), approved as a
-   dependency on 2026-11-13 and used for parsing only, through its event interface; the tree the
-   migrations and the reader work on is LINA's own, and numbers are converted by LINA from the
-   literal text. Writing uses LINA's own canonical writer.
+6. **Parsing** uses nlohmann/json (MIT licence, header-only, version 3.12 or later), an approved
+   dependency used for parsing only, through its event interface; the tree the migrations and the
+   reader work on is LINA's own, and numbers are converted by LINA from the literal text. Writing
+   uses LINA's own canonical writer.
 
 ## Schema of version 1
 
@@ -115,11 +115,11 @@ system reports).
 `name`, `vendor`, `version`: strings), `state` (`null` for no stored state, or the name of a
 state file: 64 lower-case hexadecimal digits and `.bin`), `bypassed` (boolean), `parameters`
 (list of `{ id, value }`: the plugin's own parameter identifier and a decimal from 0 to 1).
-Identifiers are the plugin format's own, never a host library's (decided 2026-12-24): for
-`format` `vst3`, `identifier` is the plugin's 128-bit class ID as 32 upper-case hexadecimal
-digits, bytes in the order the format's TUID holds them on Linux, and a parameter `id` is the
-decimal ParamID; for `format` `lv2`, `identifier` is the plugin's URI and a parameter `id` is the
-port symbol, or the property URI for a patch parameter.
+Identifiers are the plugin format's own, never a host library's: for `format` `vst3`,
+`identifier` is the plugin's 128-bit class ID as 32 upper-case hexadecimal digits, bytes in the
+order the format's TUID holds them on Linux, and a parameter `id` is the decimal ParamID; for
+`format` `lv2`, `identifier` is the plugin's URI and a parameter `id` is the port symbol, or the
+property URI for a patch parameter.
 
 **Slot**: `id`, `scene` (ref), `clip` (`null` for an empty slot, or a clip).
 
@@ -261,9 +261,9 @@ order, any white space, and an integer literal where a decimal is expected (`"vo
    from `project.lina` (or there is no `project.lina`). Since a save removes the copy, one that
    is there was written after the last save. File times are not used to decide, only shown:
    they are coarse on some file systems and change with clock steps and sync tools.
-3. As built on 2026-11-23, the application offers an existing recovery copy when opening a
-   project but does not yet write one; writing it waits for file work to move off the main
-   thread (doc 13, open question 5).
+3. As built, the application offers an existing recovery copy when opening a project but does not
+   yet write one; writing it waits for file work to move off the main thread (doc 13, open question
+   5).
 
 ## Lock
 
@@ -324,12 +324,12 @@ Proposed earlier, still open:
 2. JSON was chosen over XML and TOML for being simple to write canonically and widely readable.
    Any objection?
 
-Confirmed by the owner 2026-11-22: the format as built, including plugin state in separate
-files named by content, the required `written_by` string, the record shapes (named members,
-media referred to by identity, variants as objects with `"type"`), no optional or ignored keys,
-and the lock held through the kernel.
+Settled: the format as built, including plugin state in separate files named by content, the
+required `written_by` string, the record shapes (named members, media referred to by identity,
+variants as objects with `"type"`), no optional or ignored keys, and the lock held through the
+kernel.
 
-As built 2026-11, still to confirm:
+As built, still to confirm:
 
 7. `backup/project.unreadable.lina` stays until someone removes it, and while it is there no
    state file is collected. Should a later save or the user remove it?
