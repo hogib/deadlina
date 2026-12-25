@@ -270,6 +270,12 @@ TEST_CASE("the session grid shows what the engine says", "[ui][session]") {
               },
           },
   });
+  // A track the engine knows and plays from the arrangement.
+  view.tracks.push_back({
+      .track = rig.document.project().tracks.at(1).id,
+      .suspended = false,
+      .slots = {},
+  });
   rig.playback.sessionShown = view;
   session.poll();
   CHECK(state.count() == 1);
@@ -278,11 +284,14 @@ TEST_CASE("the session grid shows what the engine says", "[ui][session]") {
   CHECK(session.anySuspended());
   CHECK(session.suspended(0));
   CHECK(!session.suspended(1));
+  // The engine has not reported the third track yet.
+  CHECK(!session.suspended(2));
   CHECK(!session.suspended(-1));
   CHECK(session.slotState(0, 0).state == bridge::Playing);
   CHECK(session.slotState(0, 1).state == bridge::Queued);
   CHECK(session.slotState(0, 2).state == bridge::Empty);
   CHECK(session.slotState(1, 0).state == bridge::Empty);
+  CHECK(session.slotState(2, 0).state == bridge::Empty);
   CHECK(session.slotState(-1, 0).state == bridge::Empty);
   // The header of a suspended track offers to go back.
   const auto hit = session.hitAt({sceneColumn + 10.0, header - 5.0});

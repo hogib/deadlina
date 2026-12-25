@@ -115,6 +115,7 @@ implementation milestones, the dates on which "as built" sections of the docs be
 | 2026-12-24 | Adopted: a drag between the session and the arrangement copies the grabbed clip only, not the whole selection. | 05, 06 | |
 | 2026-12-24 | Adopted: the shortcuts for editing, zooming, launching and going to the clip editor, as built. | 12 | |
 | 2026-12-24 | Adopted: a waveform shows all channels as one shape, and notes are drawn fainter the lower their velocity. | 07, 08 | |
+| 2026-12-24 | Adopted: the Toxins phase A spec as drafted. No copy of the reference product is observed; the spec rests on public sources. | 18 | |
 
 ## Implementation milestones
 

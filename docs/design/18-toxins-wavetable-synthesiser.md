@@ -737,7 +737,7 @@ literature each method rests on.
 
 1. **Stage 0, the spec.** Verify the phase A list against permitted sources, fill in the detail
    (ranges, defaults, curves, warp formulas from DSP literature), and record the result here for
-   the maintainer to review. Drafted; awaiting review.
+   the maintainer to review. Done; the phase A spec is adopted.
 2. **Stage 1, the phase A sound engine**, on GRAVE's framework (doc 17), tested by offline render
    against the rules above.
 3. **Stage 2, the phase A panel** inside LINA.
@@ -748,11 +748,10 @@ literature each method rests on.
 
 ## Open questions
 
-1. **Black-box observation.** Is a licensed copy of the reference product available, and may it
-   be observed for behaviour (doc 01 open question 1)? Until answered, nothing here rests on
-   observation alone.
-2. **Factory presets.** Who designs the preset library? Generated patches cover the basics; a
-   library worthy of a flagship needs a sound designer.
+1. Settled: no licensed copy of the reference product is available, so none is observed. The spec
+   rests on public sources, and where they are silent the behaviour is LINA's own design.
+2. **Factory presets.** The maintainer is expected to design the preset library, to be confirmed
+   before stage 3. Generated patches cover the basics until then.
 
 ## Sources
 
