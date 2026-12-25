@@ -107,10 +107,13 @@ TEST_CASE("the track list follows edits with the smallest signals",
       "Recolour",
       model::SetTrackProperty{drums, model::ColourValue{{0x123456}}}));
   CHECK(changed.count() == 2);
-  // A mixer move is not shown here.
+  // A mixer move is not shown here, but a mute is.
+  REQUIRE(document.perform(
+      "Volume", model::SetTrackProperty{drums, model::VolumeValue{-3.0}}));
+  CHECK(changed.count() == 2);
   REQUIRE(document.perform(
       "Mute", model::SetTrackProperty{drums, model::MuteValue{true}}));
-  CHECK(changed.count() == 2);
+  CHECK(changed.count() == 3);
   requireRowsMatch(tracks, document);
 
   // A removal is one row; undoing it is one row back.

@@ -31,7 +31,7 @@
 namespace {
 
 constexpr std::size_t gainPortCount = 5;
-constexpr std::size_t tonePortCount = 4;
+constexpr std::size_t tonePortCount = 6;
 
 /// The ports of a plugin, connected by the host, and what it computes.
 template <std::size_t Count> struct Ports {
@@ -79,7 +79,8 @@ void runGain(LV2_Handle handle, std::uint32_t frames) {
   }
 }
 
-// Tone ports: 0, 1 audio out; 2 MIDI in (atom sequence, ignored); 3 level.
+// Tone ports: 0, 1 audio out; 2 MIDI in (atom sequence, ignored); 3 level; 4
+// and 5, a choice and a whole number, which do nothing.
 void runTone(LV2_Handle handle, std::uint32_t frames) {
   auto &ports = portsOf<TonePorts>(handle);
   const float level = *ports.port.at(3);

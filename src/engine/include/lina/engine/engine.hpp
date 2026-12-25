@@ -4,6 +4,7 @@
 
 #include "lina/engine/audio_buffer.hpp"
 #include "lina/engine/devices.hpp"
+#include "lina/engine/levels.hpp"
 #include "lina/engine/plugin_catalog.hpp"
 #include "lina/engine/project_report.hpp"
 #include "lina/engine/recording.hpp"
@@ -103,10 +104,11 @@ struct Playhead {
   /// change of tempo it is the engine's own position, which keeps its
   /// musical place (docs/design/04-transport-and-musical-time.md).
   std::int64_t frame = 0;
-  /// The frame being heard now: `frame` less the device's output latency,
-  /// or less the frames processed since playback started where those are
-  /// fewer, so that it never runs back before the start. Equal to `frame`
-  /// on the manual device.
+  /// The frame being heard now: `frame` less the device's output latency
+  /// and the delay being compensated (Engine::compensatedDelay()), or less the
+  /// frames processed since playback started where those are fewer, so that it
+  /// never runs back before the start. Equal to `frame` while neither delays
+  /// anything, as on a manual device opened without delays.
   std::int64_t audibleFrame = 0;
   /// Blocks the device has run since it was opened. A count that stands
   /// still while playing is a device that has stopped calling.
@@ -343,6 +345,23 @@ public:
   /// start of the edit.
   [[nodiscard]] Playhead playhead() const;
 
+  /// How loud every audio, MIDI and return track and the master have been
+  /// since the last call: the highest level that left each strip, after its
+  /// volume, pan, mute and solo. Cheap enough for every frame of the
+  /// interface; the audio thread leaves the figures in atomics and is never
+  /// waited for. A peak is told once, however long ago the last call was.
+  /// Renders leave nothing here. The master comes last. Empty without a
+  /// project.
+  [[nodiscard]] std::vector<TrackLevel> takeLevels();
+
+  /// The delay being compensated: how many frames late everything leaves the
+  /// playback graph so that all tracks stay aligned with the one whose
+  /// devices delay it most, return tracks and the master included
+  /// (docs/design/09-mixer-routing-and-devices.md, "Delay compensation",
+  /// rule 4). Of the graph made last: 0 without a device, and on the manual
+  /// device before the first play(). Follows a plugin that changes its delay.
+  [[nodiscard]] std::int64_t compensatedDelay() const;
+
   /// Makes the playback graph match the edit as it is now, without stopping:
   /// the playhead stays where it is and every device that is still in the
   /// edit keeps its state. The new graph is in use from the next block that
@@ -532,6 +551,16 @@ public:
   [[nodiscard]] std::vector<DeviceParameter>
   deviceParameters(model::DeviceId device) const;
 
+  /// What the device's plugin makes of `text` as a value of one of its
+  /// parameters ("-6 dB"), normalised to 0..1, for typing a value in the
+  /// plugin's own unit. Nothing for a device that is not hosted, a parameter
+  /// it does not have, a value outside the range, and a text that is neither
+  /// the name of one of the parameter's values nor a number the plugin reads
+  /// as the value it shows for it.
+  [[nodiscard]] std::optional<double>
+  parameterFromText(model::DeviceId device, const std::string &parameter,
+                    const std::string &text) const;
+
   /// True when the device's plugin has an editor of its own. One that has
   /// none gets the generic panel (doc 15, "Editor windows", 4).
   [[nodiscard]] bool deviceHasEditor(model::DeviceId device) const;
@@ -608,9 +637,12 @@ public:
   /// reports its audio delays wrongly (docs/design/11, "Audio", rule 6).
   /// May be negative. It does not move MIDI.
   void setRecordLatencyCorrection(std::int64_t frames);
-  /// The delays recordings are placed by, for the open device: its output
-  /// and input delays and the correction for audio, its output delay for
-  /// MIDI; 0 without a device.
+  /// The delays recordings are placed by, for the open device and the graph
+  /// as it is: the device's output and input delays, the delay being
+  /// compensated (compensatedDelay()) and the correction for audio; the
+  /// output delay and the one being compensated for MIDI; 0 without a device.
+  /// A take keeps the figure it began with, so that a delay that changes
+  /// meanwhile leaves no gap or overlap in it; the next take has the new one.
   [[nodiscard]] RecordLatency recordLatency() const;
 
   /// Where audio takes are written, from the next take on. Folders leading

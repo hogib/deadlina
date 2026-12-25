@@ -3,6 +3,7 @@
 #define LINA_BRIDGE_PLAYBACK_HPP
 
 #include "lina/engine/devices.hpp"
+#include "lina/engine/levels.hpp"
 #include "lina/engine/plugin_catalog.hpp"
 #include "lina/model/change_set.hpp"
 #include "lina/model/project.hpp"
@@ -73,6 +74,16 @@ struct SessionView {
   bool anySuspended{false};
 
   friend bool operator==(const SessionView &, const SessionView &) = default;
+};
+
+/// The delay being compensated across the mixer (doc 09, "Delay
+/// compensation", rule 4).
+struct CompensatedDelay {
+  std::int64_t frames{0};
+  double milliseconds{0.0};
+
+  friend bool operator==(const CompensatedDelay &,
+                         const CompensatedDelay &) = default;
 };
 
 /// What the interface needs of the playback engine. The application gives
@@ -179,14 +190,32 @@ public:
   [[nodiscard]] virtual std::vector<engine::DeviceParameter>
   deviceParameters(model::DeviceId device) const = 0;
 
+  /// What the device's plugin makes of `text` as a value of one of its
+  /// parameters, normalised; nothing when it is none.
+  [[nodiscard]] virtual std::optional<double>
+  parameterFromText(model::DeviceId device, const std::string &parameter,
+                    const std::string &text) const = 0;
+
   [[nodiscard]] virtual bool deviceHasEditor(model::DeviceId device) const = 0;
   /// Opens a device's editor window, titled `title`; an error when the
   /// generic panel is to be shown instead.
   [[nodiscard]] virtual std::expected<void, std::string>
   openEditor(model::DeviceId device, const std::string &title) = 0;
   virtual void closeEditor(model::DeviceId device) = 0;
+  /// False again once the user has closed the window.
+  [[nodiscard]] virtual bool isEditorOpen(model::DeviceId device) const = 0;
   /// Closes every editor window, as when the main window closes.
   virtual void closeAllEditors() = 0;
+
+  // --- The mixer (docs/design/09-mixer-routing-and-devices.md) ---
+
+  /// The highest level that left every strip since the last call, the
+  /// master's last. The interface asks once per frame.
+  [[nodiscard]] virtual std::vector<engine::TrackLevel> takeLevels() = 0;
+
+  /// How much later everything is heard so that tracks whose devices delay
+  /// them stay aligned with the others.
+  [[nodiscard]] virtual CompensatedDelay compensatedDelay() const = 0;
 
   // --- Recording (docs/design/04, "Metronome") ---
 

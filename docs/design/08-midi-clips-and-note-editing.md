@@ -107,9 +107,10 @@ the MIDI 1.0 specification `[literature: MIDI 1.0 Detailed Specification]`.
 
 1. **(R1)** Notes are recorded exactly as played, without correction to the grid.
 2. **(R1)** Recorded note times are corrected for the output delay, the time from a sound
-   leaving LINA to its being heard, so notes land where the musician played them relative to
-   what they heard. The delay of a MIDI message on its way in is not known and not corrected,
-   and the user's latency correction does not move notes (doc 11, "Audio", rule 6).
+   leaving LINA to its being heard, and for the delay being compensated (doc 09, "Delay
+   compensation"), so notes land where the musician played them relative to what they heard. The
+   delay of a MIDI message on its way in is not known and not corrected, and the user's latency
+   correction does not move notes (doc 11, "Audio", rule 6).
 3. **(R1)** Notes held when recording ends are ended at the end of the recording.
 4. Later: an option to correct timing to the grid while recording.
 5. **(R1)** A note already held when the recording starts is not recorded, neither its start

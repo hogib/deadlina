@@ -7,6 +7,7 @@
 #include "lina/ui/testing/fake_playback.hpp"
 
 #include <QObject>
+#include <QQuickItem>
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include <memory>
@@ -65,6 +66,36 @@ public:
   Q_INVOKABLE [[nodiscard]] QList<int> notePitches(lina::ui::Shell *shell);
   Q_INVOKABLE [[nodiscard]] QList<int> noteVelocities(lina::ui::Shell *shell);
 
+  // --- For the mixer and the devices ---
+  //
+  // Tracks are named by their column: the tracks, the return tracks, the
+  // master.
+
+  /// The peak the fake engine tells next.
+  Q_INVOKABLE void setLevel(lina::ui::Shell *shell, int column, double left,
+                            double right);
+  Q_INVOKABLE void setDelay(lina::ui::Shell *shell, int frames,
+                            double milliseconds);
+  Q_INVOKABLE [[nodiscard]] double volume(lina::ui::Shell *shell, int column);
+  Q_INVOKABLE [[nodiscard]] bool soloed(lina::ui::Shell *shell, int column);
+  /// Makes an instrument "Organ" and effects of these names known, and a
+  /// plugin "Bad.vst3" that failed.
+  Q_INVOKABLE void setPlugins(lina::ui::Shell *shell,
+                              const QStringList &effects);
+  /// The names of a track's devices.
+  Q_INVOKABLE [[nodiscard]] QStringList devices(lina::ui::Shell *shell,
+                                                int column);
+  /// Gives a device's plugin `count` parameters at a half, and an editor.
+  Q_INVOKABLE void setParameters(lina::ui::Shell *shell, int column, int device,
+                                 int count);
+  /// What the project stores for a parameter, or -1.
+  Q_INVOKABLE [[nodiscard]] double parameter(lina::ui::Shell *shell, int column,
+                                             int device, const QString &id);
+  /// Holds a key down over the window of `item`: a press, a repeat and
+  /// the release.
+  Q_INVOKABLE static void holdKey(QQuickItem *item, int key);
+  Q_INVOKABLE void setMissing(lina::ui::Shell *shell, int column, int device);
+
 private:
   struct Rig {
     FakePlayback playback;
@@ -73,6 +104,7 @@ private:
   };
 
   Rig &rigOf(const Shell *shell);
+  [[nodiscard]] const model::Track &track(const Shell *shell, int column);
 
   std::vector<std::unique_ptr<Rig>> rigs_;
 };

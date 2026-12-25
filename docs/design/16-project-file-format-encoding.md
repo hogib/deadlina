@@ -302,7 +302,7 @@ order, any white space, and an integer literal where a decimal is expected (`"vo
 | Key | Type | Meaning |
 |---|---|---|
 | `format` | integer | `1`. |
-| `view` | name | `session` or `arrangement`: which view has the keys (both are shown, stacked; doc 12). `arrangement` also when the clip editor has them. |
+| `view` | name | `session` or `arrangement`: which view has the keys (both are shown, stacked; doc 12). `arrangement` also when the detail strip (the clip editor or the device chain) has them. |
 | `arrangement_zoom` | decimal | Horizontal zoom of the arrangement, greater than 0: a factor of the default width, which is 24 logical pixels per quarter note. |
 | `arrangement_scroll` | ticks | The arrangement position at the left edge. |
 | `start_marker` | ticks | Where play starts from (doc 04). |

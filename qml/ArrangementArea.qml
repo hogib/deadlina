@@ -58,16 +58,34 @@ PaneFrame {
         delegate: Rectangle {
             id: header
 
+            required property string trackId
             required property string name
             required property string kindText
             required property color trackColour
+            required property string problem
+            readonly property bool selected: root.shell.selection.track === trackId
 
             width: ListView.view.width
             height: root.arrangement.trackHeight
             color: root.look.raised
-            border.color: root.look.divider
+            border.color: selected ? root.look.focus : root.look.divider
+            border.width: selected ? 2 : 1
             Accessible.role: Accessible.ListItem
             Accessible.name: qsTr("%1, %2 track").arg(header.name).arg(header.kindText)
+            Accessible.description: header.problem
+            Accessible.selected: selected
+            Accessible.onPressAction: root.shell.pressTrack(header.trackId, 1)
+
+            // Not a TapHandler: the pane's own would take the keys back
+            // from the devices that a double-click opens.
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {
+                    root.forceActiveFocus();
+                    root.shell.pressTrack(header.trackId, 1);
+                }
+                onDoubleClicked: root.shell.pressTrack(header.trackId, 2)
+            }
 
             Rectangle {
                 id: swatch
@@ -97,6 +115,19 @@ PaneFrame {
                 anchors.topMargin: root.look.unit / 2
                 text: header.kindText
                 color: root.look.mutedText
+            }
+
+            Label {
+                objectName: "trackProblem"
+                anchors.left: swatch.right
+                anchors.leftMargin: root.look.unit
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: root.look.unit / 2
+                visible: header.problem !== "" && header.height >= 2 * height + root.look.unit
+                elide: Text.ElideRight
+                text: header.problem
+                color: root.look.warning
             }
         }
     }

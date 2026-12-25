@@ -5,6 +5,7 @@
 #include "lina/ui/appearance.hpp"
 #include "lina/ui/document_controller.hpp"
 #include "lina/ui/placement.hpp"
+#include "lina/ui/track_selection.hpp"
 #include "lina/ui/transport_controller.hpp"
 
 #include <QLineF>
@@ -52,6 +53,8 @@ SessionController::SessionController(DocumentController &document,
       playback_(&playback), appearance_(&appearance) {
   connect(document_, &DocumentController::projectChanged, this,
           &SessionController::follow);
+  connect(document_, &DocumentController::gestureEnded, this,
+          &SessionController::dropDrag);
   connect(document_, &DocumentController::projectReset, this, [this] {
     cancelDrag();
     clearSelection();
@@ -98,7 +101,7 @@ double SessionController::rowHeight() const {
 }
 
 double SessionController::contentWidth() const {
-  return static_cast<double>(project().tracks.size()) * columnWidth();
+  return static_cast<double>(columnsOf(project()).size()) * columnWidth();
 }
 
 double SessionController::contentHeight() const {
@@ -147,7 +150,15 @@ double SessionController::rowTop(int scene) const {
 }
 
 std::pair<int, int> SessionController::visibleTracks() const {
-  const auto count = static_cast<int>(project().tracks.size());
+  return visibleAmong(project().tracks.size());
+}
+
+std::pair<int, int> SessionController::visibleColumns() const {
+  return visibleAmong(columnsOf(project()).size());
+}
+
+std::pair<int, int> SessionController::visibleAmong(std::size_t among) const {
+  const auto count = static_cast<int>(among);
   const int first =
       std::clamp(static_cast<int>(scrollX_ / columnWidth()), 0, count);
   const int last = std::clamp(
@@ -191,14 +202,19 @@ SessionController::Hit SessionController::hitAt(QPointF point) const {
   }
   const int track = static_cast<int>(
       std::floor((point.x() - sceneWidth() + scrollX_) / columnWidth()));
+  if (header) {
+    if (std::cmp_less(track, columnsOf(project()).size())) {
+      hit.track = track;
+      hit.area = Hit::Area::Header;
+      hit.back = suspended(track) && point.y() >= headerHeight() / 2;
+    }
+    return hit;
+  }
   if (track >= tracks) {
     return hit;
   }
   hit.track = track;
-  if (header) {
-    hit.area = Hit::Area::Header;
-    hit.back = suspended(track) && point.y() >= headerHeight() / 2;
-  } else if (footer) {
+  if (footer) {
     hit.area = Hit::Area::Stop;
   } else if (onScene) {
     hit.area = Hit::Area::Slot;
@@ -342,19 +358,31 @@ void SessionController::moveSelection(int tracks, int scenes) {
   const int scene = std::clamp(from.scene + scenes, 0, sceneCount - 1);
   select({slotAt(track, scene)->id});
   // Into sight.
-  const double left = columnLeft(track);
-  const double right = left + columnWidth();
-  if (left < sceneWidth()) {
-    scrollBy(left - sceneWidth(), 0.0);
-  } else if (right > viewport_.width()) {
-    scrollBy(right - viewport_.width(), 0.0);
-  }
+  scrollToColumn(track);
   const double top = rowTop(scene);
   const double bottom = top + rowHeight();
   if (top < headerHeight()) {
     scrollBy(0.0, top - headerHeight());
   } else if (bottom > viewport_.height() - footerHeight()) {
     scrollBy(0.0, bottom - (viewport_.height() - footerHeight()));
+  }
+}
+
+void SessionController::scrollToColumn(int column) {
+  const double left = columnLeft(column);
+  const double right = left + columnWidth();
+  if (left < sceneWidth()) {
+    scrollBy(left - sceneWidth(), 0.0);
+  } else if (right > viewport_.width()) {
+    scrollBy(right - viewport_.width(), 0.0);
+  }
+}
+
+void SessionController::reveal(model::TrackId track) {
+  const auto columns = columnsOf(project());
+  const auto at = std::ranges::find(columns, track, &model::Track::id);
+  if (at != columns.end()) {
+    scrollToColumn(static_cast<int>(at - columns.begin()));
   }
 }
 
@@ -390,6 +418,7 @@ void SessionController::select(std::vector<model::SlotId> slots) {
   }
   selection_ = std::move(slots);
   Q_EMIT selectionChanged();
+  checkPress();
 }
 
 void SessionController::selectScene(std::optional<model::SceneId> scene) {
@@ -401,6 +430,7 @@ void SessionController::selectScene(std::optional<model::SceneId> scene) {
     selection_.clear();
   }
   Q_EMIT selectionChanged();
+  checkPress();
 }
 
 void SessionController::selectAll() {
@@ -440,6 +470,13 @@ void SessionController::follow(const model::ChangeSet &changes) {
       }
     }
     std::ranges::sort(present);
+    if (drag_ && !document_->inGesture()) {
+      // A rubber band would bring them back. In a gesture they may come back
+      // themselves.
+      std::erase_if(drag_->before, [&present](model::SlotId id) {
+        return !std::ranges::binary_search(present, id);
+      });
+    }
     std::vector<model::SlotId> kept;
     std::ranges::set_intersection(selection_, present,
                                   std::back_inserter(kept));
@@ -447,6 +484,8 @@ void SessionController::follow(const model::ChangeSet &changes) {
       selectScene(std::nullopt);
     }
     select(std::move(kept));
+    // A slot stays when its clip goes.
+    checkPress();
   }
   clampScroll();
   const bool layout =
@@ -471,6 +510,10 @@ void SessionController::press(QPointF point, Qt::KeyboardModifiers modifiers,
   case Hit::Area::Header:
     if (hit.back) {
       backToArrangement(hit.track);
+    } else {
+      Q_EMIT trackPressed(
+          columnsOf(project()).at(static_cast<std::size_t>(hit.track))->id,
+          clicks);
     }
     return;
   case Hit::Area::Stop:
@@ -817,6 +860,22 @@ void SessionController::endClick(const Drag &drag,
     select(std::move(next));
   } else if (drag.selectAloneOnClick) {
     select({drag.grabbed});
+  }
+}
+
+void SessionController::dropDrag() {
+  // A press that has not moved and a rubber band have no gesture.
+  if (drag_ && drag_->started && !drag_->band) {
+    drag_.reset();
+    Q_EMIT draggingChanged();
+  }
+}
+
+void SessionController::checkPress() {
+  if (drag_ && !drag_->started && !drag_->band &&
+      (!isSelected(drag_->grabbed) ||
+       !model::findSlot(project(), drag_->grabbed).slot->clip)) {
+    cancelDrag();
   }
 }
 

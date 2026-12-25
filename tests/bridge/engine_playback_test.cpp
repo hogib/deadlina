@@ -13,8 +13,10 @@
 #include "lina/engine/engine.hpp"
 #include "lina/engine/internal/tracktion_access.hpp"
 #include "lina/engine/message_thread.hpp"
+#include "lina/engine/testing/edit_building.hpp"
 #include "lina/engine/testing/fake_sound_system.hpp"
 #include "lina/engine/testing/test_environment.hpp"
+#include "lina/engine/testing/test_plugins.hpp"
 #include "lina/model/command.hpp"
 #include "lina/model/document.hpp"
 
@@ -30,6 +32,7 @@
 #include <functional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using lina::bridge::EnginePlayback;
 using lina::bridge::frameOfTick;
@@ -727,6 +730,8 @@ TEST_CASE("an engine playback passes the plugin calls on to the engine",
     CHECK(playback.deviceParameters(id).empty());
     CHECK(!playback.deviceHasEditor(id));
     CHECK(!playback.openEditor(id, "t - Gone").has_value());
+    CHECK(!playback.isEditorOpen(id));
+    CHECK(!playback.parameterFromText(id, "gain", "1").has_value());
     playback.closeEditor(id);
     playback.closeAllEditors();
   }
@@ -753,4 +758,35 @@ TEST_CASE("an engine playback hands the metronome and the count-in to the "
     CHECK(engine.countIn() == countIn);
   }
   CHECK_THROWS_AS(playback.setCountIn(3), std::invalid_argument);
+}
+
+TEST_CASE("an engine playback passes on what the mixer shows",
+          "[bridge][playback]") {
+  const Environment environment("bridge-engine-playback-mixer");
+  {
+    lina::engine::Engine engine({.storageFolder = environment.scratch / "e"});
+    lina::engine::testing::registerTestPlugins(engine);
+    EnginePlayback playback(engine);
+    model::Document document;
+    const model::TrackId master = document.project().master.id;
+    REQUIRE(document
+                .perform("edit",
+                         model::AddDevice{
+                             .track = master,
+                             .device = lina::engine::testing::latentDevice(480),
+                             .index = 0,
+                         })
+                .has_value());
+    playback.setProject(document.project(), environment.scratch);
+    CHECK(playback.compensatedDelay() == lina::bridge::CompensatedDelay{});
+    playback.openSilentOutput({.sampleRate = 48000.0, .blockSize = 512},
+                              [] { return 0ns; });
+    playback.play(document.project(), {});
+    CHECK(playback.compensatedDelay() ==
+          lina::bridge::CompensatedDelay{.frames = 480, .milliseconds = 10.0});
+    playback.advance(512);
+    CHECK(playback.takeLevels() ==
+          std::vector<lina::engine::TrackLevel>{{.track = master}});
+  }
+  CHECK(environment.assertions.count() == 0);
 }

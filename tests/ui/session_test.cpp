@@ -131,7 +131,9 @@ TEST_CASE("the session grid knows what is where", "[ui][session]") {
   CHECK(session.sceneWidth() == sceneColumn);
   CHECK(session.columnWidth() == column);
   CHECK(session.rowHeight() == row);
-  CHECK(session.contentWidth() == 3 * column);
+  // Three tracks and the master.
+  CHECK(session.contentWidth() == 4 * column);
+  CHECK(session.visibleColumns() == std::pair{0, 4});
   CHECK(session.contentHeight() == 3 * row);
   CHECK(session.sceneCount() == 3);
   CHECK(session.visibleTracks() == std::pair{0, 3});
@@ -147,6 +149,8 @@ TEST_CASE("the session grid knows what is where", "[ui][session]") {
   hit = session.hitAt({sceneColumn + 10.0, 5.0});
   CHECK(hit.area == Area::Header);
   CHECK(!hit.back);
+  // Past the last column's header.
+  CHECK(session.hitAt({sceneColumn + 5'000.0, 5.0}).area == Area::None);
   CHECK(session.hitAt({sceneColumn + 10.0, 290.0}).area == Area::Stop);
   CHECK(session.hitAt({10.0, 290.0}).area == Area::StopAll);
   hit = session.hitAt({5.0, header + row + 3.0});
@@ -154,6 +158,11 @@ TEST_CASE("the session grid knows what is where", "[ui][session]") {
   CHECK(hit.scene == 1);
   CHECK(hit.launch);
   CHECK(!session.hitAt({50.0, header + row + 3.0}).launch);
+  // The master's column has a header and nothing to launch or stop.
+  const double master = sceneColumn + (3 * column) + 10.0;
+  CHECK(session.hitAt({master, 5.0}).area == Area::Header);
+  CHECK(session.hitAt({master, header + 5.0}).area == Area::None);
+  CHECK(session.hitAt({master, 290.0}).area == Area::None);
   CHECK(session.hitAt({5.0, 5.0}).area == Area::None);
   CHECK(session.hitAt({5.0, header + (5 * row)}).area == Area::None);
   CHECK(session.hitAt({sceneColumn + (5 * column), 100.0}).area == Area::None);
@@ -171,8 +180,13 @@ TEST_CASE("the session grid scrolls inside its content", "[ui][session]") {
   session.wheel({0.0, -120.0}, Qt::ShiftModifier);
   CHECK(session.scrollX() == Approx(48.0));
   session.wheel({-1200.0, 0.0}, none);
-  CHECK(session.scrollX() == Approx((3 * column) - (300.0 - sceneColumn)));
-  CHECK(session.visibleTracks() == std::pair{1, 3});
+  CHECK(session.scrollX() == Approx((4 * column) - (300.0 - sceneColumn)));
+  CHECK(session.visibleTracks() == std::pair{2, 3});
+  // A track that is not there is nowhere to scroll to.
+  const double scrolled = session.scrollX();
+  session.reveal(model::TrackId{987'654});
+  CHECK(session.scrollX() == scrolled);
+  CHECK(session.visibleColumns() == std::pair{2, 4});
   CHECK(session.visibleScenes().second == 3);
   CHECK(session.columnLeft(1) ==
         Approx(sceneColumn + column - session.scrollX()));
@@ -369,6 +383,26 @@ TEST_CASE("dragging moves and copies clips between slots", "[ui][session]") {
     CHECK(rig.names(1) == "ab-");
     rig.drag(Rig::at(1, 0), Rig::at(0, 0));
     CHECK(rig.names(0) == "ab-");
+  }
+  SECTION("two side by side go one track on") {
+    REQUIRE(rig.document.perform(
+        "track", model::AddTrack{
+                     .kind = model::TrackKind::Midi, .name = "t", .index = 2}));
+    rig.put(1, 0, "c");
+    session.select({rig.slot(0, 0).id, rig.slot(1, 0).id});
+    rig.drag(Rig::at(0, 0), Rig::at(1, 0));
+    CHECK(rig.names(0) == "-b-");
+    CHECK(rig.names(1) == "a--");
+    CHECK(rig.names(2) == "c--");
+  }
+  SECTION("a band drawn back to where it began is still a band") {
+    session.press(Rig::at(1, 0), none, 1);
+    session.move(Rig::at(1, 2), none);
+    CHECK(session.selectedCount() == 3);
+    session.move(Rig::at(1, 0), none);
+    CHECK(session.rubberBand().has_value());
+    CHECK(session.selectedCount() == 1);
+    session.release(Rig::at(1, 0), none);
   }
   SECTION("not onto a track of another kind, nor off the grid") {
     // On the way to the audio track it went over the MIDI track next door,

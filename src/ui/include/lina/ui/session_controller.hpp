@@ -31,7 +31,9 @@ class TransportController;
 /// The grid: a header row of track names along the top, a column of scenes
 /// down the left (each with its launch control), a slot for every track and
 /// scene, and a row of track stop controls along the bottom with "stop all
-/// clips" under the scenes. Coordinates are the item's, in logical pixels.
+/// clips" under the scenes. The return tracks and the master follow the
+/// tracks as columns that have a header and nothing else, so that the mixer's
+/// strips have their column. Coordinates are the item's, in logical pixels.
 ///
 /// Playing: the launch control at the left of a slot launches its clip; a
 /// scene's launches its row and selects the next scene (doc 05, "Scenes",
@@ -65,6 +67,7 @@ class SessionController final : public QObject {
   Q_PROPERTY(double sceneWidth READ sceneWidth NOTIFY viewChanged FINAL)
   Q_PROPERTY(double columnWidth READ columnWidth NOTIFY viewChanged FINAL)
   Q_PROPERTY(double rowHeight READ rowHeight NOTIFY viewChanged FINAL)
+  Q_PROPERTY(double scrollX READ scrollX NOTIFY viewChanged FINAL)
   Q_PROPERTY(double contentWidth READ contentWidth NOTIFY viewChanged FINAL)
   Q_PROPERTY(double contentHeight READ contentHeight NOTIFY viewChanged FINAL)
 
@@ -89,6 +92,8 @@ public:
       StopAll,
     };
     Area area{Area::None};
+    /// The column: for a header also a return track's or the master's, after
+    /// the tracks.
     int track{-1};
     int scene{-1};
     /// On the launch control of a slot or scene.
@@ -125,6 +130,10 @@ public:
   [[nodiscard]] double rowTop(int scene) const;
   /// The tracks and scenes in sight: first and one past the last.
   [[nodiscard]] std::pair<int, int> visibleTracks() const;
+  /// The same for the columns: the tracks, the return tracks, the master.
+  [[nodiscard]] std::pair<int, int> visibleColumns() const;
+  /// Scrolls a track's column into sight.
+  void reveal(model::TrackId track);
   [[nodiscard]] std::pair<int, int> visibleScenes() const;
   [[nodiscard]] Hit hitAt(QPointF point) const;
 
@@ -222,6 +231,8 @@ Q_SIGNALS:
   void selectionChanged();
   void draggingChanged();
   void clipOpened(lina::model::ClipId clip);
+  /// A column's header was pressed: `clicks` 2 for a double-click.
+  void trackPressed(lina::model::TrackId track, int clicks);
 
 private:
   struct Drag {
@@ -249,7 +260,16 @@ private:
   [[nodiscard]] const model::Project &project() const;
   [[nodiscard]] const model::Slot *slotAt(int track, int scene) const;
   void follow(const model::ChangeSet &changes);
+  /// Ends the drag with its gesture, which a save, a question or another
+  /// project ends: the pointer's further moves do nothing.
+  void dropDrag();
+  /// Ends a press that has not moved yet when the clip under it is gone
+  /// or no longer selected: there is nothing left to drag.
+  void checkPress();
   void clampScroll();
+  /// The columns in sight among the first `count`.
+  [[nodiscard]] std::pair<int, int> visibleAmong(std::size_t among) const;
+  void scrollToColumn(int column);
   void request();
   void dragTo(Drag &drag, QPointF point);
   void bandTo(const Drag &drag, Qt::KeyboardModifiers modifiers);

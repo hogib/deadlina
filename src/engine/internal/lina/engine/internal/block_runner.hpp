@@ -44,6 +44,12 @@
 // after the graph, on the beats of the block's stretch of the timeline. A
 // render (setRendering()) gets neither.
 //
+// Delay compensation. When a device delays its track, Tracktion delays every
+// other path to match, so what a block's stretch of the timeline sounds like
+// leaves the graph that much later. The clicks, which do not go through the
+// graph, are taken from as much earlier on the timeline, and none is heard
+// before the first frame of the run comes out.
+//
 // The playhead object belongs to the engine's playback context, which is
 // made at the first play() or the first opening of a system device, and
 // lives as long as the Engine. Tracktion frees
@@ -139,6 +145,14 @@ public:
   void render(std::span<float *const> outputs,
               std::span<const float *const> inputs, int frames, bool mute);
 
+  /// Message thread: the frames by which the playback graph delays everything
+  /// it plays, to keep tracks aligned whose devices delay them (doc 09,
+  /// "Delay compensation"). The clicks are held back by as much, and the
+  /// audible frame lags by it.
+  void setCompensatedDelay(std::int64_t frames) {
+    compensatedDelay_.store(frames, std::memory_order_relaxed);
+  }
+
   /// Message thread. `playing` is whether the transport plays.
   [[nodiscard]] Playhead playhead(bool playing) const;
 
@@ -162,12 +176,13 @@ private:
           std::span<const float *const> inputs,
           std::span<const LiveMidiEvent> midi);
   /// Adds the count-in's clicks that still sound, and the metronome's,
-  /// after the graph has run a block. `rolling` is the playhead while the
-  /// transport plays, null otherwise.
+  /// after the graph has run a block, `delay` frames late as the graph's
+  /// audio is. `rolling` is the playhead while the transport plays, null
+  /// otherwise.
   void addMetronome(const ClickPlan &plan,
                     std::span<float *const, channelCount> channels, int frames,
-                    const tracktion::graph::PlayHead *rolling, bool rendering)
-      [[clang::nonblocking]];
+                    const tracktion::graph::PlayHead *rolling, bool rendering,
+                    std::int64_t delay) [[clang::nonblocking]];
   void copyOut(std::span<float *const> outputs, int offset, int frames,
                bool mute) const [[clang::nonblocking]];
 
@@ -175,6 +190,7 @@ private:
   LiveControl *live_;
   HandOff<const ClickPlan> clicks_;
   std::atomic<bool> rendering_{false};
+  std::atomic<std::int64_t> compensatedDelay_{0};
   tracktion::HostedAudioDeviceInterface *host_ = nullptr;
   int blockSize_ = 0;
   std::int64_t outputLatency_ = 0;
@@ -207,6 +223,8 @@ private:
   std::int64_t countInLength_ = 0;
   std::int64_t countInTicks_ = 0;
   std::int64_t countInPhase_ = 0;
+  /// Frames the transport has rolled in the run since its count-in.
+  std::int64_t rolled_ = 0;
   /// The count-in has just ended: the next part played starts the run.
   bool moveToStart_ = false;
   std::int64_t heldFrames_ = 0;

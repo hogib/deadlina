@@ -7,6 +7,7 @@ lina_add_library(lina_app
   SOURCES
     application.cpp
     options.cpp
+    plugin_scan_runner.cpp
   PUBLIC_LIBRARIES
     Qt6::Gui
     Qt6::Qml

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/ui/testing/fake_playback.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -95,6 +98,49 @@ FakePlayback::state(const model::Project & /*project*/) const {
       .playing = playing,
       .position = playing ? position : model::TickPosition{.ticks = 0},
   };
+}
+
+std::vector<engine::DeviceParameter>
+FakePlayback::deviceParameters(model::DeviceId device) const {
+  const auto found = parameters.find(device);
+  if (found == parameters.end()) {
+    return {};
+  }
+  std::vector<engine::DeviceParameter> now = found->second;
+  const model::Device *stored =
+      project ? model::findDevice(*project, device).device : nullptr;
+  for (engine::DeviceParameter &parameter : now) {
+    if (stored != nullptr) {
+      const auto value = std::ranges::find(stored->parameters, parameter.id,
+                                           &model::ParameterValue::id);
+      if (value != stored->parameters.end()) {
+        parameter.value = value->value;
+      }
+    }
+    parameter.text = std::to_string(std::lround(parameter.value * 100)) + " %";
+  }
+  return now;
+}
+
+std::optional<double>
+FakePlayback::parameterFromText(model::DeviceId /*device*/,
+                                const std::string & /*parameter*/,
+                                const std::string &text) const {
+  double percent = 0.0;
+  if (!(std::istringstream(text) >> percent) || percent < 0.0 ||
+      percent > 100.0) {
+    return std::nullopt;
+  }
+  return percent / 100.0;
+}
+
+std::expected<void, std::string>
+FakePlayback::openEditor(model::DeviceId device, const std::string &title) {
+  if (editorFailure) {
+    return std::unexpected(*editorFailure);
+  }
+  openEditors.insert_or_assign(device, title);
+  return {};
 }
 
 std::optional<std::string>

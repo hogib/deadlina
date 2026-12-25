@@ -36,6 +36,7 @@ lina_add_engine_test(lina_engine_render_test engine_render_test.cpp)
 lina_add_catch_test(lina_engine_unit_tests
   SOURCES
     audio_plan_test.cpp
+    bypass_fade_test.cpp
     lane_recording_test.cpp
     live_input_test.cpp
     metronome_test.cpp
@@ -64,6 +65,9 @@ lina_add_projection_test(lina_projection_audio_test projection_audio_test.cpp)
 lina_add_projection_test(lina_projection_player_test projection_player_test.cpp)
 lina_add_projection_test(lina_projection_mixer_test projection_mixer_test.cpp)
 lina_add_projection_test(lina_projection_live_test projection_live_test.cpp)
+# What the interface shows of the mixer: levels, the compensated delay, and the clicks that
+# follow it.
+lina_add_projection_test(lina_mixer_figures_test mixer_figures_test.cpp)
 lina_add_projection_test(lina_projection_sequencer_test projection_sequencer_test.cpp)
 lina_add_projection_test(lina_projection_session_test projection_session_test.cpp)
 lina_add_projection_test(lina_projection_session_audio_test projection_session_audio_test.cpp)

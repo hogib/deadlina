@@ -204,6 +204,7 @@ void DocumentController::endGesture() {
   }
   gestureChanges_ = {};
   announceHistory(modifiedBefore);
+  Q_EMIT gestureEnded();
 }
 
 void DocumentController::cancelGesture() {
@@ -219,6 +220,7 @@ void DocumentController::cancelGesture() {
     dispatch(changes);
   }
   announceHistory(modifiedBefore);
+  Q_EMIT gestureEnded();
 }
 
 bool DocumentController::replaceGesture(const GestureComposer &compose) {

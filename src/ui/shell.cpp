@@ -33,10 +33,16 @@ Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
       waveforms_(document_, overviews == nullptr ? *ownOverviews_ : *overviews),
       arrangement_(document_, transport_, appearance_),
       session_(document_, transport_, playback, appearance_),
-      editor_(document_, appearance_) {
+      editor_(document_, appearance_), selection_(document_),
+      parameters_(document_, playback), controls_(document_, parameters_),
+      mixer_(document_, playback),
+      devices_(document_, selection_, parameters_, playback) {
   transport_.usePreferences(preferences_);
   connectViews();
+  connectMixer();
   registerCommands();
+  registerMixerCommands();
+  registerDeviceCommands();
   markRepeating();
 
   for (const auto signal : {
@@ -124,6 +130,8 @@ void Shell::deleteSelection() {
     session_.deleteSelection();
   } else if (editorHasKeys()) {
     editor_.deleteSelection();
+  } else if (devicesHaveKeys()) {
+    devices_.remove(devices_.currentRow());
   } else {
     arrangement_.deleteSelection();
   }
@@ -134,6 +142,8 @@ void Shell::duplicateSelection() {
     session_.duplicateSelection();
   } else if (editorHasKeys()) {
     editor_.duplicateSelection();
+  } else if (devicesHaveKeys()) {
+    devices_.duplicate(devices_.currentRow());
   } else {
     arrangement_.duplicateSelection();
   }
@@ -154,6 +164,8 @@ void Shell::nudge(int steps) {
     session_.moveSelection(steps, 0);
   } else if (editorHasKeys()) {
     editor_.nudge(steps);
+  } else if (devicesHaveKeys()) {
+    devices_.stepCurrent(steps);
   } else {
     arrangement_.nudge(steps);
   }
@@ -177,7 +189,13 @@ void Shell::editorOrArrangement(void (ClipEditorController::*editor)(),
 }
 
 bool Shell::editorHasKeys() const {
-  return workspace_.focusedPane() == Workspace::Pane::Clip;
+  return workspace_.focusedPane() == Workspace::Pane::Clip &&
+         workspace_.detail() == Workspace::Detail::ClipEditor;
+}
+
+bool Shell::devicesHaveKeys() const {
+  return workspace_.focusedPane() == Workspace::Pane::Clip &&
+         workspace_.detail() == Workspace::Detail::DeviceChain;
 }
 
 void Shell::connectViews() {
@@ -187,17 +205,25 @@ void Shell::connectViews() {
   connect(&arrangement_, &ArrangementController::selectionChanged, this,
           [this] {
             if (arrangement_.selectedCount() == 1) {
-              editor_.open(arrangement_.selection().front());
+              showClip(arrangement_.selection().front());
             }
           });
   connect(&session_, &SessionController::selectionChanged, this, [this] {
     const auto clips = session_.selectedClips();
     if (clips.size() == 1) {
-      editor_.open(clips.front());
+      showClip(clips.front());
+    }
+    // A slot belongs to a track even when it is empty.
+    if (!session_.selection().empty()) {
+      const model::SlotLocation found =
+          model::findSlot(document_.project(), session_.selection().front());
+      if (found.track != nullptr) {
+        selection_.select(found.track->id);
+      }
     }
   });
   const auto open = [this](model::ClipId clip) {
-    editor_.open(clip);
+    showClip(clip);
     workspace_.setFocusedPane(Workspace::Pane::Clip);
   };
   connect(&arrangement_, &ArrangementController::clipOpened, this, open);
@@ -310,6 +336,8 @@ void Shell::registerCommands() {
             arrangement_.cancelDrag();
             session_.cancelDrag();
             editor_.cancelDrag();
+            controls_.cancelDrag();
+            devices_.cancelMove();
           },
   });
   commands_.add({
@@ -590,7 +618,11 @@ void Shell::registerCommands() {
       .description = tr("Shows the clip editor below the views and gives it "
                         "the keys."),
       .shortcuts = keys({ctrl | Qt::Key_3}),
-      .action = [this] { workspace_.setFocusedPane(Workspace::Pane::Clip); },
+      .action =
+          [this] {
+            workspace_.setDetail(Workspace::Detail::ClipEditor);
+            workspace_.setFocusedPane(Workspace::Pane::Clip);
+          },
   });
   commands_.add({
       .id = QStringLiteral("view.hideClip"),
@@ -757,11 +789,14 @@ void Shell::refreshCommands() {
   // says why it cannot (TransportController::play).
   const bool session = sessionHasKeys();
   const bool editor = editorHasKeys();
+  const bool devices = devicesHaveKeys();
   bool selected = arrangement_.selectedCount() > 0;
   if (session) {
     selected = !session_.selectedClips().empty();
   } else if (editor) {
     selected = editor_.selectedCount() > 0;
+  } else if (devices) {
+    selected = devices_.currentRow() >= 0;
   }
   for (const char *id : {"edit.delete", "edit.duplicate"}) {
     commands_.setEnabled(QString::fromLatin1(id), selected);
@@ -782,12 +817,17 @@ void Shell::refreshCommands() {
     commands_.setEnabled(QString::fromLatin1(id),
                          editor && editor_.selectedCount() > 0);
   }
-  commands_.setName(QStringLiteral("edit.moveEarlier"),
-                    session ? tr("Select Slot to the Left")
-                            : tr("Move Earlier"));
-  commands_.setName(QStringLiteral("edit.moveLater"),
-                    session ? tr("Select Slot to the Right")
-                            : tr("Move Later"));
+  QString earlier = tr("Move Earlier");
+  QString later = tr("Move Later");
+  if (session) {
+    earlier = tr("Select Slot to the Left");
+    later = tr("Select Slot to the Right");
+  } else if (devices) {
+    earlier = tr("Select Previous Device");
+    later = tr("Select Next Device");
+  }
+  commands_.setName(QStringLiteral("edit.moveEarlier"), earlier);
+  commands_.setName(QStringLiteral("edit.moveLater"), later);
   commands_.setName(QStringLiteral("notes.up"),
                     session ? tr("Select Slot Above") : tr("Transpose Up"));
   commands_.setName(QStringLiteral("notes.down"),
@@ -796,10 +836,15 @@ void Shell::refreshCommands() {
                        editor_.midi() && !editor_.notes().empty());
   commands_.setEnabled(QStringLiteral("view.hideClip"),
                        workspace_.clipVisible());
+  commands_.setName(QStringLiteral("view.hideClip"),
+                    workspace_.detail() == Workspace::Detail::ClipEditor
+                        ? tr("Hide Clip Editor")
+                        : tr("Hide Device Chain"));
   commands_.setEnabled(
       QStringLiteral("edit.cancelDrag"),
       transport_.tempoDragging() || workspace_.dividerDragging() ||
-          arrangement_.dragging() || session_.dragging() || editor_.dragging());
+          arrangement_.dragging() || session_.dragging() ||
+          editor_.dragging() || controls_.dragging() || devices_.dragging());
   commands_.setEnabled(
       QStringLiteral("session.launch"),
       session && (session_.sceneSelected() || session_.selectedCount() > 0));
@@ -839,6 +884,8 @@ void Shell::refreshCommands() {
                        mode != Appearance::Mode::Light);
   commands_.setEnabled(QStringLiteral("view.dark"),
                        mode != Appearance::Mode::Dark);
+  refreshMixerCommands();
+  refreshDeviceCommands();
 }
 
 } // namespace lina::ui

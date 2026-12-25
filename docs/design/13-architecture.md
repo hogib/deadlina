@@ -48,7 +48,7 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 | `lina_engine` | Projection into a Tracktion edit, transport and launch control, recording, rendering, plugin hosting, engine-state snapshots | `lina_model`, Tracktion, JUCE | Qt |
 | `lina_bridge` | Event-loop integration; the interface's view of the engine (`Playback`, `EnginePlayback`) | `lina_model`, `lina_engine`'s public headers, Qt | Tracktion or JUCE types in any header QML can see |
 | `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance), the application's preferences, QML and custom scene-graph items; the commands that keep clips and notes from overlapping when an edit places them | `lina_bridge`, `lina_model`, `lina_format`, `lina_media`'s public headers (waveform overviews), Qt Quick | Tracktion, JUCE |
-| `lina_app` | `main`, command line, start-up | all | |
+| `lina_app` | `main`, command line, start-up, running plugin scans | all | |
 
 - The build enforces the "must not use" column: `lina_model` and `lina_format` have no Qt or
   JUCE include paths, so a stray include is a compile error. The Qt Quick spike built its model
@@ -75,6 +75,7 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
 | Qt render | Scene-graph rendering. Reads item state during the sync phase while the main thread is blocked | Never touches the engine |
 | Audio (several) | The sound device's own thread, which runs Tracktion's node graph, and Tracktion's helper threads: playback, plugins, launch timing | No allocation, locks, I/O or logging (`CLAUDE.md`); never touches the document |
 | Workers | Imports, waveform overviews, tempo detection, file copying and hashing, writing saves and recovery copies; loading the pages of mapped audio files before playback reads them | Deliver results to the main thread; never mutate the document themselves |
+| Plugin scan | Runs one scan at a time: starts the child processes and waits for them (doc 15, "Scanning") | Reports progress and the result to the main thread through Qt's event loop. Cancelling, or closing LINA, kills the child under way |
 | Recording writer | Empties the recording rings of armed tracks every 20 ms; writes audio takes to disk and turns MIDI takes into notes | LINA's own (adopted), made with the first armed track and asleep while nothing is armed or under way. A short lock guards its bookkeeping and another its disk work, so the main thread never waits for the disk; the audio thread takes neither ("The projection as built", 12) |
 
 - **One event loop.** Qt owns it. JUCE's file descriptors are watched with Qt socket notifiers,
@@ -130,7 +131,7 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
    itself, MIDI and audio (adopted; "The projection as built", 3, 6 and 10), and Tracktion's launch
    handles are not used: one clip per track, scene launch with empty slots stopping, "stop all", the
    relaunch set, launch boundaries computed in ticks, rounding record length to quantisation,
-   return-track and send bookkeeping, exclusive solo.
+   return-track and send bookkeeping, what solo silences.
 6. **What flows back, and how:**
    - *Engine state* (playhead, slot states, meters, dropout count, total compensated delay) is
      published as snapshots and atomics that the interface polls once per frame.
@@ -207,10 +208,11 @@ Built ahead of the projection.
    frame; the device's thread reads the run that `play()` requests with a single try and takes
    a torn read as "not yet", so it never waits for the message thread. Two positions are
    given: the frame processed, and the frame heard, which is that less the output latency the
-   device reports (never earlier than the start of the run). The device reports only its own
-   buffers, not what PipeWire adds. After a tempo change the position is Tracktion's, which
-   keeps its musical place. During a count-in the playhead stays on the start frame and also
-   gives the count-in's frames still to play ("The projection as built", 12).
+   device reports and the compensated delay (never earlier than the start of the run). The
+   device reports only its own buffers, not what PipeWire adds. After a tempo change the
+   position is Tracktion's, which keeps its musical place. During a count-in the playhead stays on
+   the start frame and also gives the count-in's frames still to play ("The projection as built",
+   12).
 10. **Transport position.** Two behaviours of Tracktion's transport shape recording.
     - Tracktion clamps the transport position at 0.5 seconds before the start of the edit
       (before its own count-in, which LINA leaves at none). A count-in of a bar or more cannot
@@ -265,6 +267,12 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
    unity gain at centre (+3.01 dB hard to one side). Both are applied by a plugin of LINA's
    own with a 5 millisecond ramp counted in frames; Tracktion's volume and pan plugin is not
    used. Sends are after the fader.
+   - *Levels.* The same plugin keeps the highest level that left it on each side in an atomic,
+     which the audio thread raises and `Engine::takeLevels()` takes back to zero. Neither thread
+     waits, and a peak is told once, however seldom the levels are read. A render leaves none.
+   - *Compensated delay.* `Engine::compensatedDelay()` is the latency of Tracktion's current
+     graph. The engine hands it to the clicks, the playhead and the placement of takes whenever a
+     graph is made, also when a plugin changes its delay while it runs.
 6. **LINA plays audio clips itself** (adopted). Tracktion's clip launcher plays the arrangement
    and the slot together for up to about 100 ms when a slot clip takes over, adds
    fades of its own, keeps its own timing and cannot repitch. Audio clips do not become
@@ -345,9 +353,12 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
     thread, compared with the counts LINA caused, so the main thread can tell the plugin's own
     changes from LINA's. The engine reports per device whether its plugin is missing, did not
     load, or did not take its stored state, and gives the parameter list for a generic panel.
-    Editor windows are JUCE windows behind a seam the tests replace. The engine's property
-    storage refuses Tracktion's known-plugin list, so no second, stale copy of the catalog is
-    kept. The application polls for plugin state changes every 100 ms (doc 15, "Plugin state").
+    A hosted plugin's bypass is LINA's own (doc 15, "Running plugins", 5), so Tracktion always
+    sees the plugin as enabled. `Engine::parameterFromText()` turns typed text into a parameter
+    value (doc 15, "Parameters and automation", 4). Editor windows are JUCE windows behind a seam
+    the tests replace. The engine's property storage refuses Tracktion's known-plugin list, so no
+    second, stale copy of the catalog is kept. The application polls for plugin state changes
+    every 100 ms (doc 15, "Plugin state").
 12. **Recording and monitoring** (adopted; docs 04, 05, 06, 08 and 09). A track's arm,
     monitoring and input reach the audio thread as one atomic word, kept by the plugin that
     runs the track's scheduler; changing them rebuilds nothing. An armed track gets its
@@ -397,8 +408,10 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
       abandon request, so the slot stops waiting for its clip and the arrangement takes the
       track back.
     - *Placement.* `Engine::recordLatency()`: audio by the device's input and output latency
-      plus the correction (`setRecordLatencyCorrection()`), MIDI by the output latency alone.
-      The device's figures leave out PipeWire's quantum (engine bring-up, item 9).
+      plus the compensated delay plus the correction (`setRecordLatencyCorrection()`), MIDI by
+      the output latency plus the compensated delay. A take keeps the figure it began with, so a
+      delay that changes meanwhile leaves no gap or overlap in it. The device's figures leave out
+      PipeWire's quantum (engine bring-up, item 9).
     - *Count-in and metronome.* Because Tracktion clamps its transport position (engine
       bring-up, item 10), the count-in runs on Tracktion's timeline from the start frame. For
       its length the block runner runs the graph with every LINA player holding its clips, so
@@ -408,8 +421,10 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
       device's thread between two graph runs) for the next part to play from the start frame.
       The metronome's clicks, two decaying tones made on the main thread for the device's rate,
       are added after the graph on the beats of each block's stretch of the timeline, worked
-      out through the same time map as clips. A render gets neither. Tracktion's click track
-      and count-in are not used.
+      out through the same time map as clips. Clicks do not pass through the graph, so both kinds
+      are held back by the compensated delay, and none sounds before the first frame of the run
+      comes out. They stop with the transport, those of a count-in included. A render gets
+      neither. Tracktion's click track and count-in are not used.
     - *Ending on detach.* A take ends, as far as it got and marked as cut short, when no
       playback graph holds its capture any more: its track goes, the project is set anew, or
       the device closes or is opened again, a render included. A render neither hears nor
@@ -451,6 +466,11 @@ the help area, notices and questions, light and dark.
    in `lina_bridge`, so tests replace it with a fake. Output goes to a sound device of the
    system. Only when none can be opened does the fallback run: the engine's own device driven
    by hand, in real time from a timer on the main thread, with its audio discarded.
+   - For the mixer and the device chain the interface polls `takeLevels()`, `compensatedDelay()`
+     and `isEditorOpen()`. `parameterFromText()` is called when the user types a value.
+   - The application's 100 ms timer (doc 15, "Plugin state") also calls `Shell::pollEngine()`,
+     which reads what plugins changed on their own, device problems, open editors, the
+     compensated delay and, while no mixer reads them every frame, the levels.
 4. **Playhead.** The bridge reads the engine's playhead (engine bring-up, item 9) and converts
    the frame heard to ticks at the current tempo; the interface polls it once per frame, only
    while playing.
@@ -467,7 +487,8 @@ the help area, notices and questions, light and dark.
 
 ### The views as built
 
-Built: the arrangement, the session grid, the note editor with its velocity lane, and waveforms.
+Built: the arrangement, the session grid, the note editor with its velocity lane, waveforms, the
+mixer, the device chain and the device browser.
 
 1. **Three layers.** Each view has a controller (`ArrangementController`, `SessionController`,
    `ClipEditorController`) that holds zoom, scroll, snapping and selection and turns pointer
@@ -518,6 +539,26 @@ Built: the arrangement, the session grid, the note editor with its velocity lane
 9. **Measured** with `lina_ui_frame_bench` (doc 14) on the reference machine: doc 11, "Interface
    responsiveness", 6. The slowest case, a drag that changes 10,000 velocities, takes 10.8 ms a
    frame (median): each pointer move takes the edit back and applies it again.
+10. **The mixer.** `MixerController` holds the strips, mute and solo, the meters and the compensated
+    delay. Strips are a horizontal QML list that makes items only for the columns in sight and
+    scrolls with the session grid. Each meter is a small scene-graph item (`LevelMeter`). The
+    levels are read every frame only while the mixer is visible and the transport plays or a
+    meter still shows a level.
+11. **Selection.** `TrackSelection` holds the one selected track for both views, the mixer and the
+    device chain (doc 12, "Layout", rule 3).
+12. **Controls.** Volume, pan, sends and device parameters are all shown by one QML control over
+    `ParameterControl`; `ControlEditor` turns drags, key steps and typed text into commands. A
+    drag is one gesture; a save or a question that ends the gesture ends the drag.
+13. **The device chain and browser.** `DeviceChainController` lists the selected track's devices,
+    `DeviceBrowser` what can be added and what failed its scan. A second kind of device, such as
+    LINA's own (doc 17), plugs in at two interfaces:
+    - `DeviceOfferSource` gives the browser its entries; `PluginOffers` is the one for plugins.
+    - `ParameterSource` gives a device's parameters and reads typed text; `PluginParameters`
+      answers for every device that no source added later handles.
+14. **Plugin scans.** The browser starts and cancels scans through the `PluginScans` interface,
+    which the application implements with `PluginScanRunner` on a thread of its own (the threads
+    table). It offers a scan for new and changed plugins, a retry of the failed ones and a full
+    rescan, and shows how far a scan has got. A cancelled scan keeps what it has found.
 
 ## Start-up and shutdown
 

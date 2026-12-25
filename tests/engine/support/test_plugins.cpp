@@ -17,6 +17,7 @@ namespace te = tracktion;
 
 constexpr const char *delayFramesProperty = "delayFrames";
 constexpr const char *gainProperty = "gain";
+constexpr const char *reportedProperty = "reported";
 
 /// The frame inside a block that a MIDI message belongs to. Its timestamp is
 /// in seconds from the start of the block; the engine's own plugin hosting
@@ -30,6 +31,7 @@ int frameOf(const juce::MidiMessage &message, double sampleRate, int frameCount)
 
 constexpr const char *delayParameter = "delay";
 constexpr const char *gainParameter = "gain";
+constexpr const char *reportedParameter = "reported";
 
 class ToneBinding final : public internal::DeviceBinding {
 public:
@@ -50,15 +52,20 @@ public:
   void apply(te::Plugin &plugin, const model::Device &device) const override {
     int delayFrames = 0;
     float gain = 1.0F;
+    bool reported = false;
     for (const model::ParameterValue &parameter : device.parameters) {
       if (parameter.id == delayParameter) {
         delayFrames = static_cast<int>(
             std::lround(parameter.value * maxDeviceDelayFrames));
       } else if (parameter.id == gainParameter) {
         gain = static_cast<float>((4.0 * parameter.value) - 2.0);
+      } else if (parameter.id == reportedParameter) {
+        reported = parameter.value >= 0.5;
       }
     }
     plugin.state.setProperty(juce::Identifier(delayFramesProperty), delayFrames,
+                             nullptr);
+    plugin.state.setProperty(juce::Identifier(reportedProperty), reported,
                              nullptr);
     dynamic_cast<DelayGainEffect &>(plugin).setGain(gain);
   }
@@ -103,6 +110,12 @@ model::Device delayGainDevice(int delayFrames, float gain) {
       },
       {.id = gainParameter, .value = (static_cast<double>(gain) + 2.0) / 4.0},
   };
+  return device;
+}
+
+model::Device latentDevice(int delayFrames) {
+  model::Device device = delayGainDevice(delayFrames, 1.0F);
+  device.parameters.push_back({.id = reportedParameter, .value = 1.0});
   return device;
 }
 
@@ -221,18 +234,25 @@ DelayGainEffect::DelayGainEffect(const te::PluginCreationInfo &info)
 
 DelayGainEffect::~DelayGainEffect() { notifyListenersOfDeletion(); }
 
-juce::ValueTree DelayGainEffect::create(int delayFrames, float gain) {
+juce::ValueTree DelayGainEffect::create(int delayFrames, float gain,
+                                        bool reported) {
   return te::createValueTree(te::IDs::PLUGIN, te::IDs::type, xmlTypeName,
                              juce::Identifier(delayFramesProperty), delayFrames,
-                             juce::Identifier(gainProperty), gain);
+                             juce::Identifier(gainProperty), gain,
+                             juce::Identifier(reportedProperty), reported);
 }
 
-void DelayGainEffect::initialise(
-    [[maybe_unused]] const te::PluginInitialisationInfo &info) {
+double DelayGainEffect::getLatencySeconds() { return reportedSeconds_; }
+
+void DelayGainEffect::initialise(const te::PluginInitialisationInfo &info) {
   const int delayFrames =
       std::max(0, static_cast<int>(state.getProperty(
                       juce::Identifier(delayFramesProperty))));
   gain_ = static_cast<float>(state.getProperty(juce::Identifier(gainProperty)));
+  reportedSeconds_ =
+      static_cast<bool>(state.getProperty(juce::Identifier(reportedProperty)))
+          ? delayFrames / info.sampleRate
+          : 0.0;
   for (auto &channel : history_) {
     channel.assign(static_cast<std::size_t>(delayFrames), 0.0F);
   }

@@ -14,6 +14,7 @@
 #include <expected>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace lina::engine {
 
@@ -80,6 +81,10 @@ struct DeviceParameter {
   /// is continuous.
   int steps{0};
   bool automatable{true};
+  /// The values of a choice between named ones, in order; they need not be
+  /// evenly spaced (an LV2 enumeration). Empty for any other parameter, whose
+  /// steps, if it has some, are even.
+  std::vector<double> choices;
 
   friend bool operator==(const DeviceParameter &,
                          const DeviceParameter &) = default;

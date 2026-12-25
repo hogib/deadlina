@@ -4,7 +4,16 @@
 #include "lina/engine/internal/plugin_scan.hpp"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <cstddef>
+#include <memory>
+#include <numeric>
 #include <set>
+#include <span>
+#include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace lina::engine::internal {
@@ -39,6 +48,169 @@ findParameter(juce::AudioPluginInstance const &instance,
     }
   }
   return nullptr;
+}
+
+// --- Values typed as text ---
+//
+// JUCE answers every text with a value: a default or zero for one it cannot
+// read, an end of the range for a number past it. None of that is what was
+// typed, so what comes back is held against what the parameter shows.
+
+/// A stepped parameter with more values than this is typed as a number.
+constexpr int mostNamedSteps = 1'000;
+
+struct TypedNumber {
+  double value = 0.0;
+  /// Half of the last digit written: how far a rounded number may be off.
+  double precision = 0.0;
+  /// Nothing follows it.
+  bool whole = false;
+};
+
+/// The number a text starts with, with a decimal point or comma; one in
+/// thousands ("1.2 kHz") as what it stands for.
+std::optional<TypedNumber> numberIn(const juce::String &text) {
+  std::string plain = text.trim().toStdString();
+  std::ranges::replace(plain, ',', '.');
+  if (plain.starts_with('+')) {
+    plain.erase(0, 1);
+  }
+  TypedNumber number;
+  const std::string_view all(plain);
+  const char *first = std::to_address(all.begin());
+  const auto [end, error] =
+      std::from_chars(first, std::to_address(all.end()), number.value);
+  if (error != std::errc{} || !std::isfinite(number.value)) {
+    return std::nullopt;
+  }
+  const auto length = static_cast<std::size_t>(end - first);
+  const std::string_view digits = all.substr(0, length);
+  const std::size_t point = digits.find('.');
+  const auto decimals =
+      point == std::string_view::npos ? 0 : digits.size() - point - 1;
+  number.precision = 0.5 * std::pow(10.0, -static_cast<double>(decimals));
+  std::string_view rest = all.substr(length);
+  number.whole = rest.empty();
+  rest.remove_prefix(std::min(rest.find_first_not_of(' '), rest.size()));
+  if (rest.starts_with('k')) {
+    constexpr double thousand = 1'000.0;
+    number.value *= thousand;
+    number.precision *= thousand;
+  }
+  return number;
+}
+
+juce::String shownAt(const juce::HostedAudioProcessorParameter &parameter,
+                     float value) {
+  return parameter.getText(value, textLength).trim();
+}
+
+/// The normalised values of an LV2 enumeration, in order; none for any other
+/// parameter. JUCE tells how many there are but not where: each stretch of the
+/// range is shown under the name of the value nearest to it, and a name gives
+/// its value.
+std::vector<double>
+choicesOf(const juce::HostedAudioProcessorParameter &parameter) {
+  if (!parameter.isDiscrete() || parameter.isBoolean() ||
+      parameter.getNumSteps() < 2 || parameter.getAllValueStrings().isEmpty()) {
+    return {};
+  }
+  struct Stretch {
+    float from;
+    float to;
+  };
+  // Two values closer than this are taken for one.
+  constexpr float finest = 1e-6F;
+  const auto nameAt = [&parameter](float value) {
+    return parameter.getText(value, textLength);
+  };
+  std::set<double> values{
+      parameter.getValueForText(nameAt(0.0F)),
+      parameter.getValueForText(nameAt(1.0F)),
+  };
+  std::vector<Stretch> open{{.from = 0.0F, .to = 1.0F}};
+  while (!open.empty()) {
+    const Stretch each = open.back();
+    open.pop_back();
+    if (each.to - each.from < finest || nameAt(each.from) == nameAt(each.to)) {
+      continue;
+    }
+    const float middle = std::midpoint(each.from, each.to);
+    values.insert(parameter.getValueForText(nameAt(middle)));
+    open.push_back({.from = each.from, .to = middle});
+    open.push_back({.from = middle, .to = each.to});
+  }
+  return {values.begin(), values.end()};
+}
+
+/// The value of a stepped parameter that is shown as `typed`, in any letter
+/// case, or as the same number. `choices` are its values when they are not
+/// evenly spaced.
+std::optional<double>
+stepNamed(const juce::HostedAudioProcessorParameter &parameter,
+          std::vector<double> choices, const juce::String &typed) {
+  if (choices.empty()) {
+    const int last = parameter.getNumSteps() - 1;
+    for (int step = 0; step <= last; ++step) {
+      choices.push_back(static_cast<float>(step) /
+                        static_cast<float>(std::max(last, 1)));
+    }
+  }
+  const auto number = numberIn(typed);
+  std::optional<double> alike;
+  for (const double value : choices) {
+    const juce::String shown = shownAt(parameter, static_cast<float>(value));
+    if (shown == typed) {
+      return value;
+    }
+    const auto shownNumber = numberIn(shown);
+    if (!alike &&
+        (shown.equalsIgnoreCase(typed) ||
+         (number && number->whole && shownNumber && shownNumber->whole &&
+          number->value == shownNumber->value))) {
+      alike = value;
+    }
+  }
+  return alike;
+}
+
+/// JUCE reads the number itself for an LV2 port, and wants it in the range,
+/// whose ends the port shows.
+std::optional<double>
+lv2Value(const juce::HostedAudioProcessorParameter &parameter,
+         const juce::String &typed) {
+  const auto number = numberIn(typed);
+  const auto lowest = numberIn(shownAt(parameter, 0.0F));
+  const auto highest = numberIn(shownAt(parameter, 1.0F));
+  if (!number || !lowest || !highest || number->value < lowest->value ||
+      number->value > highest->value) {
+    return std::nullopt;
+  }
+  return parameter.getValueForText(juce::String(number->value));
+}
+
+/// The plugin's own reading, if it shows the value it gives as what was
+/// typed: a plugin that reads no text, and one that holds a number to its
+/// range, show something else.
+std::optional<double>
+readByPlugin(const juce::HostedAudioProcessorParameter &parameter,
+             const juce::String &typed) {
+  const float value = parameter.getValueForText(typed);
+  // Not a number is refused too.
+  if (std::isnan(value) || value < 0.0F || value > 1.0F) {
+    return std::nullopt;
+  }
+  const juce::String shown = shownAt(parameter, value);
+  if (shown.equalsIgnoreCase(typed)) {
+    return value;
+  }
+  const auto number = numberIn(typed);
+  const auto shownNumber = numberIn(shown);
+  constexpr double slack = 1.001;
+  const bool same = number && shownNumber &&
+                    std::abs(number->value - shownNumber->value) <=
+                        shownNumber->precision * slack;
+  return same ? std::optional<double>(value) : std::nullopt;
 }
 
 std::string stateOf(juce::AudioPluginInstance &instance) {
@@ -120,7 +292,43 @@ HostedPlugin::~HostedPlugin() = default;
 
 void HostedPlugin::initialise(const te::PluginInitialisationInfo &info) {
   ExternalPlugin::initialise(info);
+  bypass_.prepare(info.sampleRate, info.blockSizeSamples,
+                  delayFrames(info.sampleRate));
+  onDelayChanged_();
   onInitialised_();
+}
+
+void HostedPlugin::initialiseWithoutStopping(
+    const te::PluginInitialisationInfo &info) {
+  ExternalPlugin::initialiseWithoutStopping(info);
+  const int delay = delayFrames(info.sampleRate);
+  if (delay != bypass_.delay()) {
+    bypass_.setDelay(delay);
+    onDelayChanged_();
+  }
+}
+
+int HostedPlugin::delayFrames(double sampleRate) {
+  return static_cast<int>(std::lround(getLatencySeconds() * sampleRate));
+}
+
+void HostedPlugin::applyToBuffer(const te::PluginRenderContext &context) {
+  // The most channels a hosted plugin is given room for here; the bypass
+  // leaves any beyond them to the plugin. The playback graph always gives a
+  // buffer.
+  constexpr std::size_t maxChannels = 64;
+  std::array<float *, maxChannels> channels{};
+  const auto count =
+      std::min(maxChannels,
+               static_cast<std::size_t>(context.destBuffer->getNumChannels()));
+  for (std::size_t channel = 0; channel < count; ++channel) {
+    channels.at(channel) = context.destBuffer->getWritePointer(
+        static_cast<int>(channel), context.bufferStartSample);
+  }
+  const std::span used = std::span(channels).first(count);
+  bypass_.keepInput(used, context.bufferNumSamples);
+  ExternalPlugin::applyToBuffer(context);
+  bypass_.mix(used, context.bufferNumSamples);
 }
 
 std::unique_ptr<EditorHost> makeDesktopEditorHost(bool onDesktop) {
@@ -224,6 +432,15 @@ juce::AudioPluginInstance *HostedPlugins::instanceOf(Hosted &hosted) {
   if (instance != nullptr && instance != hosted.watched) {
     hosted.watched = instance;
     instance->addListener(hosted.watch.get());
+    hosted.choices.clear();
+    if (hosted.descriptor.format == "LV2") {
+      for (int index = 0; index < instance->getParameters().size(); ++index) {
+        const auto &parameter = *instance->getHostedParameter(index);
+        if (auto choices = choicesOf(parameter); !choices.empty()) {
+          hosted.choices.emplace(parameterId(parameter), std::move(choices));
+        }
+      }
+    }
   }
   return instance;
 }
@@ -243,6 +460,7 @@ void HostedPlugins::apply(te::Plugin &plugin, const model::Device &device) {
   if (hosted.plugin != &external) {
     hosted.plugin = &external;
     external.setOnInitialised([this, id = device.id] { reapply(id); });
+    external.setOnDelayChanged([this] { onDelayChanged_(); });
   }
   hosted.descriptor = device.plugin;
   hosted.wantedState = device.stateRef;
@@ -321,6 +539,7 @@ void HostedPlugins::release(model::DeviceId device) {
     return;
   }
   found->second.plugin->setOnInitialised([] {});
+  found->second.plugin->setOnDelayChanged([] {});
   found->second.editor.reset();
   unwatch(found->second);
   hosted_.erase(found);
@@ -399,9 +618,33 @@ HostedPlugins::parameters(model::DeviceId device) const {
         .text = parameter.getText(value, textLength).toStdString(),
         .steps = parameter.isDiscrete() ? parameter.getNumSteps() : 0,
         .automatable = parameter.isAutomatable(),
+        .choices = hosted->choicesFor(parameterId(parameter)),
     });
   }
   return result;
+}
+
+std::optional<double>
+HostedPlugins::parameterFromText(model::DeviceId device,
+                                 const std::string &parameter,
+                                 const std::string &text) const {
+  const Hosted *hosted = find(device);
+  juce::AudioPluginInstance const *instance =
+      hosted != nullptr ? hosted->plugin->getAudioPluginInstance() : nullptr;
+  const auto *found =
+      instance != nullptr ? findParameter(*instance, parameter) : nullptr;
+  if (found == nullptr) {
+    return std::nullopt;
+  }
+  const juce::String typed = juce::String(text).trim();
+  if (typed.isEmpty()) {
+    return std::nullopt;
+  }
+  if (found->isDiscrete() && found->getNumSteps() <= mostNamedSteps) {
+    return stepNamed(*found, hosted->choicesFor(parameter), typed);
+  }
+  return hosted->descriptor.format == "LV2" ? lv2Value(*found, typed)
+                                            : readByPlugin(*found, typed);
 }
 
 std::optional<DeviceProblem>

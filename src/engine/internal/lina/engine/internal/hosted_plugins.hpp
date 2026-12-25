@@ -31,6 +31,7 @@
 #define LINA_ENGINE_INTERNAL_HOSTED_PLUGINS_HPP
 
 #include "lina/engine/devices.hpp"
+#include "lina/engine/internal/bypass_fade.hpp"
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/plugin_catalog.hpp"
 
@@ -60,6 +61,10 @@ namespace lina::engine::internal {
 /// reached its ports yet and is lost. Values set while stopped would then be
 /// undone by the next start. HostedPlugins hands the device's values over
 /// again when it hears of it.
+///
+/// Its bypass is LINA's (bypass_fade.hpp), not Tracktion's, which switches
+/// between two blocks and clicks: as far as Tracktion knows the plugin is
+/// always enabled.
 class HostedPlugin final : public tracktion::ExternalPlugin {
 public:
   using Ptr = juce::ReferenceCountedObjectPtr<HostedPlugin>;
@@ -80,10 +85,29 @@ public:
     onInitialised_ = std::move(callback);
   }
 
+  /// Called on the message thread when a playback graph is being made and
+  /// the plugin's delay is not what it was for the last one. As above.
+  void setOnDelayChanged(std::function<void()> callback) {
+    onDelayChanged_ = std::move(callback);
+  }
+
+  /// Message thread.
+  void setBypassed(bool bypassed) { bypass_.setBypassed(bypassed); }
+
   void initialise(const tracktion::PluginInitialisationInfo &info) override;
+  void initialiseWithoutStopping(
+      const tracktion::PluginInitialisationInfo &info) override;
+  /// Not marked real-time: the plugin's own processing is not LINA's. What
+  /// LINA does around it is marked (BypassFade).
+  void applyToBuffer(const tracktion::PluginRenderContext &context) override;
 
 private:
+  /// The delay the plugin reports, in frames, as the playback graph takes it.
+  [[nodiscard]] int delayFrames(double sampleRate);
+
   std::function<void()> onInitialised_ = [] {};
+  std::function<void()> onDelayChanged_ = [] {};
+  BypassFade bypass_;
 };
 
 /// One open editor window. Destroying it closes the window.
@@ -155,6 +179,11 @@ public:
   /// tried again at once.
   void setStateLoader(StateLoader loader);
   void setEditorHost(std::unique_ptr<EditorHost> host);
+  /// Called while a playback graph is being made when a plugin's delay has
+  /// changed. Must not be empty.
+  void setOnDelayChanged(std::function<void()> callback) {
+    onDelayChanged_ = std::move(callback);
+  }
 
   // --- What the binding does (DeviceBinding) ---
 
@@ -178,6 +207,11 @@ public:
   /// The plugin's parameters as they are now, in the plugin's order.
   [[nodiscard]] std::vector<DeviceParameter>
   parameters(model::DeviceId device) const;
+  /// The normalised value the plugin reads in `text` for one of its
+  /// parameters.
+  [[nodiscard]] std::optional<double>
+  parameterFromText(model::DeviceId device, const std::string &parameter,
+                    const std::string &text) const;
   /// Why the device's plugin does not run as stored, if it does not.
   [[nodiscard]] std::optional<DeviceProblem>
   problem(model::DeviceId device) const;
@@ -222,6 +256,15 @@ private:
     std::map<std::string, double> appliedParameters;
     model::PluginDescriptor descriptor;
     std::unique_ptr<EditorWindow> editor;
+    /// The values of each parameter that is a choice between named ones, by
+    /// its identifier (DeviceParameter::choices), read once per instance.
+    std::map<std::string, std::vector<double>> choices;
+
+    [[nodiscard]] std::vector<double>
+    choicesFor(const std::string &parameter) const {
+      const auto found = choices.find(parameter);
+      return found == choices.end() ? std::vector<double>{} : found->second;
+    }
   };
 
   class Binding final : public DeviceBinding {
@@ -267,6 +310,7 @@ private:
   std::map<std::pair<std::string, std::string>, juce::PluginDescription>
       descriptions_;
   StateLoader loader_;
+  std::function<void()> onDelayChanged_ = [] {};
   std::unique_ptr<EditorHost> editorHost_;
   std::vector<std::filesystem::path> lv2Folders_;
   std::set<std::string> lv2Uris_;

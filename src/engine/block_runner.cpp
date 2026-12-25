@@ -96,6 +96,7 @@ void BlockRunner::runBlock(std::span<float *const, channelCount> channels,
   auto *head = head_.load(std::memory_order_acquire);
   const bool rolling = head != nullptr && head->isPlaying();
   const bool rendering = rendering_.load(std::memory_order_relaxed);
+  const std::int64_t delay = compensatedDelay_.load(std::memory_order_relaxed);
   if (request_.at(runWord) != countInRun_) {
     // A new run takes up its count-in.
     countInRun_ = request_.at(runWord);
@@ -104,11 +105,13 @@ void BlockRunner::runBlock(std::span<float *const, channelCount> channels,
     countInTicks_ = fromWord(request_.at(countInTicksWord));
     countInPhase_ = fromWord(request_.at(countInPhaseWord));
     countInPlayed_ = 0;
+    rolled_ = 0;
     moveToStart_ = false;
   }
-  if (countInLeft_ > 0 && !rolling) {
-    // Stopped during its count-in.
+  if (!rolling) {
+    // Stopped: no count-in goes on, nor do clicks that were held back.
     countInLeft_ = 0;
+    countInPlayed_ = 0;
   }
   // The count-in: the graph runs with every player holding its clips, so
   // live input is heard; the clicks go on top.
@@ -116,7 +119,7 @@ void BlockRunner::runBlock(std::span<float *const, channelCount> channels,
   if (countingIn > 0) {
     const auto part =
         runPart(channels, frames, 0, countingIn, true, inputs, midi);
-    addClicks(plan, part, countingIn, countInPlayed_, 0, countInPhase_,
+    addClicks(plan, part, countingIn, countInPlayed_ - delay, 0, countInPhase_,
               countInTicks_);
     countInPlayed_ += countingIn;
     countInLeft_ -= countingIn;
@@ -136,7 +139,7 @@ void BlockRunner::runBlock(std::span<float *const, channelCount> channels,
     }
     const auto part =
         runPart(channels, frames, countingIn, rest, false, inputs, midi);
-    addMetronome(plan, part, rest, rolling ? head : nullptr, rendering);
+    addMetronome(plan, part, rest, rolling ? head : nullptr, rendering, delay);
   }
   publish(request_, rest);
   clicks_.release();
@@ -202,24 +205,40 @@ void BlockRunner::addMetronome(const ClickPlan &plan,
                                std::span<float *const, channelCount> channels,
                                int frames,
                                const tracktion::graph::PlayHead *rolling,
-                               bool rendering) [[clang::nonblocking]] {
+                               bool rendering, std::int64_t delay)
+    [[clang::nonblocking]] {
   if (rendering) {
     return;
   }
   // The last click of a count-in rings on into the music.
   const auto clickLength =
       static_cast<std::int64_t>(plan.sounds->accent.size());
-  if (countInPlayed_ > 0 && countInPlayed_ < countInLength_ + clickLength) {
-    addClicks(plan, channels, frames, countInPlayed_, 0, countInPhase_,
+  if (countInPlayed_ > 0 &&
+      countInPlayed_ - delay < countInLength_ + clickLength) {
+    addClicks(plan, channels, frames, countInPlayed_ - delay, 0, countInPhase_,
               countInTicks_);
     countInPlayed_ += frames;
   }
-  if (!plan.enabled || rolling == nullptr) {
+  if (rolling == nullptr) {
+    return;
+  }
+  // The frames at the start of the block that come before the run's first.
+  const std::int64_t early =
+      std::clamp<std::int64_t>(delay - rolled_, 0, frames);
+  rolled_ += frames;
+  if (!plan.enabled) {
     return;
   }
   const std::int64_t start = rolling->referenceSamplePositionToTimelinePosition(
       rolling->getReferenceSampleRange().getStart());
-  addClicks(plan, channels, frames, start, 0, 0, INT64_MAX);
+  const auto whole = static_cast<std::size_t>(frames);
+  const auto skipped = static_cast<std::size_t>(early);
+  const std::array<float *, channelCount> heard{
+      std::span(channels.front(), whole).subspan(skipped).data(),
+      std::span(channels.back(), whole).subspan(skipped).data(),
+  };
+  addClicks(plan, heard, frames - early, start - delay + early, 0, 0,
+            INT64_MAX);
 }
 
 void BlockRunner::render(std::span<float *const> outputs,
@@ -313,7 +332,9 @@ Playhead BlockRunner::playhead(bool playing) const {
       .playing = playing,
       .frame = frame,
       .audibleFrame = std::max<std::int64_t>(
-          0, frame - std::min(outputLatency_, processed)),
+          0, frame - std::min(outputLatency_ + compensatedDelay_.load(
+                                                   std::memory_order_relaxed),
+                              processed)),
       .blocks = published.at(blocksWord),
       .countIn = current ? fromWord(published.at(countInLeftWord)) : countIn_,
   };

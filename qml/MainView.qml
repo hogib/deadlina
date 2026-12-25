@@ -51,7 +51,7 @@ Control {
         if (root.shell.workspace.focusedPane === Workspace.Session)
             session.forceActiveFocus();
         else if (root.shell.workspace.focusedPane === Workspace.Clip)
-            clipEditor.forceActiveFocus();
+            (clipEditor.visible ? clipEditor : deviceChain).forceActiveFocus();
         else
             arrangement.forceActiveFocus();
     }
@@ -77,8 +77,9 @@ Control {
             objectName: "views"
 
             readonly property bool both: root.shell.workspace.sessionVisible && root.shell.workspace.arrangementVisible
-            // The detail strip with the clip editor sits below the two
-            // views when it is shown (docs/design/12, "Layout").
+            // The detail strip, with the clip editor or the device chain,
+            // sits below the two views when it is shown (docs/design/12,
+            // "Layout").
             readonly property real clipHeight: root.shell.workspace.clipVisible ? Math.round(height * 0.4) : 0
             readonly property real stacked: height - clipHeight
             readonly property real shared: stacked - (both ? divider.height : 0)
@@ -125,11 +126,19 @@ Control {
                 id: clipEditor
                 objectName: "clipEditor"
                 shell: root.shell
-                visible: root.shell.workspace.clipVisible
+                visible: root.shell.workspace.clipVisible && root.shell.workspace.detail === Workspace.ClipEditor
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: views.clipHeight
+            }
+
+            DeviceChainArea {
+                id: deviceChain
+                objectName: "deviceChain"
+                shell: root.shell
+                visible: root.shell.workspace.clipVisible && root.shell.workspace.detail === Workspace.DeviceChain
+                anchors.fill: clipEditor
             }
         }
 

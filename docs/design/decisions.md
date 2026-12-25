@@ -116,6 +116,16 @@ implementation milestones, the dates on which "as built" sections of the docs be
 | 2026-12-24 | Adopted: the shortcuts for editing, zooming, launching and going to the clip editor, as built. | 12 | |
 | 2026-12-24 | Adopted: a waveform shows all channels as one shape, and notes are drawn fainter the lower their velocity. | 07, 08 | |
 | 2026-12-24 | Adopted: the Toxins phase A spec as drafted. No copy of the reference product is observed; the spec rests on public sources. | 18 | |
+| 2026-12-25 | Adopted: solo as built. A click moves the solo to the track and Ctrl or Shift adds to the soloed set. This closes doc 09's open question 1. | 09 | The *proposed* mark on doc 09's solo rule. |
+| 2026-12-25 | Adopted: bypass. A bypassed plugin keeps running; the bypass fades over 5 ms, with the signal passed through delayed to match the plugin. | 09, 15 | |
+| 2026-12-25 | Adopted: editing the device chain. Adding an instrument to a track that has one replaces it in one undo step. Copying a device does not copy its automation. | 09 | |
+| 2026-12-25 | Adopted: the compensated delay is shown in the transport bar when it is not zero and always in the mixer. | 09 | |
+| 2026-12-25 | Adopted: the metronome, the count-in and the playhead are aligned with delay-compensated audio. The count-in's clicks stop with the transport. | 04, 09, 13 | |
+| 2026-12-25 | Adopted: takes are also placed by the compensated delay, audio and MIDI alike, and a take keeps the figure it began with. | 06, 08, 11, 13 | The figures in the 2026-12-24 entry on placement. |
+| 2026-12-25 | Adopted: the mixer and detail strip as built. One selected track for the whole window; the strip shows the clip editor or the device chain, following the selection; the mixer is hidden at first, with the return tracks and the master as columns that scroll with the others. What is shown is not saved yet. | 05, 12 | |
+| 2026-12-25 | Adopted: the shortcuts for the mixer, tracks and devices, and the keys a focused control keeps, as built. | 12 | |
+| 2026-12-25 | Adopted: for now a device is dragged within its chain only; other moves go by menu, command, Enter or double-click. | 12 | |
+| 2026-12-25 | Adopted: the generic parameter panel shows for every plugin, also those with an editor. Typed text is checked before it counts as a value. | 09, 15 | The rule that only a plugin without an editor gets the panel. |
 
 ## Implementation milestones
 
@@ -133,3 +143,4 @@ implementation milestones, the dates on which "as built" sections of the docs be
 | 2026-12-24 | Toxins stage 0: the phase A list checked against the sources and the spec drafted, awaiting review. | 18 |
 | 2026-12-24 | Recording, monitoring and metronome built (WP7) in the engine, with takes put into the document by `lina_media`, `clearRange` in `lina_model`, and the metronome and count-in kept as application preferences. The window has no recording controls yet, and the application neither sets a recording folder nor collects finished takes. | 03, 04, 05, 06, 08, 09, 10, 11, 13, 14, 16 |
 | 2026-12-24 | Heavy views built (WP10): the arrangement, the session grid, the note editor and waveforms, with the clip editor in the strip below both views and the start marker moved to the view state. Frame times measured on the reference and large projects. Not built yet: time ranges, splitting, copy and paste, renaming and colouring clips, dropping files, note preview, and editing a clip's start, loop and length in the note editor. | 04, 05, 06, 07, 08, 11, 12, 13, 14, 16 |
+| 2026-12-25 | Mixer and device chain UI built (WP11): mixer strips with meters, the device chain with generic parameter panels, the device browser with plugin scans, and one track selection for the window. Not built yet: arm and input choice on the strip, saving what is shown, and dragging devices between tracks or out of the browser. | 04, 05, 06, 08, 09, 11, 12, 13, 14, 15, 16 |

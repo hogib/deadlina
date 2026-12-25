@@ -5,6 +5,8 @@
 #include "lina/ui/session_controller.hpp"
 #include "lina/ui/sg_nodes.hpp"
 #include "lina/ui/timeline.hpp"
+#include "lina/ui/track_list_model.hpp"
+#include "lina/ui/track_selection.hpp"
 
 #include <QQuickWindow>
 #include <QSGClipNode>
@@ -14,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace lina::ui {
 
@@ -155,6 +158,8 @@ void SessionGridView::setShell(Shell *shell) {
         connect(session, &SessionController::selectionChanged, this,
                 &SessionGridView::refresh),
         connect(session, &SessionController::draggingChanged, this,
+                &SessionGridView::refresh),
+        connect(shell_->selection(), &TrackSelection::changed, this,
                 &SessionGridView::refresh),
         // A clip dragged here from the arrangement: where it would go.
         connect(shell_->arrangement(), &ArrangementController::draggingChanged,
@@ -342,10 +347,10 @@ void SessionGridView::buildFrame() {
   // The header row and the stop row, scrolled with the columns.
   frame_.rect({0.0, 0.0, width(), header}, raised);
   frame_.rect({0.0, bottom, width(), footer}, raised);
-  const auto [first, last] = session.visibleTracks();
+  const auto columns = columnsOf(project);
+  const auto [first, last] = session.visibleColumns();
   for (int index = first; index < last; ++index) {
-    const model::Track &track =
-        project.tracks.at(static_cast<std::size_t>(index));
+    const model::Track &track = *columns.at(static_cast<std::size_t>(index));
     const double left = session.columnLeft(index);
     frame_.rect({left, 0.0, 4.0, header}, Rgba::from(colourOf(track.colour)));
     frame_.rect({left + column - 1.0, 0.0, 1.0, height()}, divider);
@@ -380,10 +385,25 @@ void SessionGridView::buildFrame() {
           .text = back,
           .colour = look.text(),
       });
+    } else if (const QString problem =
+                   text_.elided(trackProblem(track), column - (3 * padding));
+               !problem.isEmpty()) {
+      frameLabels_.push_back({
+          .position = {left + (2 * padding), (header * 3 / 4) - (line / 2)},
+          .text = problem,
+          .colour = look.warning(),
+      });
     }
-    // The track's stop control: a square.
-    const QRectF stop(left, bottom, column, footer);
-    frame_.rect(centred(stop, footer * glyphShare), ink);
+    if (track.id == shell_->selection()->track()) {
+      frame_.frame({left, 0.0, column - 1.0, header - 1.0}, selectedWidth,
+                   Rgba::from(look.focus()));
+    }
+    // The track's stop control: a square. Return tracks and the master play
+    // no clips.
+    if (std::cmp_less(index, project.tracks.size())) {
+      const QRectF stop(left, bottom, column, footer);
+      frame_.rect(centred(stop, footer * glyphShare), ink);
+    }
   }
   frame_.rect({0.0, header - 1.0, width(), 1.0}, divider);
   frame_.rect({0.0, bottom, width(), 1.0}, divider);

@@ -12,6 +12,7 @@ lina_add_library(lina_engine
     audio_plan.cpp
     audio_player.cpp
     block_runner.cpp
+    bypass_fade.cpp
     engine.cpp
     engine_plugins.cpp
     hosted_plugins.cpp

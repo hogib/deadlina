@@ -9,6 +9,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "lina/app/application.hpp"
+#include "lina/app/plugin_scan_runner.hpp"
 #include "lina/engine/testing/fake_sound_system.hpp"
 #include "lina/engine/testing/test_environment.hpp"
 #include "lina/model/command.hpp"
@@ -24,6 +25,7 @@
 #include <QTest>
 #include <QTimer>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -345,6 +347,87 @@ TEST_CASE("the application scans for plugins in the background and hands "
     CHECK(lina.pluginPollTimer().isActive());
     const QSignalSpy polled(&lina.pluginPollTimer(), &QTimer::timeout);
     REQUIRE(lina::ui::testing::spinUntil([&] { return polled.count() > 0; }));
+  }
+  qInstallMessageHandler(nullptr);
+  CHECK(warnings().empty());
+  CHECK(assertions.count() == 0);
+}
+
+TEST_CASE("a scan asked for while one runs is not started", "[app]") {
+  const auto scratch = lina::ui::testing::enterHeadless("app-scan-runner");
+  const lina::ui::testing::GuiApplication qt;
+  Application lina(withoutAudio(), scratch / "engine", {});
+  int finished = 0;
+  lina::app::PluginScanRunner runner(
+      {
+          .cacheFile = scratch / "plugins" / "cache.xml",
+          .childProgram = scratch / "no-child",
+          .folders = {.vst3 = {}, .lv2 = {}},
+      },
+      *lina.shell().browser(),
+      [&finished](const lina::engine::PluginCatalog & /*found*/) {
+        ++finished;
+      });
+  runner.start({});
+  runner.start({});
+  REQUIRE(lina::ui::testing::spinUntil([&] { return !runner.running(); }));
+  QCoreApplication::processEvents();
+  CHECK(finished == 1);
+  runner.start({});
+  REQUIRE(lina::ui::testing::spinUntil([&] { return !runner.running(); }));
+  CHECK(finished == 2);
+}
+
+TEST_CASE("a plugin scan is followed, stopped and started again from the "
+          "browser",
+          "[app]") {
+  const auto scratch = lina::ui::testing::enterHeadless("app-plugin-rescan");
+  const lina::engine::testing::AssertionCounter assertions;
+  qInstallMessageHandler(collectWarnings);
+  const lina::ui::testing::GuiApplication qt;
+  std::filesystem::create_directories(scratch / "vst3");
+  for (const char *name : {"one.vst3", "two.vst3"}) {
+    std::ofstream(scratch / "vst3" / name) << "not a plugin";
+  }
+  // A scanner child that never answers, until the scan is stopped.
+  const auto child = scratch / "child";
+  std::ofstream(child) << "#!/bin/sh\nexec sleep 600\n";
+  std::filesystem::permissions(child, std::filesystem::perms::owner_all);
+  {
+    Application lina(withoutAudio(), scratch / "engine", {},
+                     lina::engine::ScannerConfig{
+                         .cacheFile = scratch / "plugins" / "cache.xml",
+                         .childProgram = child,
+                         .folders = {.vst3 = {scratch / "vst3"}, .lv2 = {}},
+                         .timeout = std::chrono::minutes(10),
+                     });
+    lina::ui::Shell &shell = lina.shell();
+    const lina::ui::DeviceBrowser &browser = *shell.browser();
+    REQUIRE(lina.scanningPlugins());
+    CHECK(browser.scanning());
+    // The interface is alive, and is told how far the scan has got.
+    REQUIRE(lina::ui::testing::spinUntil(
+        [&] { return browser.scanText().contains("of 2: one.vst3"); }));
+    CHECK(shell.run("track.addMidi"));
+    REQUIRE(shell.run("plugins.cancelScan"));
+    REQUIRE(
+        lina::ui::testing::spinUntil([&] { return !lina.scanningPlugins(); }));
+    CHECK(!browser.scanning());
+
+    // Once more, with a child that fails at once.
+    std::ofstream(child) << "#!/bin/sh\nexit 3\n";
+    REQUIRE(shell.run("plugins.rescan"));
+    CHECK(lina.scanningPlugins());
+    CHECK(!shell.run("plugins.rescan"));
+    REQUIRE(
+        lina::ui::testing::spinUntil([&] { return !lina.scanningPlugins(); }));
+    CHECK(browser.count() == 2);
+    CHECK(browser.failedCount() == 2);
+    CHECK(lina.pluginCatalog().failed.size() == 2);
+
+    // Closing the application ends a scan that is still running.
+    std::ofstream(child) << "#!/bin/sh\nexec sleep 600\n";
+    REQUIRE(shell.run("plugins.rescan"));
   }
   qInstallMessageHandler(nullptr);
   CHECK(warnings().empty());

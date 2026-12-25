@@ -9,9 +9,15 @@
 #include "lina/ui/clip_editor_controller.hpp"
 #include "lina/ui/command_palette.hpp"
 #include "lina/ui/command_registry.hpp"
+#include "lina/ui/control_editor.hpp"
+#include "lina/ui/device_browser.hpp"
+#include "lina/ui/device_chain_controller.hpp"
+#include "lina/ui/device_parameters.hpp"
 #include "lina/ui/document_controller.hpp"
+#include "lina/ui/mixer_controller.hpp"
 #include "lina/ui/session_controller.hpp"
 #include "lina/ui/track_list_model.hpp"
+#include "lina/ui/track_selection.hpp"
 #include "lina/ui/transport_controller.hpp"
 #include "lina/ui/waveform.hpp"
 #include "lina/ui/workspace.hpp"
@@ -48,6 +54,11 @@ class Shell final : public QObject {
                  CONSTANT FINAL)
   Q_PROPERTY(lina::ui::SessionController *session READ session CONSTANT FINAL)
   Q_PROPERTY(lina::ui::ClipEditorController *editor READ editor CONSTANT FINAL)
+  Q_PROPERTY(lina::ui::TrackSelection *selection READ selection CONSTANT FINAL)
+  Q_PROPERTY(lina::ui::MixerController *mixer READ mixer CONSTANT FINAL)
+  Q_PROPERTY(
+      lina::ui::DeviceChainController *devices READ devices CONSTANT FINAL)
+  Q_PROPERTY(lina::ui::DeviceBrowser *browser READ browser CONSTANT FINAL)
   Q_PROPERTY(
       QString windowTitle READ windowTitle NOTIFY windowTitleChanged FINAL)
 
@@ -74,6 +85,27 @@ public:
   [[nodiscard]] WaveformStore *waveforms() { return &waveforms_; }
   [[nodiscard]] SessionController *session() { return &session_; }
   [[nodiscard]] ClipEditorController *editor() { return &editor_; }
+  [[nodiscard]] TrackSelection *selection() { return &selection_; }
+  [[nodiscard]] DeviceParameters *parameters() { return &parameters_; }
+  [[nodiscard]] ControlEditor *controls() { return &controls_; }
+  [[nodiscard]] MixerController *mixer() { return &mixer_; }
+  [[nodiscard]] DeviceChainController *devices() { return &devices_; }
+  [[nodiscard]] DeviceBrowser *browser() { return &browser_; }
+
+  /// The user pressed a track's header, in either view: selects the track,
+  /// and shows its devices where the detail strip is open. A double-click
+  /// (`clicks` 2) opens the strip and gives it the keys.
+  Q_INVOKABLE void pressTrack(const QString &track, int clicks);
+  /// Adds the browser's device at `row` to the selected track.
+  Q_INVOKABLE void addDevice(int row);
+
+  /// Reads what the engine reports outside of edits: plugins' parameters and
+  /// problems, and the levels while no mixer reads them every frame.
+  /// `seconds` have passed since the last call; the application calls it
+  /// from a timer.
+  void pollEngine(double seconds);
+  /// The engine knows these plugins now.
+  void usePlugins(const engine::PluginCatalog &catalog);
 
   /// "Song – LINA", with a mark while there are unsaved changes.
   [[nodiscard]] QString windowTitle() const;
@@ -96,6 +128,18 @@ private:
   /// Commands that act on a selection act on the pane that has the keys.
   [[nodiscard]] bool sessionHasKeys() const;
   [[nodiscard]] bool editorHasKeys() const;
+  [[nodiscard]] bool devicesHaveKeys() const;
+  void registerMixerCommands();
+  void registerDeviceCommands();
+  void refreshMixerCommands();
+  void refreshDeviceCommands();
+  void connectMixer();
+  void showClip(model::ClipId clip);
+  /// A track the user chose, its devices to be shown.
+  void selectTrack(model::TrackId track);
+  /// One step of the selected track's volume or pan.
+  void stepControl(ControlTarget::Kind kind, int steps);
+  void deleteTrack();
   void deleteSelection();
   void duplicateSelection();
   void selectAll();
@@ -124,6 +168,12 @@ private:
   ArrangementController arrangement_;
   SessionController session_;
   ClipEditorController editor_;
+  TrackSelection selection_;
+  DeviceParameters parameters_;
+  ControlEditor controls_;
+  MixerController mixer_;
+  DeviceChainController devices_;
+  DeviceBrowser browser_;
 };
 
 } // namespace lina::ui

@@ -3,6 +3,7 @@
 
 #include "lina/model/project.hpp"
 #include "lina/ui/document_controller.hpp"
+#include "lina/ui/track_selection.hpp"
 
 #include <QColor>
 
@@ -20,7 +21,8 @@ bool isTrack(const model::Change &change) {
 bool changesStructure(const model::ChangeSet &changes) {
   return std::ranges::any_of(changes.changes(), [](const model::Change &c) {
     if (c.object == model::projectRef) {
-      return c.properties.contains(model::Property::TrackOrder);
+      return c.properties.contains(model::Property::TrackOrder) ||
+             c.properties.contains(model::Property::ReturnOrder);
     }
     return isTrack(c) && c.kind != model::ChangeKind::Changed;
   });
@@ -30,10 +32,46 @@ bool contains(const std::vector<model::TrackId> &ids, model::TrackId id) {
   return std::ranges::find(ids, id) != ids.end();
 }
 
+QString kindName(model::TrackKind kind) {
+  switch (kind) {
+  case model::TrackKind::Midi:
+    return QStringLiteral("midi");
+  case model::TrackKind::Return:
+    return QStringLiteral("return");
+  case model::TrackKind::Master:
+    return QStringLiteral("master");
+  default:
+    return QStringLiteral("audio");
+  }
+}
+
+QString kindText(model::TrackKind kind) {
+  switch (kind) {
+  case model::TrackKind::Midi:
+    return TrackListModel::tr("MIDI");
+  case model::TrackKind::Return:
+    return TrackListModel::tr("Return");
+  case model::TrackKind::Master:
+    return TrackListModel::tr("Master");
+  default:
+    return TrackListModel::tr("Audio");
+  }
+}
+
 } // namespace
 
-TrackListModel::TrackListModel(DocumentController &document, QObject *parent)
-    : QAbstractListModel(parent), document_(&document), rows_(currentIds()) {
+QString trackProblem(const model::Track &track) {
+  const bool silent =
+      track.kind == model::TrackKind::Midi &&
+      (track.devices.empty() ||
+       track.devices.front().role != model::DeviceRole::Instrument);
+  return silent ? TrackListModel::tr("No instrument") : QString();
+}
+
+TrackListModel::TrackListModel(DocumentController &document, Scope scope,
+                               QObject *parent)
+    : QAbstractListModel(parent), document_(&document), scope_(scope),
+      rows_(currentIds()) {
   connect(document_, &DocumentController::projectReset, this,
           &TrackListModel::rebuild);
   connect(document_, &DocumentController::projectChanged, this,
@@ -42,8 +80,13 @@ TrackListModel::TrackListModel(DocumentController &document, QObject *parent)
 
 std::vector<model::TrackId> TrackListModel::currentIds() const {
   std::vector<model::TrackId> ids;
-  for (const model::Track &track : document_->project().tracks) {
-    ids.push_back(track.id);
+  for (const model::Track *track : columnsOf(document_->project())) {
+    const bool effects = track->kind == model::TrackKind::Return;
+    const bool plain = !effects && track->kind != model::TrackKind::Master;
+    if (scope_ == Scope::Columns ||
+        (scope_ == Scope::Tracks ? plain : effects)) {
+      ids.push_back(track->id);
+    }
   }
   return ids;
 }
@@ -108,7 +151,22 @@ void TrackListModel::followStructure() {
 }
 
 void TrackListModel::followData(const model::ChangeSet &changes) {
+  // Devices that came, went or moved, on the track they are on or left.
+  const auto chainChanged = [this](model::ObjectRef track) {
+    const auto found = std::ranges::find(rows_, model::TrackId{track.id});
+    if (track.kind == model::ObjectKind::Track && found != rows_.end()) {
+      const QModelIndex at = index(static_cast<int>(found - rows_.begin()));
+      Q_EMIT dataChanged(at, at, {ProblemRole});
+    }
+  };
   for (const model::Change &change : changes.changes()) {
+    if (change.object.kind == model::ObjectKind::Device) {
+      chainChanged(change.parent);
+      if (change.previousParent != change.parent) {
+        chainChanged(change.previousParent);
+      }
+      continue;
+    }
     if (!isTrack(change) || change.kind != model::ChangeKind::Changed) {
       continue;
     }
@@ -121,7 +179,13 @@ void TrackListModel::followData(const model::ChangeSet &changes) {
     if (change.properties.contains(model::Property::Colour)) {
       roles << ColourRole;
     }
-    // Return tracks and the master are not rows.
+    if (change.properties.contains(model::Property::Mute)) {
+      roles << MutedRole;
+    }
+    if (change.properties.contains(model::Property::Solo)) {
+      roles << SoloedRole;
+    }
+    // A track outside the scope is not a row.
     if (found != rows_.end() && !roles.isEmpty()) {
       const QModelIndex at = index(static_cast<int>(found - rows_.begin()));
       Q_EMIT dataChanged(at, at, roles);
@@ -143,7 +207,6 @@ QVariant TrackListModel::data(const QModelIndex &index, int role) const {
   if (track == nullptr) {
     return {};
   }
-  const bool midi = track->kind == model::TrackKind::Midi;
   switch (role) {
   case TrackIdRole:
     return QString::number(track->id.value);
@@ -151,11 +214,17 @@ QVariant TrackListModel::data(const QModelIndex &index, int role) const {
   case NameRole:
     return QString::fromStdString(track->name);
   case KindRole:
-    return midi ? QStringLiteral("midi") : QStringLiteral("audio");
+    return kindName(track->kind);
   case KindTextRole:
-    return midi ? tr("MIDI") : tr("Audio");
+    return kindText(track->kind);
   case ColourRole:
     return QColor::fromRgb(track->colour.rgb);
+  case MutedRole:
+    return track->mixer.mute;
+  case SoloedRole:
+    return track->mixer.solo;
+  case ProblemRole:
+    return trackProblem(*track);
   default:
     return {};
   }
@@ -165,7 +234,8 @@ QHash<int, QByteArray> TrackListModel::roleNames() const {
   return {
       {TrackIdRole, "trackId"},    {NameRole, "name"},
       {KindRole, "kind"},          {KindTextRole, "kindText"},
-      {ColourRole, "trackColour"},
+      {ColourRole, "trackColour"}, {MutedRole, "muted"},
+      {SoloedRole, "soloed"},      {ProblemRole, "problem"},
   };
 }
 

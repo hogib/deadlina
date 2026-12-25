@@ -152,11 +152,18 @@ public:
   devicesWithChangedState() const override;
   [[nodiscard]] std::vector<engine::DeviceParameter>
   deviceParameters(model::DeviceId device) const override;
+  [[nodiscard]] std::optional<double>
+  parameterFromText(model::DeviceId device, const std::string &parameter,
+                    const std::string &text) const override;
   [[nodiscard]] bool deviceHasEditor(model::DeviceId device) const override;
   [[nodiscard]] std::expected<void, std::string>
   openEditor(model::DeviceId device, const std::string &title) override;
   void closeEditor(model::DeviceId device) override;
+  [[nodiscard]] bool isEditorOpen(model::DeviceId device) const override;
   void closeAllEditors() override;
+
+  [[nodiscard]] std::vector<engine::TrackLevel> takeLevels() override;
+  [[nodiscard]] CompensatedDelay compensatedDelay() const override;
 
 private:
   /// Starts the transport at the start marker when it is stopped and there

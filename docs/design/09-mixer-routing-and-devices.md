@@ -29,14 +29,18 @@ input or clip playback → clip gain → device chain → volume and pan → out
 3. **(R1)** Mute. A muted track keeps processing, so unmuting is instant and reverbs do not
    restart from silence.
 4. **(R1)** Solo. Soloing a track silences all tracks that are not soloed. Return tracks stay
-   audible so that a soloed track is heard with its send effects. Clicking solo on another track
-   moves the solo there; a modifier adds to the soloed set. *Proposed.* Soloing a return track
+   audible so that a soloed track is heard with its send effects. Soloing a return track
    silences the other returns and the direct output of tracks that are not soloed, while their
    sends keep feeding the soloed return; soloing a track never silences returns.
-5. **(R1)** Arm for recording, with the input chosen on the strip.
-6. **(R1)** A level meter showing peak level, with an indicator that latches when the level has
-   exceeded full scale until the user clears it.
-7. **(R1)** One send level per return track.
+   - Clicking solo on another track moves the solo there, as one undo step. Clicking it on the
+     only soloed track ends the solo; on one of several, it leaves that track soloed alone.
+   - With Ctrl or Shift held, a click adds the track to the soloed set or takes it out.
+5. **(R1)** Arm for recording, with the input chosen on the strip. Not on the strip yet.
+6. **(R1)** A level meter showing the peak level of each side as it leaves the strip, after
+   volume, pan, mute and solo, with an indicator that latches when the level has exceeded full
+   scale until the user clears it. The meter jumps to a new peak and falls at a steady rate. No
+   peak is missed while the mixer is hidden. The marks can be cleared one by one or all at once.
+7. **(R1)** One send level per return track. Return tracks and the master have no sends.
 8. **(R1)** All of these are parameters: they can be automated (doc 06) and every change is
    undoable. Mute, solo and arm are not automated in the first release.
 
@@ -47,8 +51,9 @@ input or clip playback → clip gain → device chain → volume and pan → out
 2. **(R1)** A return track has a device chain and a mixer strip but no clips.
 3. **(R1)** A return track cannot send to itself. Sends from one return to another are off in the
    first release, which rules out feedback loops.
-4. **(R1)** The master track has a device chain and a volume control. Everything that is heard
-   and everything that is exported passes through it.
+4. **(R1)** The master track has a device chain, a volume control and a meter. Everything that is
+   heard and everything that is exported passes through it, except the metronome, which is heard
+   without passing through it (doc 04).
 
 ## Inputs, outputs and monitoring
 
@@ -89,10 +94,20 @@ input or clip playback → clip gain → device chain → volume and pan → out
    track instead of leaving the user to work it out.
 4. **(R1)** Devices can be added, removed, reordered, duplicated, and moved or copied to another
    track, while the project is playing.
+   - An added effect goes behind the current device of the chain. Adding an instrument to a
+     track that has one replaces it, in one undo step.
+   - A device moved or copied to another track goes to the end of its chain, an instrument to the
+     start. An instrument goes only to a MIDI track that has none, and is not duplicated within
+     its track.
+   - Copying or duplicating a device copies its settings but not its automation. Moving a device
+     takes its automation along (doc 06).
 5. **(R1)** Each device has a bypass switch. A bypassed device passes signal through unchanged
-   and without a click.
-6. **(R1)** A plugin's own editor window can be opened and closed. A plugin without an editor
-   gets a generic panel listing its parameters.
+   and without a click: the sound fades between the device and its input over 5 ms.
+   - A bypassed plugin keeps running, so that it is up to date when it is heard again.
+   - Its delay stays compensated, and the signal passed through is held back by the same delay,
+     so bypassing moves nothing in time.
+6. **(R1)** A plugin's own editor window can be opened and closed. Every plugin, with or without
+   an editor, has a generic panel in the device chain listing its parameters.
 7. **(R1)** A plugin's parameters are available for automation (doc 06).
 8. **(R1)** A plugin's complete state is saved with the project and restored on load (doc 10).
 9. **(R1)** If a plugin used by a project is not installed, the project still opens. The device
@@ -113,16 +128,19 @@ input or clip playback → clip gain → device chain → volume and pan → out
 1. **(R1)** Some devices delay the signal that passes through them and report by how much. LINA
    compensates across the whole mixer so that all tracks, including those going through return
    tracks, stay aligned at the master.
-2. **(R1)** Automation and the metronome are aligned with the compensated audio.
+2. **(R1)** Automation, the metronome, the count-in and the playhead are aligned with the
+   compensated audio, and recordings are placed by it (doc 11, "Audio", rule 6).
 3. **(R1)** When a device's reported delay changes, compensation is updated without the user
    having to do anything.
-4. **(R1)** The total delay being compensated is shown somewhere the user can find it, because
-   it is felt as lag when playing an instrument live through a heavily delayed project.
+4. **(R1)** The total delay being compensated is shown, in milliseconds and samples, because it is
+   felt as lag when playing an instrument live through a heavily delayed project. The mixer
+   always shows it; the transport bar shows it when it is not zero.
 5. Later: an option to reduce compensation on the track being played live.
 
 ## Open questions
 
-1. Solo behaviour as proposed (one track at a time by default, returns stay audible): yes or no?
+1. Settled: solo is one track at a time by default, and returns stay audible ("The mixer strip",
+   rule 4).
 2. Computer keyboard as a MIDI input in the first release: yes (proposed) or later?
 3. Group tracks (also asked in doc 06): first release or later?
 4. Should the first release offer any way to record what the master outputs into a new clip?

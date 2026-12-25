@@ -105,6 +105,7 @@
 #include "lina/engine/internal/session_pattern.hpp"
 #include "lina/engine/internal/time_map.hpp"
 #include "lina/engine/internal/track_input.hpp"
+#include "lina/engine/levels.hpp"
 #include "lina/engine/project_report.hpp"
 #include "lina/model/change_set.hpp"
 #include "lina/model/project.hpp"
@@ -269,6 +270,10 @@ public:
   /// whose file is not as the document says, in order of identity.
   [[nodiscard]] std::vector<MediaReport> mediaProblems() const;
 
+  /// The peaks of every strip since the last call (StripGainPlugin), the
+  /// master's last. Empty when not built.
+  [[nodiscard]] std::vector<TrackLevel> takeLevels() const;
+
   /// The MIDI clips that hold more notes than one clip plays
   /// (maxSoundingNotesPerClip) and are silent past that number.
   [[nodiscard]] std::vector<model::ClipId> truncatedClips() const;
@@ -334,6 +339,7 @@ private:
   void syncDevices(const model::Project &project,
                    const std::set<model::DeviceId> &devices);
   void syncDevice(const model::Device &device);
+  static void setBypassed(tracktion::Plugin &plugin, bool bypassed);
   void removeDevice(model::DeviceId device);
   void syncMixer(const model::Project &project);
   void syncInputs(const model::Project &project,
@@ -395,6 +401,7 @@ private:
   std::map<model::ClipId, ClipEntry> clips_;
   std::map<model::ClipId, SlotClipEntry> slotClips_;
   StripGainPlugin::Ptr masterStrip_;
+  model::TrackId masterId_;
   std::map<std::string, FileState> files_;
   /// True when the set of files that audio clips play may have changed.
   bool filesChanged_{false};

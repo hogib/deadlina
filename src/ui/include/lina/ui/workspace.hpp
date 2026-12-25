@@ -32,6 +32,12 @@ class Workspace final : public QObject {
       bool arrangementVisible READ arrangementVisible NOTIFY viewsChanged FINAL)
   Q_PROPERTY(bool clipVisible READ clipVisible WRITE setClipVisible NOTIFY
                  clipVisibleChanged FINAL)
+  Q_PROPERTY(
+      Detail detail READ detail WRITE setDetail NOTIFY detailChanged FINAL)
+  Q_PROPERTY(bool mixerVisible READ mixerVisible WRITE setMixerVisible NOTIFY
+                 mixerVisibleChanged FINAL)
+  Q_PROPERTY(bool browserVisible READ browserVisible WRITE setBrowserVisible
+                 NOTIFY browserVisibleChanged FINAL)
   Q_PROPERTY(double split READ split WRITE setSplit NOTIFY splitChanged FINAL)
   Q_PROPERTY(bool dividerDragging READ dividerDragging NOTIFY
                  dividerDraggingChanged FINAL)
@@ -43,6 +49,9 @@ public:
   Q_ENUM(Pane)
   enum class Views : std::uint8_t { Both, SessionOnly, ArrangementOnly };
   Q_ENUM(Views)
+  /// What the detail strip shows.
+  enum class Detail : std::uint8_t { ClipEditor, DeviceChain };
+  Q_ENUM(Detail)
 
   /// The divider stays where both views keep room to be used.
   static constexpr double minimumSplit = 0.15;
@@ -65,11 +74,32 @@ public:
   void setViews(Views views);
   [[nodiscard]] bool sessionVisible() const;
   [[nodiscard]] bool arrangementVisible() const;
-  /// The detail strip below both views (doc 12, "Layout"), which shows the
-  /// clip editor; the device chain is to share it. Hiding it while it has
-  /// the keys gives them to a view.
+  /// The detail strip below both views (doc 12, "Layout"), which the clip
+  /// editor and the device chain share. Hiding it while it has the keys gives
+  /// them to a view.
   [[nodiscard]] bool clipVisible() const { return clipVisible_; }
   void setClipVisible(bool visible);
+  /// Which of the two the strip shows, or will show once it is visible.
+  [[nodiscard]] Detail detail() const { return detail_; }
+  void setDetail(Detail detail);
+  /// The mixer, folded out under the session grid. Showing it shows the
+  /// session.
+  [[nodiscard]] bool mixerVisible() const { return mixerVisible_; }
+  void setMixerVisible(bool visible);
+  /// Whether it is in sight, and so whether its command hides it.
+  [[nodiscard]] bool mixerInSight() const {
+    return mixerVisible_ && sessionVisible();
+  }
+  [[nodiscard]] bool chainInSight() const {
+    return clipVisible_ && detail_ == Detail::DeviceChain;
+  }
+  /// The device browser, beside the device chain. Showing it shows the
+  /// chain and gives the strip the keys.
+  [[nodiscard]] bool browserVisible() const { return browserVisible_; }
+  void setBrowserVisible(bool visible);
+  [[nodiscard]] bool browserInSight() const {
+    return browserVisible_ && chainInSight();
+  }
 
   /// The session's share of the height both views have together.
   [[nodiscard]] double split() const { return split_; }
@@ -108,6 +138,11 @@ Q_SIGNALS:
   void focusedPaneChanged();
   void viewsChanged();
   void clipVisibleChanged();
+  void detailChanged();
+  void mixerVisibleChanged();
+  void browserVisibleChanged();
+  /// The browser was asked for: its search takes the keys.
+  void browserShown();
   void splitChanged();
   void dividerDraggingChanged();
   void helpChanged();
@@ -123,6 +158,9 @@ private:
   Pane focusedPane_{Pane::Session};
   Views views_{Views::Both};
   bool clipVisible_{false};
+  Detail detail_{Detail::ClipEditor};
+  bool mixerVisible_{false};
+  bool browserVisible_{false};
   double split_{defaultSplit};
   std::optional<double> dragStart_;
   QString helpTitle_;

@@ -31,6 +31,13 @@ StereoGain StripGainPlugin::gains() const {
   };
 }
 
+StereoPeak StripGainPlugin::takePeaks() {
+  return {
+      .left = peaks_.at(0).exchange(0.0F, std::memory_order_relaxed),
+      .right = peaks_.at(1).exchange(0.0F, std::memory_order_relaxed),
+  };
+}
+
 void StripGainPlugin::initialise(const te::PluginInitialisationInfo &info) {
   rampFrames_ = std::llround(info.sampleRate * rampSeconds);
   jumpToTarget();
@@ -79,6 +86,7 @@ void StripGainPlugin::applyToBuffer(const te::PluginRenderContext &context)
                             frameCount);
     float gain = startCurrent.at(side);
     std::int64_t left = startFramesLeft;
+    float peak = 0.0F;
     for (float &sample : samples) {
       if (left > 0) {
         gain += (target_.at(side) - gain) / static_cast<float>(left);
@@ -87,8 +95,14 @@ void StripGainPlugin::applyToBuffer(const te::PluginRenderContext &context)
         gain = target_.at(side);
       }
       sample *= gain;
+      peak = std::max(peak, std::abs(sample));
     }
     current_.at(side) = gain;
+    // The one writer that raises it. Taken by the message thread in between,
+    // the figure it took covers a peak that is not stored here.
+    if (peak > peaks_.at(side).load(std::memory_order_relaxed)) {
+      peaks_.at(side).store(peak, std::memory_order_relaxed);
+    }
   }
   framesLeft_ = std::max<std::int64_t>(
       0, startFramesLeft - static_cast<std::int64_t>(frameCount));

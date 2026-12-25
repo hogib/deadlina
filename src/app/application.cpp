@@ -49,8 +49,11 @@ Application::Application(const Options &options,
   }
   if (plugins) {
     // Start-up never waits for a scan: the cache is what is known at first.
-    scanner_.emplace(std::move(*plugins));
-    usePlugins(scanner_->cached());
+    scans_ = std::make_unique<PluginScanRunner>(
+        std::move(*plugins), *shell_.browser(),
+        [this](engine::PluginCatalog found) { usePlugins(std::move(found)); });
+    shell_.browser()->setScans(scans_.get());
+    usePlugins(scans_->cached());
   }
   // exit(), not quit(): quit() first asks the windows to close, and the
   // window's answer is to ask the document controller, which has already
@@ -83,28 +86,20 @@ Application::Application(const Options &options,
   pluginPoll_.setInterval(pluginPollInterval);
   QObject::connect(&pluginPoll_, &QTimer::timeout, &pluginPoll_, [this] {
     shell_.document()->pollPluginStates(steadyNow());
+    shell_.pollEngine(
+        std::chrono::duration<double>(pluginPollInterval).count());
   });
   pluginPoll_.start();
   // Shown last, when everything it shows is in place.
   window()->show();
-  if (scanner_) {
-    scanning_ = true;
-    scanThread_ = std::jthread([this](const std::stop_token &stop) {
-      engine::PluginCatalog catalog =
-          scanner_->scan(engine::ScanRequest(), stop);
-      QMetaObject::invokeMethod(
-          &scanResults_,
-          [this, found = std::move(catalog)] mutable {
-            usePlugins(std::move(found));
-          },
-          Qt::QueuedConnection);
-      scanning_ = false;
-    });
+  if (scans_) {
+    scans_->start({});
   }
 }
 
 Application::~Application() {
-  scanThread_ = {};
+  shell_.browser()->setScans(nullptr);
+  scans_.reset();
   // Sound stops before anything else goes; plugin windows close with the
   // main window (docs/design/15-plugin-hosting.md, "Editor windows", 3).
   closeAudioOutput();
@@ -118,6 +113,7 @@ Application::~Application() {
 void Application::usePlugins(engine::PluginCatalog catalog) {
   catalog_ = std::move(catalog);
   playback_.setPluginCatalog(catalog_);
+  shell_.usePlugins(catalog_);
 }
 
 void Application::closeAudioOutput() {

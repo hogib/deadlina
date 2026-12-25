@@ -39,6 +39,44 @@ void Workspace::setClipVisible(bool visible) {
   }
 }
 
+void Workspace::setDetail(Detail detail) {
+  if (detail != detail_) {
+    detail_ = detail;
+    Q_EMIT detailChanged();
+    if (focusedPane_ == Pane::Clip) {
+      // The keys go to what the strip shows now.
+      Q_EMIT focusReturned();
+    }
+  }
+}
+
+void Workspace::setMixerVisible(bool visible) {
+  if (visible && !sessionVisible()) {
+    setViews(Views::Both);
+  }
+  if (visible != mixerVisible_) {
+    mixerVisible_ = visible;
+    Q_EMIT mixerVisibleChanged();
+  }
+}
+
+void Workspace::setBrowserVisible(bool visible) {
+  if (visible) {
+    setDetail(Detail::DeviceChain);
+    setFocusedPane(Pane::Clip);
+  }
+  if (visible != browserVisible_) {
+    browserVisible_ = visible;
+    Q_EMIT browserVisibleChanged();
+  }
+  if (visible) {
+    Q_EMIT browserShown();
+  } else if (focusedPane_ == Pane::Clip) {
+    // Its search may have had them.
+    Q_EMIT focusReturned();
+  }
+}
+
 void Workspace::setFocusedPane(Pane pane) {
   if (pane == Pane::Clip) {
     setClipVisible(true);

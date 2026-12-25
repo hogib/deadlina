@@ -494,6 +494,18 @@ struct Engine::Impl {
     }
     projection.publish();
     publishClicks();
+    followDelay();
+  }
+
+  /// Hands the delay of the graph as it is now to what is timed by it: the
+  /// clicks and the playhead, and the takes that start from now on.
+  void followDelay() {
+    runner.setCompensatedDelay(compensatedDelay());
+    publishLatency();
+  }
+  [[nodiscard]] std::int64_t compensatedDelay() const {
+    const auto *context = edit->getTransport().getCurrentPlaybackContext();
+    return hosted && context != nullptr ? context->getLatencySamples() : 0;
   }
 
   /// What the metronome plays from now on: the project's tempo and time
@@ -545,6 +557,27 @@ struct Engine::Impl {
   request(model::TrackId track, internal::LaneAction action, model::ClipId clip,
           std::int64_t grid) const;
 
+  class DelayFollower final : public juce::AsyncUpdater {
+  public:
+    explicit DelayFollower(Impl &impl) : impl_(&impl) {
+      impl.plugins.setOnDelayChanged([this] { triggerAsyncUpdate(); });
+    }
+    ~DelayFollower() override {
+      impl_->plugins.setOnDelayChanged([] {});
+      cancelPendingUpdate();
+    }
+
+    DelayFollower(const DelayFollower &) = delete;
+    DelayFollower &operator=(const DelayFollower &) = delete;
+    DelayFollower(DelayFollower &&) = delete;
+    DelayFollower &operator=(DelayFollower &&) = delete;
+
+    void handleAsyncUpdate() override { impl_->followDelay(); }
+
+  private:
+    Impl *impl_;
+  };
+
   juce::File storage;
   internal::DeviceRegistry devices;
   /// Read by the runner and the projection's players, so made before them.
@@ -589,6 +622,10 @@ struct Engine::Impl {
   std::set<model::TrackId> countingIn;
   /// The metronome's sounds for the open device's rate.
   std::shared_ptr<const internal::ClickSounds> clickSounds;
+  /// A plugin that changes its delay while it runs makes Tracktion build a
+  /// new graph from a timer of its own. While the graph is being made the
+  /// plugin says so, and once it is made the runner is told.
+  DelayFollower delayFollower{*this};
 };
 
 /// The manual device of a render: open with the render's format while the
@@ -626,6 +663,8 @@ private:
       impl_->session.setRendering(false);
       impl_->live.setRendering(false);
       impl_->runner.setRendering(false);
+      // What the render played is not shown on any meter.
+      std::ignore = impl_->projection.takeLevels();
       try {
         impl_->closeHosted();
         if (previous_) {
@@ -709,11 +748,14 @@ void Engine::Impl::publishLatency() {
     live.setLatency({});
     return;
   }
+  // Everything heard, the clicks included, leaves the graph this much later
+  // than the frame it belongs to, and so does what is played to it.
+  const std::int64_t heard = deviceOutputLatency + compensatedDelay();
   live.setLatency({
-      .audio = deviceInputLatency + deviceOutputLatency + latencyCorrection,
+      .audio = deviceInputLatency + heard + latencyCorrection,
       // The correction is for an interface's audio input delay; MIDI is
       // placed by what was heard only.
-      .midi = deviceOutputLatency,
+      .midi = heard,
   });
 }
 
@@ -925,6 +967,8 @@ void Engine::Impl::start(const StreamFormat &format, std::int64_t startFrame,
   startPlayback(*edit, projection, format, startFrame);
   // The context exists now (startPlayback), and lives as long as the edit.
   const auto *context = edit->getTransport().getCurrentPlaybackContext();
+  // Before the run starts, so that its first block has it.
+  followDelay();
   runner.startRun(context->getNodePlayHead(), startFrame, countIn);
 }
 
@@ -1110,6 +1154,17 @@ void Engine::syncGraph() {
   impl_->edit->restartPlayback();
   impl_->edit->dispatchPendingUpdatesSynchronously();
   impl_->projection.publish();
+  impl_->followDelay();
+}
+
+std::vector<TrackLevel> Engine::takeLevels() {
+  requireMessageThread("Engine::takeLevels");
+  return impl_->projection.takeLevels();
+}
+
+std::int64_t Engine::compensatedDelay() const {
+  requireMessageThread("Engine::compensatedDelay");
+  return impl_->compensatedDelay();
 }
 
 AudioBuffer Engine::process(std::int64_t frameCount) {
@@ -1525,6 +1580,13 @@ std::vector<DeviceParameter>
 Engine::deviceParameters(model::DeviceId device) const {
   requireMessageThread("Engine::deviceParameters");
   return impl_->plugins.parameters(device);
+}
+
+std::optional<double> Engine::parameterFromText(model::DeviceId device,
+                                                const std::string &parameter,
+                                                const std::string &text) const {
+  requireMessageThread("Engine::parameterFromText");
+  return impl_->plugins.parameterFromText(device, parameter, text);
 }
 
 bool Engine::deviceHasEditor(model::DeviceId device) const {

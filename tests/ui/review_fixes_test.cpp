@@ -673,11 +673,15 @@ TEST_CASE("places that take a dragged clip are marked, and those that do not "
                                                               .accepted = true})
              .accepted);
   window.grabWindow();
-  CHECK(session->overlayMesh().quadCount() >= 4 + 2);
+  const auto refusedSlot = session->overlayMesh().quadCount();
+  CHECK(refusedSlot >= 4 + 2);
   lanes.dragToSession(tracks.at(0).slots.front().id);
   CHECK(lanes.sessionHint()
             .value_or(ui::ArrangementController::SessionHint{})
             .accepted);
+  // The frame alone.
+  window.grabWindow();
+  CHECK(session->overlayMesh().quadCount() == refusedSlot - 2);
   lanes.cancelDrag();
   CHECK(!lanes.sessionHint().has_value());
 }

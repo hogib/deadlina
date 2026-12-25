@@ -203,6 +203,12 @@ private:
   };
 
   void follow(const model::ChangeSet &changes);
+  /// Ends the drag with its gesture, which a save, a question or another
+  /// project ends: the pointer's further moves do nothing.
+  void dropDrag();
+  /// Ends a press that has not moved yet when the note under it is gone
+  /// or no longer selected: there is nothing left to drag.
+  void checkPress();
   void clampScroll();
   [[nodiscard]] std::optional<model::TickDuration>
   gridFor(Qt::KeyboardModifiers modifiers) const;

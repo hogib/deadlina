@@ -19,15 +19,24 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+
+// JUCE's own, declared in none of its headers: runs one message that waits
+// for the message thread, and says whether there was one.
+namespace juce::detail {
+bool dispatchNextMessageOnSystemQueue(bool returnIfNoPendingMessages);
+} // namespace juce::detail
 
 namespace {
 
 using namespace lina::engine;
 using namespace lina::engine::testing;
 using namespace lina::model;
+using lina::model::testing::beat;
+using lina::model::testing::beats;
 namespace te = tracktion;
 
 constexpr double rate = 48'000.0;
@@ -241,7 +250,8 @@ TEST_CASE("a hosted plugin's parameters are listed for a generic panel") {
                                                   .defaultValue = 0.5,
                                                   .text = "0.50",
                                                   .steps = 0,
-                                                  .automatable = true});
+                                                  .automatable = true,
+                                                  .choices = {}});
 
   const auto lv2Parameters = fixture.engine.deviceParameters(lv2);
   REQUIRE(lv2Parameters.size() == 1);
@@ -791,4 +801,252 @@ TEST_CASE("the LV2 host reads the catalog's folders again only for plugins "
   moved.lv2Folders.push_back(fixture.scratch / "elsewhere");
   fixture.engine.setPluginCatalog(moved);
   CHECK(hosted.lv2Reads() == reads + 2);
+}
+
+namespace {
+
+/// Delivers every message JUCE has waiting for the message thread.
+void deliverMessages() {
+  while (juce::detail::dispatchNextMessageOnSystemQueue(true)) {
+  }
+}
+
+} // namespace
+
+TEST_CASE("a hosted plugin is bypassed and heard again without a click, while "
+          "it plays") {
+  HostedFixture fixture("hosted-bypass-fade");
+  const TrackId track = fixture.addLv2ToneTrack();
+  // The gain at 0 makes silence of the tone; bypassed, the tone is heard.
+  const DeviceId gain =
+      fixture.addDevice(track, fixture.device("LV2", "LINA test gain",
+                                              {{.id = "gain", .value = 0.0}}));
+  fixture.engine.openManualDevice({.sampleRate = rate, .blockSize = 512});
+  fixture.engine.play();
+  // The largest step from one frame to the next, and the last frame.
+  float last = 0.0F;
+  const auto largestStep = [&] {
+    float step = 0.0F;
+    const AudioBuffer heard = fixture.engine.process(frames);
+    for (const float sample : heard.channels.front()) {
+      step = std::max(step, std::abs(sample - last));
+      last = sample;
+    }
+    return step;
+  };
+  CHECK(largestStep() == 0.0F);
+  CHECK(last == 0.0F);
+  for (const bool bypassed : {true, false}) {
+    fixture.edit(
+        SetDeviceProperty{.device = gain, .property = BypassedValue{bypassed}});
+    // Over 5 ms: a hundredth of the tone at most.
+    CHECK(largestStep() < 0.01F * toneLevel);
+    CHECK(last == (bypassed ? toneLevel : 0.0F));
+  }
+  // Undoing a bypass made in the document before the plugin was made.
+  Device made = fixture.vst3Gain(0.0);
+  made.bypassed = true;
+  fixture.addDevice(track, made);
+  fixture.edit(
+      SetDeviceProperty{.device = gain, .property = BypassedValue{true}});
+  std::ignore = fixture.engine.process(frames);
+  CHECK(fixture.engine.process(1).channels.front().front() == toneLevel);
+}
+
+TEST_CASE("when a plugin changes its delay, compensation, the figure and the "
+          "playhead follow by themselves") {
+  HostedFixture fixture("hosted-delay-change");
+  const TrackId track = fixture.addLv2ToneTrack();
+  const DeviceId gain = fixture.addDevice(track, fixture.vst3Gain(0.5));
+  fixture.engine.openManualDevice({.sampleRate = rate, .blockSize = 512});
+  fixture.engine.play();
+  std::ignore = fixture.engine.process(4'096);
+  CHECK(fixture.engine.compensatedDelay() == 0);
+  CHECK(fixture.engine.playhead().audibleFrame == 4'096);
+
+  fixture.instance(gain).setLatencySamples(700);
+  deliverMessages();
+  // What Tracktion's timer does, a millisecond later.
+  internal::TracktionAccess::edit(fixture.engine)
+      .dispatchPendingUpdatesSynchronously();
+  deliverMessages();
+  CHECK(fixture.engine.compensatedDelay() == 700);
+  CHECK(fixture.engine.playhead().audibleFrame == 4'096 - 700);
+
+  // Bypassed, the device's input is as late as the device was, so nothing
+  // moves; the figure stays.
+  fixture.edit(
+      SetDeviceProperty{.device = gain, .property = BypassedValue{true}});
+  CHECK(fixture.engine.compensatedDelay() == 700);
+}
+
+TEST_CASE("when a plugin changes its delay while it plays, the clicks and "
+          "what goes round it stay together") {
+  for (const bool bypassed : {false, true}) {
+    CAPTURE(bypassed);
+    HostedFixture fixture("hosted-delay-click");
+    // The same note on the third beat, through the plugin and past it.
+    constexpr std::int64_t quarter = 24'000;
+    TrackId through;
+    for (int copy = 0; copy < 2; ++copy) {
+      through = fixture.addToneTrack();
+      fixture.addClip(
+          through,
+          lina::model::testing::makeMidiClip(
+              beat(0), beats(4),
+              {lina::model::testing::makeNote(69, beat(2), beats(1), 127)}));
+    }
+    // Unity: what it does to the sound is its delay alone.
+    Device made = fixture.vst3Gain(0.5);
+    made.bypassed = bypassed;
+    const DeviceId gain = fixture.addDevice(through, made);
+    fixture.engine.openManualDevice({.sampleRate = rate, .blockSize = 512});
+    te::Edit &edit = internal::TracktionAccess::edit(fixture.engine);
+    // Tracktion looks for MIDI devices a few milliseconds after a device is
+    // opened, and takes the playback graph down when it does: not while this
+    // plays.
+    edit.engine.getDeviceManager().setMidiDeviceScanIntervalSeconds(0);
+    fixture.engine.setMetronome(true);
+    fixture.engine.play();
+    std::ignore = fixture.engine.process(8'192);
+
+    constexpr int late = 700;
+    fixture.instance(gain).setLatencySamples(late);
+    deliverMessages();
+    edit.dispatchPendingUpdatesSynchronously();
+    deliverMessages();
+    REQUIRE(fixture.engine.compensatedDelay() == late);
+    CHECK(fixture.engine.recordLatency().midi == late);
+    const auto from = [](const AudioBuffer &audio) {
+      const auto &left = audio.channels.front();
+      return std::ranges::find_if(left, [](float s) { return s != 0.0F; }) -
+             left.begin();
+    };
+    // The second beat's click, whose sine starts at zero.
+    std::ignore = fixture.engine.process((quarter / 2) - 8'192);
+    CHECK((quarter / 2) + from(fixture.engine.process(quarter)) ==
+          quarter + late + 1);
+    // The third beat's note and click. The test plugin says that it is late
+    // and is not, so only the way round it, and the bypass, are held back.
+    const AudioBuffer third = fixture.engine.process(quarter);
+    const auto &left = third.channels.front();
+    constexpr std::size_t on = (quarter / 2) + late;
+    if (bypassed) {
+      CHECK(left.at(on - 1) == 0.0F);
+    }
+    CHECK(left.at(on) - left.at(on - 1) ==
+          Catch::Approx(bypassed ? 2.0 : 1.0).margin(0.1));
+  }
+}
+
+namespace {
+
+std::optional<double> read(const HostedFixture &fixture, DeviceId device,
+                           const std::string &parameter,
+                           const std::string &text) {
+  return fixture.engine.parameterFromText(device, parameter, text);
+}
+
+} // namespace
+
+TEST_CASE("the values of a choice between names are told as they are") {
+  HostedFixture fixture("hosted-parameter-choices");
+  const TrackId track = fixture.addLv2ToneTrack();
+  const DeviceId tone = findTrack(fixture.project(), track)->devices.front().id;
+  const auto choicesOf = [&](DeviceId device, const std::string &id) {
+    const auto all = fixture.engine.deviceParameters(device);
+    return std::ranges::find(all, id, &DeviceParameter::id)->choices;
+  };
+  // 0, 1 and 10 of a range from 0 to 10.
+  const std::vector<double> shape = choicesOf(tone, "shape");
+  REQUIRE(shape.size() == 3);
+  CHECK(shape.at(0) == 0.0);
+  CHECK(shape.at(1) == Catch::Approx(0.1));
+  CHECK(shape.at(2) == 1.0);
+  CHECK(choicesOf(tone, "voices").empty());
+  CHECK(choicesOf(tone, "level").empty());
+  const DeviceId vst3 = fixture.addDevice(track, fixture.vst3Gain(0.5));
+  CHECK(choicesOf(vst3, "2").empty());
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("a parameter's value is read from text by its plugin") {
+  HostedFixture fixture("hosted-parameter-text");
+  const TrackId track = fixture.addLv2ToneTrack();
+  const DeviceId tone = findTrack(fixture.project(), track)->devices.front().id;
+  const DeviceId gain =
+      fixture.addDevice(track, fixture.device("LV2", "LINA test gain"));
+  // The LV2 gain runs from 0 to 2.
+  CHECK(read(fixture, gain, "gain", "1.5") == std::optional(0.75));
+  CHECK(read(fixture, gain, "gain", " +0,5 x") == std::optional(0.25));
+  CHECK(read(fixture, gain, "gain", "2") == std::optional(1.0));
+  // In thousands.
+  CHECK(read(fixture, gain, "gain", "0.0015 k") == std::optional(0.75));
+  for (const char *text : {"", " ", "abc", "-", "7", "-3", "nan", "inf"}) {
+    CAPTURE(text);
+    CHECK(!read(fixture, gain, "gain", text).has_value());
+  }
+  CHECK(!read(fixture, gain, "nope", "1").has_value());
+  CHECK(!read(fixture, DeviceId{999'999}, "gain", "1").has_value());
+
+  // Names of its values, which are not evenly spaced: 0, 1 and 10.
+  CHECK(read(fixture, tone, "shape", "Soft") == std::optional(0.0));
+  CHECK(read(fixture, tone, "shape", "Hard").value_or(-1.0) ==
+        Catch::Approx(0.1));
+  CHECK(read(fixture, tone, "shape", "harder") == std::optional(1.0));
+  CHECK(read(fixture, tone, "shape", "hard") ==
+        read(fixture, tone, "shape", "Hard"));
+  for (const char *text : {"", "Softer", "3", "10"}) {
+    CAPTURE(text);
+    CHECK(!read(fixture, tone, "shape", text).has_value());
+  }
+  // Whole numbers from 1 to 5.
+  CHECK(read(fixture, tone, "voices", "3") == std::optional(0.5));
+  CHECK(read(fixture, tone, "voices", "2.0") == std::optional(0.25));
+  for (const char *text : {"", "0", "6", "2.5", "3 or so", "two"}) {
+    CAPTURE(text);
+    CHECK(!read(fixture, tone, "voices", text).has_value());
+  }
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("a VST3 plugin's reading of a text counts only when it shows the "
+          "same value for it") {
+  HostedFixture fixture("hosted-vst3-text");
+  const TrackId track = fixture.addLv2ToneTrack();
+  // This one does not read text: what JUCE makes of it instead is wrong by
+  // the range, 0 to 2.
+  const DeviceId mute = fixture.addDevice(track, fixture.vst3Gain(0.5));
+  for (const char *text : {"", "abc", "1.5", "1", "7", "-1"}) {
+    CAPTURE(text);
+    CHECK(!read(fixture, mute, "1", text).has_value());
+  }
+  // Its steps are found by their names all the same.
+  CHECK(read(fixture, mute, "2", "1") == std::optional(0.5));
+  CHECK(read(fixture, mute, "2", "2") == std::optional(1.0));
+  CHECK(!read(fixture, mute, "2", "3").has_value());
+
+  const auto folder = fixture.scratch / "twin";
+  const PluginCatalog twins =
+      PluginScanner(
+          testScannerConfig(folder,
+                            copyTestPlugins(folder, {"lina-test-twin.vst3"})))
+          .scan({});
+  REQUIRE(twins.plugins.size() == 1);
+  PluginCatalog both = fixture.catalog;
+  both.plugins.push_back(twins.plugins.front());
+  fixture.engine.setPluginCatalog(both);
+  Device twin;
+  twin.plugin = twins.plugins.front().descriptor;
+  // This one reads numbers, and holds what is past its range at the end.
+  const DeviceId reads = fixture.addDevice(track, twin);
+  CHECK(read(fixture, reads, "1", "1.5") == std::optional(0.75));
+  CHECK(read(fixture, reads, "1", "1.50") == std::optional(0.75));
+  CHECK(read(fixture, reads, "1", "0") == std::optional(0.0));
+  CHECK(read(fixture, reads, "1", "2") == std::optional(1.0));
+  for (const char *text : {"", "abc", "7", "-1"}) {
+    CAPTURE(text);
+    CHECK(!read(fixture, reads, "1", text).has_value());
+  }
+  CHECK(fixture.assertions.count() == 0);
 }

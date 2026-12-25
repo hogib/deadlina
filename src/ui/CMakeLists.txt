@@ -17,11 +17,19 @@ lina_add_library(lina_ui
     clip_editor_controller.cpp
     command_palette.cpp
     command_registry.cpp
+    control_editor.cpp
+    device_browser.cpp
+    device_chain_controller.cpp
+    device_parameters.cpp
     document_controller.cpp
     preferences.cpp
     fault_text.cpp
+    level_meter.cpp
     mesh.cpp
+    mixer_controller.cpp
+    mixer_values.cpp
     note_editor_view.cpp
+    parameter_control.cpp
     placement.cpp
     prompt.cpp
     scene_text.cpp
@@ -29,9 +37,11 @@ lina_add_library(lina_ui
     session_view.cpp
     sg_nodes.cpp
     shell.cpp
+    shell_mixer.cpp
     shortcut_dispatcher.cpp
     timeline.cpp
     track_list_model.cpp
+    track_selection.cpp
     transport_controller.cpp
     units.cpp
     waveform.cpp
@@ -43,11 +53,20 @@ lina_add_library(lina_ui
     include/lina/ui/clip_editor_controller.hpp
     include/lina/ui/command_palette.hpp
     include/lina/ui/command_registry.hpp
+    include/lina/ui/control_editor.hpp
+    include/lina/ui/device_browser.hpp
+    include/lina/ui/device_chain_controller.hpp
+    include/lina/ui/device_parameters.hpp
     include/lina/ui/document_controller.hpp
     include/lina/ui/preferences.hpp
     include/lina/ui/fault_text.hpp
+    include/lina/ui/level_meter.hpp
     include/lina/ui/mesh.hpp
+    include/lina/ui/mixer_controller.hpp
+    include/lina/ui/mixer_values.hpp
     include/lina/ui/note_editor_view.hpp
+    include/lina/ui/object_ids.hpp
+    include/lina/ui/parameter_control.hpp
     include/lina/ui/placement.hpp
     include/lina/ui/prompt.hpp
     include/lina/ui/scene_text.hpp
@@ -58,6 +77,7 @@ lina_add_library(lina_ui
     include/lina/ui/shortcut_dispatcher.hpp
     include/lina/ui/timeline.hpp
     include/lina/ui/track_list_model.hpp
+    include/lina/ui/track_selection.hpp
     include/lina/ui/transport_controller.hpp
     include/lina/ui/units.hpp
     include/lina/ui/waveform.hpp

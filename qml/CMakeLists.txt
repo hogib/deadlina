@@ -12,11 +12,16 @@ qt_add_qml_module(lina_shell
   IMPORTS Lina.Ui
   QML_FILES
     ArrangementArea.qml
+    BrowserPanel.qml
     ClipEditorArea.qml
     CommandListPopup.qml
+    DeviceChainArea.qml
+    DevicePanel.qml
     HelpBar.qml
     Main.qml
     MainView.qml
+    MixerArea.qml
+    MixerStrip.qml
     NoticeBar.qml
     PaneFrame.qml
     PromptDialog.qml
@@ -24,5 +29,7 @@ qt_add_qml_module(lina_shell
     ShellButton.qml
     SplitDivider.qml
     TempoField.qml
-    TransportBar.qml)
+    ToggleButton.qml
+    TransportBar.qml
+    ValueSlider.qml)
 target_link_libraries(lina_shell PRIVATE Qt6::Quick Qt6::QuickControls2)

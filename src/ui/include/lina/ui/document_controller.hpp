@@ -219,6 +219,9 @@ Q_SIGNALS:
   /// After an edit, an undo or a redo, with what it changed. The engine has
   /// already been given the change set.
   void projectChanged(const lina::model::ChangeSet &changes);
+  /// A gesture has ended or was cancelled, by whoever began it or by a save
+  /// or a question that could not wait for it.
+  void gestureEnded();
   void historyChanged();
   void modifiedChanged();
   void locationChanged();

@@ -54,6 +54,8 @@ ArrangementController::ArrangementController(DocumentController &document,
       appearance_(&appearance) {
   connect(document_, &DocumentController::projectChanged, this,
           &ArrangementController::follow);
+  connect(document_, &DocumentController::gestureEnded, this,
+          &ArrangementController::dropDrag);
   connect(document_, &DocumentController::projectReset, this, [this] {
     cancelDrag();
     clearSelection();
@@ -271,6 +273,7 @@ void ArrangementController::select(std::vector<model::ClipId> clips) {
   }
   selection_ = std::move(clips);
   Q_EMIT selectionChanged();
+  checkPress();
 }
 
 void ArrangementController::selectAll() {
@@ -295,6 +298,13 @@ void ArrangementController::follow(const model::ChangeSet &changes) {
       }
     }
     std::ranges::sort(present);
+    if (drag_ && !document_->inGesture()) {
+      // A rubber band would bring them back. In a gesture they may come back
+      // themselves.
+      std::erase_if(drag_->before, [&present](model::ClipId id) {
+        return !std::ranges::binary_search(present, id);
+      });
+    }
     std::vector<model::ClipId> kept;
     std::ranges::set_intersection(selection_, present,
                                   std::back_inserter(kept));
@@ -748,6 +758,22 @@ void ArrangementController::endClick(const Drag &drag, QPointF point,
     clearSelection();
   }
   setStartMarker(point.x(), modifiers);
+}
+
+void ArrangementController::dropDrag() {
+  // A press that has not moved and a rubber band have no gesture.
+  if (drag_ && drag_->kind != Drag::Kind::Pending &&
+      drag_->kind != Drag::Kind::Band) {
+    drag_.reset();
+    Q_EMIT draggingChanged();
+  }
+}
+
+void ArrangementController::checkPress() {
+  if (drag_ && drag_->kind == Drag::Kind::Pending &&
+      drag_->grabbed.assigned() && !isSelected(drag_->grabbed)) {
+    cancelDrag();
+  }
 }
 
 void ArrangementController::cancelDrag() {

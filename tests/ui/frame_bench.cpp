@@ -130,6 +130,22 @@ public:
   }
   void closeEditor(model::DeviceId /*device*/) override {}
   void closeAllEditors() override {}
+  [[nodiscard]] bool isEditorOpen(model::DeviceId /*device*/) const override {
+    return false;
+  }
+  [[nodiscard]] std::optional<double>
+  parameterFromText(model::DeviceId /*device*/,
+                    const std::string & /*parameter*/,
+                    const std::string & /*text*/) const override {
+    return std::nullopt;
+  }
+  [[nodiscard]] std::vector<lina::engine::TrackLevel> takeLevels() override {
+    return {};
+  }
+  [[nodiscard]] lina::bridge::CompensatedDelay
+  compensatedDelay() const override {
+    return {};
+  }
   void setMetronome(bool /*on*/) override {}
   void setCountIn(int /*bars*/) override {}
 

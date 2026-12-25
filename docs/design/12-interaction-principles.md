@@ -39,7 +39,7 @@ suggestion not yet adopted. All statements are `[own design]`.
 ### 4. The keyboard reaches everything
 
 - **(R1)** Every command has a name and can be run from a searchable command list opened with one
-  key. Each entry shows its shortcut, so the list is also how shortcuts are learned. *Proposed.*
+  key. Each entry shows its shortcut, so the list is also how shortcuts are learned.
 - **(R1)** Shortcuts follow Linux desktop conventions where one exists (undo, redo, save, copy,
   paste, select all, quit) and the Space bar starts and stops the transport.
 - **(R1)** Shortcuts are chosen for LINA on their own merits; matching another DAW's shortcut map
@@ -56,21 +56,30 @@ suggestion not yet adopted. All statements are `[own design]`.
   | Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+Q | New, open, save, save as, quit |
   | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo |
   | Escape | Cancel the drag |
-  | Delete or Backspace | Delete the selection |
-  | Ctrl+D | Duplicate the selection |
+  | Delete or Backspace | Delete the selection; in the device chain, remove the current device |
+  | Ctrl+D | Duplicate the selection; in the device chain, the current device |
   | Ctrl+A | Select all |
-  | Left, Right | Move the selected clips or notes earlier or later by one snap step; in the session, select the slot to the left or right |
+  | Left, Right | Move the selected clips or notes earlier or later by one snap step; in the session, select the slot to the left or right; in the device chain, select the previous or next device |
   | Up, Down | Transpose the selected notes by a semitone; in the session, select the slot above or below |
   | Shift+Up, Shift+Down | Transpose the selected notes by an octave |
   | Enter or Return | In the session, launch the selected scene or clip (doc 05, "Scenes", rule 5) |
   | = or +, - | Zoom the time axis in, out |
   | F6, Shift+F6 | Go to the next, previous pane |
-  | Ctrl+1, Ctrl+2, Ctrl+3 | Go to the session, the arrangement, the clip editor |
+  | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4 | Go to the session, the arrangement, the clip editor, the device chain |
+  | Ctrl+M | Show or hide the mixer |
+  | Ctrl+B | Show or hide the device browser |
   | Ctrl+T, Ctrl+Shift+T | Add an audio track, a MIDI track |
+  | Ctrl+Shift+Delete | Delete the selected track |
+  | Alt+Left, Alt+Right | Select the previous, next track; the return tracks and the master come last |
+  | Alt+Up, Alt+Down | Turn the selected track up, down by 1 dB |
+  | Ctrl+Shift+M, Ctrl+Shift+L | Mute, solo the selected track |
+  | Ctrl+Left, Ctrl+Right | Move the current device towards the start, the end of its chain |
   | Ctrl+= or Ctrl++, Ctrl+-, Ctrl+0 | Make everything larger, smaller, the usual size |
 
   The stop button names what it will do, since a second stop returns to the start marker. With
   snapping off, clips move by one beat and notes by a 1/16 note.
+
+  The commands for devices are available only while the device chain is shown.
 
 ### 5. One place has the keys
 
@@ -83,8 +92,12 @@ suggestion not yet adopted. All statements are `[own design]`.
 - **(R1)** In the session, the arrow keys move the slot selection by one slot. It stops at the
   edges of the grid, and the grid scrolls to show it. From a selected scene, an arrow key selects
   the scene's first slot.
-- **(R1)** Holding a key down repeats the commands that move, transpose, zoom or select step by
-  step. Every other command runs once per key press.
+- **(R1)** Holding a key down repeats the commands that move, transpose, zoom, select or change a
+  value step by step. Every other command runs once per key press. Enter also acts once per press
+  on a button, on a value control and in the device browser.
+- **(R1)** A control inside a pane can be reached with Tab. While it has the keys, it keeps those
+  it uses itself (principle 8), and every other key works as usual. Escape gives the keys back to
+  the pane.
 
 ### 6. The same gesture means the same thing everywhere
 
@@ -102,6 +115,10 @@ suggestion not yet adopted. All statements are `[own design]`.
   - Dragging near an end of an arrangement clip or a note moves that end.
   - Holding Alt bypasses snapping.
   - Escape cancels the drag and puts everything back; for a rubber band, the earlier selection.
+  - Saving, or a question about unsaved changes, ends a drag that has moved something. What it has
+    done so far stays, as one undo step.
+  - A press starts no drag when its object is deleted or deselected before the pointer moves.
+  - A rubber band goes on through all of these, and never selects what is gone.
   - Double-clicking a clip opens it in the clip editor. Double-clicking an empty place creates an
     empty MIDI clip in a slot or lane of a MIDI track (docs 05 and 06), and a note in the note
     editor (doc 08).
@@ -117,6 +134,9 @@ suggestion not yet adopted. All statements are `[own design]`.
     colour and crossed out, and dropping there changes nothing.
   - Dragging clips inside the session frames the slot the grabbed clip would go to. A slot the
     clips cannot go to is framed in the error colour and crossed out in the same way.
+  - As built, a device is dragged by its title within its own chain only, with a mark where it
+    would go. It goes to another track by its menu or a command, and from the browser into the
+    chain by Enter or a double-click.
 - **(R1)** Files can be dragged in from the desktop's file manager. Not built yet.
 - **(R1)** Everything that can be done by dragging can also be done by a command, for keyboard
   users (principle 4). As built, these have no command yet: moving clips to another track, slot or
@@ -126,6 +146,10 @@ suggestion not yet adopted. All statements are `[own design]`.
 
 - **(R1)** Every numeric control can be dragged, adjusted finely with a modifier, set by typing a
   value with its unit, and reset to its default by double-clicking.
+  - Shift is the modifier for fine adjustment. Clicking the value, or pressing Enter, types one. A
+    text that is not a value for the control changes nothing, and LINA says what it takes.
+  - While the control has the keys, the arrow keys step the value, finely with Shift, Page Up and
+    Page Down take ten steps, and Delete or Backspace resets it.
 - **(R1)** Values are shown in the units musicians use (dB, bars and beats, semitones, Hz,
   milliseconds), never as bare internal numbers.
 
@@ -134,7 +158,7 @@ suggestion not yet adopted. All statements are `[own design]`.
 - **(R1)** An empty area says what it is for and how to fill it: an empty session invites a
   sample to be dropped, a MIDI track without an instrument says it needs one.
 - **(R1)** Pointing at any control shows its name and a one-sentence explanation in a fixed help
-  area. *Proposed.*
+  area.
 - **(R1)** Interface text uses the terms of doc 03 and no others.
 - **(R1)** Error messages say what happened and what the user can do next, in plain language.
 
@@ -149,9 +173,12 @@ suggestion not yet adopted. All statements are `[own design]`.
 1. **(R1)** The session and the arrangement can be visible together in the main window, so that
    clips can be dragged directly from one to the other.
 2. **(R1)** Either view can also be shown alone, using the whole area, for small screens and for
-   focused work. *Proposed.*
-3. **(R1)** Both views show the same tracks in the same order, and a track selected in one is
-   selected in the other. As built, tracks cannot be selected in either view yet.
+   focused work.
+3. **(R1)** Both views show the same tracks in the same order. One track at most is selected, for
+   the whole window: a track selected in one view is selected in the other and in the mixer.
+   - Clicking a track's header or mixer strip selects the track and lets go of the selected clips.
+     Selecting a clip or a slot selects its track.
+   - Return tracks and the master can be selected like any other track.
 4. **(R1)** When both are visible they are stacked, the session on top, with a divider the user
    can drag. The session keeps tracks as columns and the arrangement keeps them as rows.
 5. **(R1)** A detail strip runs along the bottom, below both views and as wide as the window. The
@@ -159,13 +186,19 @@ suggestion not yet adopted. All statements are `[own design]`.
    - Double-clicking a clip, or going to the clip editor (principle 4), shows the strip and gives
      it the keys. A command hides it. While it shows, it takes two fifths of the height of the
      views.
-   - As built, the strip holds the clip editor only, and the clip editor shows the notes of a MIDI
-     clip. The details of an audio clip and the device chain are not built yet.
-6. **(R1)** The mixer folds out under the session grid's track columns, one strip per track. Not
-   built yet.
-7. As built, the pane that has the keys is saved with the project's view state (doc 16), the clip
-   editor counting as the arrangement. The divider's position and whether the strip shows are not
-   saved.
+   - What the strip holds follows the selection: the clip editor after a single clip is selected,
+     the selected track's device chain after a track is. Selecting does not show a hidden strip.
+     Double-clicking a track's header or mixer strip, or going to the device chain, shows the
+     strip and gives it the keys.
+   - The device browser opens beside the device chain, at its left, and is hidden at first.
+   - As built, the clip editor shows the notes of a MIDI clip. The details of an audio clip are not
+     built yet.
+6. **(R1)** The mixer folds out under the session grid's track columns, one strip per track. The
+   return tracks and the master are columns behind the tracks and scroll with them. The mixer is
+   hidden at first; showing it shows the session too.
+7. As built, the pane that has the keys is saved with the project's view state (doc 16), the
+   detail strip counting as the arrangement. The divider's position, whether the strip, the mixer
+   and the browser show, and which detail the strip holds are not saved.
 
 ## Open questions
 

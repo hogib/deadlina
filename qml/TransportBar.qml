@@ -80,6 +80,29 @@ Rectangle {
             shell: root.shell
         }
 
+        // The delay every track is held back by, felt when playing live
+        // (docs/design/09, "Delay compensation", rule 4).
+        Label {
+            id: delay
+            objectName: "delayLabel"
+            readonly property string explanation: qsTr("How much later everything is heard, so that tracks whose devices delay their sound stay in time with the others. You feel it as lag when you play live; remove or replace the devices that cause it to shorten it.")
+            visible: root.shell.mixer.delayed
+            text: qsTr("Delay %1").arg(root.shell.mixer.delayText)
+            color: root.look.mutedText
+            Accessible.role: Accessible.StaticText
+            Accessible.name: text
+            Accessible.description: explanation
+
+            HoverHandler {
+                onHoveredChanged: {
+                    if (hovered)
+                        root.shell.workspace.showHelp(qsTr("Compensated Delay"), delay.explanation);
+                    else
+                        root.shell.workspace.clearHelp(qsTr("Compensated Delay"));
+                }
+            }
+        }
+
         Item {
             Layout.fillWidth: true
         }

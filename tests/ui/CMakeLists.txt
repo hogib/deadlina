@@ -44,7 +44,10 @@ lina_add_catch_test(lina_ui_tests
     arrangement_test.cpp
     clip_editor_test.cpp
     commands_test.cpp
+    devices_test.cpp
     document_controller_test.cpp
+    drag_interrupt_test.cpp
+    mixer_test.cpp
     models_test.cpp
     preferences_test.cpp
     project_files_test.cpp

@@ -19,7 +19,8 @@
 // Built with LINA_TEST_VST3_TWIN defined, it is "LINA test VST3 twin", with
 // out = in * 4 v and a class ID that JUCE hashes to the same number as the
 // gain's; its module has no ModuleEntry or ModuleExit, and its factory lists
-// a controller class and a third class it cannot describe as well. Built with
+// a controller class and a third class it cannot describe as well; and it
+// reads a typed gain, held to its range, where the gain reads none. Built with
 // LINA_TEST_VST3_REFUSE defined, the factory makes the effect once, for the
 // host to list it, and refuses every time after, so that the host cannot make
 // it to run it.
@@ -37,14 +38,19 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <limits>
+#include <memory>
 #include <ranges>
 #include <span>
+#include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 
 namespace {
@@ -87,6 +93,22 @@ void copyText(std::span<Vst::TChar, Size> target, std::string_view text) {
       text.substr(0, Size - 1), target.begin(),
       [](char unit) { return static_cast<Vst::TChar>(unit); });
 }
+
+#ifdef LINA_TEST_VST3_TWIN
+/// Reads a gain from 0 to 2 as the normalised value it stands for.
+tresult readGain(std::u16string_view text, Vst::ParamValue &value) {
+  std::string plain;
+  std::ranges::transform(text, std::back_inserter(plain),
+                         [](char16_t unit) { return static_cast<char>(unit); });
+  double gain = 0.0;
+  if (std::from_chars(plain.data(), std::to_address(plain.end()), gain).ec !=
+      std::errc{}) {
+    return kResultFalse;
+  }
+  value = std::clamp(gain / 2.0, 0.0, 1.0);
+  return kResultOk;
+}
+#endif
 
 // The VST3 interfaces pass class and interface identifiers as C arrays and
 // audio buffers in unions; this is the module's side of that interface.
@@ -387,9 +409,14 @@ public:
              std::string_view(digits.data()));
     return kResultOk;
   }
-  tresult PLUGIN_API
-  getParamValueByString(Vst::ParamID /*id*/, Vst::TChar * /*text*/,
-                        Vst::ParamValue & /*value*/) override {
+  tresult PLUGIN_API getParamValueByString(
+      [[maybe_unused]] Vst::ParamID id, [[maybe_unused]] Vst::TChar *text,
+      [[maybe_unused]] Vst::ParamValue &value) override {
+#ifdef LINA_TEST_VST3_TWIN
+    if (id == gainId) {
+      return readGain(std::u16string_view(text), value);
+    }
+#endif
     return kNotImplemented;
   }
   Vst::ParamValue PLUGIN_API

@@ -95,6 +95,9 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
     time). LINA reads them again only when the folders or the catalog's LV2 plugins change.
     `tests/lsan-suppressions.txt`, set through `LSAN_OPTIONS` in the `asan` test preset, covers
     it.
+  - JUCE's LV2 host never frees the list of scale points (named values) lilv makes when it reads a
+    control port that has some: one leak per such port each time a plugin is made. The same file
+    suppresses it.
   - JUCE's LV2 host makes a plugin instance anew when playback is prepared, losing parameter
     values no block has processed; LINA hands them over again (doc 15, "Running plugins").
     JUCE's LV2 state also holds only processed values.

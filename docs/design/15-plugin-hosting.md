@@ -35,8 +35,11 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
    total size of its regular files and the newest modification time of any entry, over at most
    4096 entries. Start-up reads the cache, hands it to the engine, and runs the scan on a thread
    of its own after the window is shown; it never waits for a scan (doc 11).
-6. The user can see the list of found and failed plugins and trigger a rescan: the scanner
-   supports both (a rescan of everything, a retry of failed plugins); the interface is WP11.
+6. The device browser lists the plugins found, instruments before effects, and after them the
+   ones that failed, each with its reason. The user can look for new and changed plugins, retry
+   the failed ones, rescan everything, and cancel a scan under way, which keeps what it has
+   found. Everything else goes on working during a scan, and progress is shown. The browser's
+   current entry stays on the same plugin when a scan renews the list.
 7. Plugins are identified by the format's own identifiers (doc 16): an LV2 plugin by its URI, a
    VST3 plugin by its 128-bit class ID. JUCE's own identifiers (its 32-bit hash of the class ID,
    which can collide) are used only inside the engine; two VST3 plugins with the same JUCE hash
@@ -55,6 +58,11 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
 4. Hosted plugins run as a LINA subclass of Tracktion's external plugin, which hands the device's
    parameter values over again after every initialisation: JUCE's LV2 host makes the instance
    anew when playback is prepared and loses values set since the last processed block.
+5. Bypass is LINA's own; Tracktion's switches between two blocks and clicks. The plugin goes on
+   running, and over 5 ms its output is faded to its input, held back by the delay the plugin
+   reports, which stays compensated (doc 09, "Devices", rule 5). Channels beyond the first two are
+   silent while bypassed. When a bypassed plugin changes its delay, the signal passed through is
+   silent for the length of the new delay.
 
 ## Editor windows
 
@@ -72,8 +80,9 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
 3. Each editor window is titled with the track and device name, given by the caller. Closing
    the main window, or destroying the engine, closes all editors. A window the user closes hides
    itself and is destroyed on the next call into the hosted plugins.
-4. A plugin without an editor, or whose editor fails to open, gets a generic parameter panel
-   built in QML from its parameter list.
+4. The device chain shows a generic parameter panel, built in QML from the plugin's parameter
+   list, for every plugin, also those with an editor. When an editor fails to open, a notice
+   points to the panel.
 5. Embedding an editor inside the main window is not planned; it would require running Qt on
    X11 as well.
 
@@ -88,6 +97,16 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
    commands and are undoable.
 3. Changes made inside a plugin's own editor are captured as part of the plugin's state (below)
    and are undoable as one step per gesture (adopted).
+4. A value typed in the generic panel is checked, because JUCE answers any text with some value:
+   - for a stepped parameter, the text must be the name of one of its values, or the same whole
+     number as one;
+   - for any other LV2 parameter, it must start with a number within the port's range;
+   - for any other VST3 parameter, the plugin reads the text, and the value counts only if the
+     plugin shows it as the text or number typed. A VST3 plugin that cannot read text therefore
+     takes typed values for its stepped parameters only.
+5. A stepped parameter moves only between the plugin's own values, which need not be evenly
+   spaced. The arrow keys and a drag go from one to the next. A typed name matches in any letter
+   case, and an exact match wins.
 
 ## Plugin state
 

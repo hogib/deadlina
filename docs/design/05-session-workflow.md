@@ -17,9 +17,10 @@ keeps them all in time.
 2. **(R1)** The user can add, delete, duplicate, reorder and rename scenes. Adding a scene adds
    one empty slot to every track.
 3. **(R1)** Return tracks and the master track appear as columns for mixing but have no slots.
+   They follow the tracks and scroll with them. Each has a header and, when the mixer is shown, a
+   strip under it (doc 12, "Layout", rule 6).
 4. As built, scenes can be added and deleted; duplicating, reordering and renaming them is not
-   built yet. Neither are the columns of the return tracks and the master track, which belong to
-   the mixer (doc 12, "Layout", rule 6).
+   built yet.
 
 ## Slot and clip states
 
@@ -85,7 +86,7 @@ recording states are shown in a slot that has no clip yet.
 2. **(R1)** For tracks whose slot in that scene is empty, launching the scene stops the clip
    currently playing on that track. A scene means "exactly this row".
 3. **(R1)** After a scene is launched, the next scene becomes selected, so that repeatedly
-   pressing one key walks down the rows. *Proposed.*
+   pressing one key walks down the rows.
 4. Later: a scene may carry a tempo and time signature (doc 04).
 5. **(R1)** The launch key (doc 12, principle 4) launches the selected scene, and rule 3 then
    selects the next one. With a slot selected instead, it launches the clip in that slot.

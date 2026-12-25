@@ -7,7 +7,9 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lina::ui::testing {
@@ -55,22 +57,33 @@ public:
   devicesWithChangedState() const override {
     return changedStates;
   }
-  // No plugin of the fake has parameters or an editor.
+  /// The parameters the test gave the device (`parameters`), at the values
+  /// the document stores for them.
   [[nodiscard]] std::vector<engine::DeviceParameter>
-  deviceParameters(model::DeviceId /*device*/) const override {
-    return {};
-  }
-  [[nodiscard]] bool
-  deviceHasEditor(model::DeviceId /*device*/) const override {
-    return false;
+  deviceParameters(model::DeviceId device) const override;
+  /// Reads a number, which it takes for the normalised value in percent.
+  [[nodiscard]] std::optional<double>
+  parameterFromText(model::DeviceId device, const std::string &parameter,
+                    const std::string &text) const override;
+  [[nodiscard]] bool deviceHasEditor(model::DeviceId device) const override {
+    return withEditor.contains(device);
   }
   [[nodiscard]] std::expected<void, std::string>
-  openEditor(model::DeviceId /*device*/,
-             const std::string & /*title*/) override {
-    return std::unexpected("the fake has no editors");
+  openEditor(model::DeviceId device, const std::string &title) override;
+  void closeEditor(model::DeviceId device) override {
+    openEditors.erase(device);
   }
-  void closeEditor(model::DeviceId /*device*/) override {}
-  void closeAllEditors() override {}
+  void closeAllEditors() override { openEditors.clear(); }
+  [[nodiscard]] bool isEditorOpen(model::DeviceId device) const override {
+    return openEditors.contains(device);
+  }
+  /// Hands over what the test set, once.
+  [[nodiscard]] std::vector<engine::TrackLevel> takeLevels() override {
+    return std::exchange(levels, {});
+  }
+  [[nodiscard]] bridge::CompensatedDelay compensatedDelay() const override {
+    return delay;
+  }
 
   // --- What the test sets ---
 
@@ -80,6 +93,15 @@ public:
   /// What devicesWithChangedState() and deviceProblems() give.
   std::vector<engine::DeviceStateChange> changedStates;
   std::vector<engine::DeviceProblem> problems;
+
+  /// The parameters of each device's plugin; the values are the plugin's
+  /// own until the document stores one.
+  std::map<model::DeviceId, std::vector<engine::DeviceParameter>> parameters;
+  /// The devices whose plugin has an editor, and why opening one fails.
+  std::set<model::DeviceId> withEditor;
+  std::optional<std::string> editorFailure;
+  std::vector<engine::TrackLevel> levels;
+  bridge::CompensatedDelay delay;
 
   bool output{true};
   /// Where the engine says it is while playing.
@@ -96,6 +118,10 @@ public:
   bridge::SessionView sessionShown;
 
   // --- What the fake was told ---
+
+  /// The titles of the editor windows open; a test closes one as the user
+  /// would by taking it out.
+  std::map<model::DeviceId, std::string> openEditors;
 
   engine::PluginCatalog catalog;
   engine::StateLoader stateLoader;

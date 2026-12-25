@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/ui/shortcut_dispatcher.hpp"
 
+#include "lina/ui/parameter_control.hpp"
+
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QQuickWindow>
@@ -18,6 +20,30 @@ bool isFunctionKey(Qt::Key key) {
 bool isTextEntry(const QQuickItem *item) {
   return item != nullptr && (item->inherits("QQuickTextInput") ||
                              item->inherits("QQuickTextEdit"));
+}
+
+/// Inside a menu or another popup, whose keys choose and close.
+bool isInPopup(const QQuickItem *item) {
+  for (; item != nullptr; item = item->parentItem()) {
+    if (item->inherits("QQuickPopupItem")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether the item with the keyboard uses `key` itself, whatever command it
+/// belongs to.
+bool keepsKey(const QQuickItem *item, QKeyCombination key) {
+  if (item == nullptr) {
+    return false;
+  }
+  if (item->property("takesValueKeys").toBool()) {
+    return parameterControlUses(key);
+  }
+  // Enter presses a button that was reached with Tab.
+  return item->inherits("QQuickAbstractButton") &&
+         (key.key() == Qt::Key_Return || key.key() == Qt::Key_Enter);
 }
 
 } // namespace
@@ -109,9 +135,13 @@ bool ShortcutDispatcher::eventFilter(QObject *watched, QEvent *event) {
   if (key == nullptr || registry_ == nullptr || registry_->suspended()) {
     return QQuickItem::eventFilter(watched, event);
   }
+  const QQuickItem *focused = watched_->activeFocusItem();
+  if (keepsKey(focused, key->keyCombination())) {
+    return QQuickItem::eventFilter(watched, event);
+  }
   const QString id =
       commandForKeyPress(*registry_, key->keyCombination(),
-                         isTextEntry(watched_->activeFocusItem()));
+                         isTextEntry(focused) || isInPopup(focused));
   // A command that cannot run now leaves its key to the items: Escape
   // cancels a drag only while there is one, and otherwise closes a dialog.
   if (id.isEmpty() || !registry_->isEnabled(id)) {

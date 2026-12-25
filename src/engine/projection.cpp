@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/engine/internal/projection.hpp"
 
+#include "lina/engine/internal/hosted_plugins.hpp"
 #include "lina/engine/internal/mixing.hpp"
 
 #include <algorithm>
@@ -268,6 +269,7 @@ void Projection::buildAll(const model::Project &project) {
   try {
     setEngineDefaults();
     setTiming(project);
+    masterId_ = project.master.id;
     masterStrip_ = insertOwn<StripGainPlugin>(edit_->getMasterPluginList(),
                                               "a strip gain");
     createMissingTracks(project);
@@ -614,10 +616,20 @@ void Projection::syncDevices(const model::Project &project,
   syncIn(project.master);
 }
 
+void Projection::setBypassed(te::Plugin &plugin, bool bypassed) {
+  // A hosted plugin fades in and out of its bypass; Tracktion's own switch
+  // would click (hosted_plugins.hpp).
+  if (auto *hosted = dynamic_cast<HostedPlugin *>(&plugin)) {
+    hosted->setBypassed(bypassed);
+  } else {
+    plugin.setEnabled(!bypassed);
+  }
+}
+
 void Projection::syncDevice(const model::Device &device) {
   DeviceEntry &entry = devices_.at(device.id);
   entry.stored = device;
-  entry.plugin->setEnabled(!device.bypassed);
+  setBypassed(*entry.plugin, device.bypassed);
   if (entry.binding != nullptr) {
     entry.binding->apply(*entry.plugin, device);
   }
@@ -654,7 +666,7 @@ bool Projection::rebind() {
     entry.plugin->deleteFromParent();
     entry.plugin = plugin;
     entry.binding = binding;
-    entry.plugin->setEnabled(!entry.stored.bypassed);
+    setBypassed(*entry.plugin, entry.stored.bypassed);
     binding->apply(*entry.plugin, entry.stored);
     made = true;
   }
@@ -1027,6 +1039,23 @@ std::shared_ptr<const TrackPlan> Projection::planTrack(TrackEntry &entry) {
       previous == nullptr ? std::vector<std::shared_ptr<const MediaFile>>{}
                           : previous->files(),
       entry.stretchers);
+}
+
+std::vector<TrackLevel> Projection::takeLevels() const {
+  std::vector<TrackLevel> levels;
+  if (!built_) {
+    return levels;
+  }
+  levels.reserve(tracks_.size() + 1);
+  const auto take = [&levels](model::TrackId track, StripGainPlugin &strip) {
+    const StereoPeak peak = strip.takePeaks();
+    levels.push_back({.track = track, .left = peak.left, .right = peak.right});
+  };
+  for (const auto &[id, entry] : tracks_) {
+    take(id, *entry.strip);
+  }
+  take(masterId_, *masterStrip_);
+  return levels;
 }
 
 std::vector<model::ClipId> Projection::truncatedClips() const {

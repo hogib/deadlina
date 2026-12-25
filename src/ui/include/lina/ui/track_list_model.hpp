@@ -4,25 +4,34 @@
 
 #include "lina/model/change_set.hpp"
 #include "lina/model/ids.hpp"
+#include "lina/model/track.hpp"
 
 #include <QAbstractListModel>
 #include <QtQmlIntegration/qqmlintegration.h>
 
+#include <cstdint>
 #include <vector>
 
 namespace lina::ui {
 
 class DocumentController;
 
+/// What a track's header says when the track makes no sound as it stands, or
+/// nothing: "No instrument" for a MIDI track whose chain does not start with
+/// one (docs/design/09-mixer-routing-and-devices.md, "Devices", rule 3).
+[[nodiscard]] QString trackProblem(const model::Track &track);
+
 /// The audio and MIDI tracks of the open project, in display order, for
-/// track headers: a thin adapter over the document and its change sets
-/// (docs/design/13-architecture.md, "The interface", item 6). It holds the
-/// identities of its rows and nothing else, and reads every value from the
-/// document when asked.
+/// track headers; or, for the mixer, those with the return tracks and the
+/// master behind them, or the return tracks alone (Scope): a thin adapter over
+/// the document and its change sets (docs/design/13-architecture.md, "The
+/// interface", item 6). It holds the identities of its rows and nothing else,
+/// and reads every value from the document when asked.
 ///
 /// A change set turns into the smallest signals the list model protocol
 /// has: rows removed and inserted for tracks that came and went, data
-/// changed for a renamed or recoloured track. Reordering resets the model.
+/// changed for a renamed or recoloured track, one muted or soloed, or one
+/// that gained or lost its instrument. Reordering resets the model.
 class TrackListModel final : public QAbstractListModel {
   Q_OBJECT
   QML_ELEMENT
@@ -35,13 +44,23 @@ public:
   /// number holds exactly.
   static constexpr int TrackIdRole = Qt::UserRole + 1;
   static constexpr int NameRole = Qt::UserRole + 2;
-  /// "audio" or "midi"; not shown.
+  /// "audio", "midi", "return" or "master"; not shown.
   static constexpr int KindRole = Qt::UserRole + 3;
-  /// "Audio" or "MIDI", translated.
+  /// "Audio", "MIDI", "Return" or "Master", translated.
   static constexpr int KindTextRole = Qt::UserRole + 4;
   static constexpr int ColourRole = Qt::UserRole + 5;
+  static constexpr int MutedRole = Qt::UserRole + 6;
+  static constexpr int SoloedRole = Qt::UserRole + 7;
+  /// Why the track cannot be heard as it stands, translated: a MIDI track
+  /// without an instrument says so (docs/design/09, "Devices", rule 3).
+  /// Empty otherwise.
+  static constexpr int ProblemRole = Qt::UserRole + 8;
+
+  /// Which tracks are rows.
+  enum class Scope : std::uint8_t { Tracks, Columns, Returns };
 
   explicit TrackListModel(DocumentController &document,
+                          Scope scope = Scope::Tracks,
                           QObject *parent = nullptr);
 
   [[nodiscard]] int count() const { return static_cast<int>(rows_.size()); }
@@ -65,6 +84,7 @@ private:
   [[nodiscard]] std::vector<model::TrackId> currentIds() const;
 
   DocumentController *document_;
+  Scope scope_;
   std::vector<model::TrackId> rows_;
 };
 

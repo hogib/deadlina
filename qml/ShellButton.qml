@@ -33,9 +33,15 @@ Button {
     ToolTip.delay: 600
     ToolTip.text: userCommand ? userCommand.shortcut : ""
 
+    // Once for as long as the key is held.
+    function pressByKey(event: KeyEvent) {
+        if (!event.isAutoRepeat)
+            userCommand.trigger();
+    }
+
     onClicked: userCommand.trigger()
-    Keys.onReturnPressed: userCommand.trigger()
-    Keys.onEnterPressed: userCommand.trigger()
+    Keys.onReturnPressed: event => pressByKey(event)
+    Keys.onEnterPressed: event => pressByKey(event)
 
     onActiveFocusChanged: {
         if (activeFocus)

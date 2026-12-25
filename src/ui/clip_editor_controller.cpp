@@ -40,6 +40,8 @@ ClipEditorController::ClipEditorController(DocumentController &document,
       scrollY_((highest - firstTopPitch) * keyHeight()) {
   connect(document_, &DocumentController::projectChanged, this,
           &ClipEditorController::follow);
+  connect(document_, &DocumentController::gestureEnded, this,
+          &ClipEditorController::dropDrag);
   connect(document_, &DocumentController::projectReset, this,
           [this] { open({}); });
   connect(&appearance, &Appearance::scaleChanged, this, [this] {
@@ -107,6 +109,13 @@ void ClipEditorController::follow(const model::ChangeSet &changes) {
       present.push_back(note.id);
     }
     std::ranges::sort(present);
+    if (drag_ && !document_->inGesture()) {
+      // A rubber band would bring them back. In a gesture they may come back
+      // themselves.
+      std::erase_if(drag_->before, [&present](model::NoteId id) {
+        return !std::ranges::binary_search(present, id);
+      });
+    }
     std::vector<model::NoteId> kept;
     std::ranges::set_intersection(selection_, present,
                                   std::back_inserter(kept));
@@ -332,6 +341,7 @@ void ClipEditorController::select(std::vector<model::NoteId> notes) {
   }
   selection_ = std::move(notes);
   Q_EMIT selectionChanged();
+  checkPress();
 }
 
 void ClipEditorController::selectAll() {
@@ -616,6 +626,22 @@ void ClipEditorController::endClick(const Drag &drag,
   if (!modifiers.testFlag(Qt::ControlModifier) &&
       !modifiers.testFlag(Qt::ShiftModifier)) {
     clearSelection();
+  }
+}
+
+void ClipEditorController::dropDrag() {
+  // A press that has not moved and a rubber band have no gesture.
+  if (drag_ && drag_->kind != Drag::Kind::Pending &&
+      drag_->kind != Drag::Kind::Band) {
+    drag_.reset();
+    Q_EMIT draggingChanged();
+  }
+}
+
+void ClipEditorController::checkPress() {
+  if (drag_ && drag_->kind == Drag::Kind::Pending &&
+      drag_->grabbed.assigned() && !isSelected(drag_->grabbed)) {
+    cancelDrag();
   }
 }
 

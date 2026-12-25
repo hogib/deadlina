@@ -11,3 +11,7 @@
 # catalog (docs/design/15-plugin-hosting.md) both tell it about folders.
 leak:lilv_world_load_plugin_classes
 leak:lilv_world_set_option
+#
+# The same host never frees the list of scale points lilv makes for it when it reads a control
+# port that has some (lv2_host::ScalePoints), once per such port each time a plugin is made.
+leak:lilv_port_get_scale_points

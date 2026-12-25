@@ -115,8 +115,8 @@ play from left to right. It is also what gets exported.
 4. **(R1)** Recording stops when the transport stops, when the record switch is turned off, when
    the track is disarmed, or where the session takes the track over (rule 1).
 5. **(R1)** Recorded audio is placed so that it lines up with what the musician heard while
-   playing, compensating for the input and output delays and the user's correction (doc 11,
-   "Audio", rule 6).
+   playing, compensating for the input and output delays, the delay LINA itself compensates
+   (doc 09, "Delay compensation") and the user's correction (doc 11, "Audio", rule 6).
 6. Later: recording MIDI into an existing clip without replacing it; loop recording with several
    takes; punch-in and punch-out (doc 04).
 7. **(R1)** A finished recording enters the project as one undoable step, "Record" (doc 05,

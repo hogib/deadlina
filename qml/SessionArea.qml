@@ -34,7 +34,10 @@ PaneFrame {
     SessionGridView {
         id: grid
         objectName: "sessionGrid"
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: mixer.top
         shell: root.shell
         arrangementView: root.arrangementView
         visible: root.shell.tracks.count > 0 && root.session.sceneCount > 0
@@ -45,12 +48,25 @@ PaneFrame {
 
     Label {
         objectName: "sessionHint"
-        anchors.centerIn: parent
+        anchors.centerIn: grid
         width: Math.min(parent.width, 60 * root.look.unit)
         visible: !grid.visible
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
         color: root.look.mutedText
         text: root.shell.tracks.count === 0 ? qsTr("The session is empty. Add a track with “Add Audio Track” (%1) or “Add MIDI Track” (%2), then put clips into its slots.").arg(root.shell.commands.command("track.addAudio").shortcut).arg(root.shell.commands.command("track.addMidi").shortcut) : qsTr("There are no scenes yet. “Add Scene” in the command list (%1) adds a row of slots.").arg(root.shell.commands.command("app.commands").shortcut)
+    }
+
+    // The mixer, folded out under the track columns (docs/design/12,
+    // "Layout", rule 6).
+    MixerArea {
+        id: mixer
+        objectName: "mixer"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: visible ? Math.round(Math.min(36 * root.look.unit, parent.height * 0.7)) : 0
+        visible: root.shell.workspace.mixerVisible
+        shell: root.shell
     }
 }

@@ -35,10 +35,12 @@ Targets need something to be measured on.
 6. **(R1)** Recorded audio and notes are placed within one millisecond of where they were played
    relative to what was heard, using the delays the audio system reports, with a user-adjustable
    correction for interfaces that report wrongly.
-   - Audio is placed by the output delay plus the input delay plus the correction, which may be
-     negative.
-   - Notes are placed by the output delay alone. The delay of a MIDI message on its way in is
-     not known, and the correction moves audio only.
+   - Audio is placed by the output delay plus the input delay plus the delay being compensated
+     (doc 09) plus the correction, which may be negative.
+   - Notes are placed by the output delay plus the delay being compensated. The delay of a MIDI
+     message on its way in is not known, and the correction moves audio only.
+   - A recording keeps the delays it began with. A change of the compensated delay during a
+     recording applies from the next one.
    - The delays an audio device reports cover its own buffers only, not the buffering of the
      sound server in front of it. On a current desktop a correction is therefore needed to meet
      this target until LINA can measure the round trip itself (calibration, not built). The

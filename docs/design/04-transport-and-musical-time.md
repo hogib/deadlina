@@ -79,8 +79,9 @@ come later. *Proposed* marks a suggestion not yet adopted.
    within a few hundredths of a second. Clicks fall on the exact samples of their beats, whatever
    the buffer size, and sound only while the transport plays. `[own design]`
 4. **(R1)** The clicks are added to the output after the master track, past every device and
-   volume control of the project. They are never part of an export or any other render.
-   `[own design]`
+   volume control of the project. They are held back by the delay being compensated (doc 09,
+   "Delay compensation", rule 2), so that they are heard with the beats they mark. They are never
+   part of an export or any other render. `[own design]`
 5. **(R1)** The count-in plays when playback starts with the arrangement record switch on and at
    least one track armed (doc 06), or with a recording into a slot waiting for the start (doc 05).
    Otherwise playback starts at once. `[own design]`
@@ -91,8 +92,9 @@ come later. *Proposed* marks a suggestion not yet adopted.
 7. **(R1)** The count-in's clicks count from the bar the start position lies in: a count-in for a
    start one beat into a bar begins one beat into its own first bar, so the accents stay on the
    bar lines and the last click leads straight into the start. `[own design]`
-8. **(R1)** Stopping the transport during the count-in ends it. A recording into a slot that was
-   waiting for that start waits for the next one. `[own design]`
+8. **(R1)** Stopping the transport during the count-in ends it, and no click sounds after the
+   stop. A recording into a slot that was waiting for that start waits for the next one.
+   `[own design]`
 9. **(R1)** Whether the metronome is on, and the length of the count-in, are preferences of the
    application, the same for every project. They are kept between sessions in the desktop's
    settings folder (doc 11, "Desktop integration") and never stored in a project or its view

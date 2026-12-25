@@ -433,4 +433,33 @@ void EnginePlayback::closeEditor(model::DeviceId device) {
 
 void EnginePlayback::closeAllEditors() { engine_->closeAllEditors(); }
 
+bool EnginePlayback::isEditorOpen(model::DeviceId device) const {
+  return engine_->isEditorOpen(device);
+}
+
+std::optional<double>
+EnginePlayback::parameterFromText(model::DeviceId device,
+                                  const std::string &parameter,
+                                  const std::string &text) const {
+  return engine_->parameterFromText(device, parameter, text);
+}
+
+std::vector<engine::TrackLevel> EnginePlayback::takeLevels() {
+  return engine_->takeLevels();
+}
+
+CompensatedDelay EnginePlayback::compensatedDelay() const {
+  const std::int64_t frames = engine_->compensatedDelay();
+  if (frames == 0) {
+    return {};
+  }
+  // Only an open output has a delay, and with one the rate is known.
+  constexpr double millisecondsPerSecond = 1'000.0;
+  return {
+      .frames = frames,
+      .milliseconds = static_cast<double>(frames) * millisecondsPerSecond /
+                      static_cast<double>(sampleRate_),
+  };
+}
+
 } // namespace lina::bridge

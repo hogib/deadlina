@@ -66,11 +66,12 @@ enum class CountIn : std::uint8_t { None, Bar1, Bar2, Bar4 };
 /// The delays a recording is placed by, in frames of the open device.
 struct RecordLatency {
   /// Audio: from a frame leaving the engine, through the musician, to the
-  /// same moment arriving at an input: the device's output and input delays
-  /// and the correction.
+  /// same moment arriving at an input: the device's output and input delays,
+  /// the delay being compensated (Engine::compensatedDelay()), by which all
+  /// that is heard leaves the engine late, and the correction.
   std::int64_t audio = 0;
-  /// MIDI: the output delay; the correction is for audio only. A MIDI message's
-  /// own delay is not known.
+  /// MIDI: the output delay and the delay being compensated; the correction is
+  /// for audio only. A MIDI message's own delay is not known.
   std::int64_t midi = 0;
 };
 

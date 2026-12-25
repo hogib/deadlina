@@ -235,6 +235,12 @@ private:
 
   [[nodiscard]] const model::Project &project() const;
   void follow(const model::ChangeSet &changes);
+  /// Ends the drag with its gesture, which a save, a question or another
+  /// project ends: the pointer's further moves do nothing.
+  void dropDrag();
+  /// Ends a press that has not moved yet when the clip under it is gone
+  /// or no longer selected: there is nothing left to drag.
+  void checkPress();
   void clampScroll();
   void startDrag(Drag &drag, Qt::KeyboardModifiers modifiers);
   void dragTo(Drag &drag, QPointF point, Qt::KeyboardModifiers modifiers);

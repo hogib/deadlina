@@ -83,13 +83,14 @@ private:
 
 /// Test effect: every channel comes out delayed by a whole number of sample
 /// frames and multiplied by a gain, y[n] = gain * x[n - delay], with silence
-/// before the first delayed frame. It reports no latency, so the engine does
-/// not compensate for the delay and the shift is audible.
+/// before the first delayed frame. Unless told to (`reported`) it reports no
+/// latency, so the engine does not compensate for the delay and the shift is
+/// audible.
 ///
-/// Both values are read from the plugin's state when the plugin is made
-/// ready to play; set them before playing or rendering. The gain can also be
-/// set while the plugin plays (setGain), and takes effect with the next
-/// block; the delay cannot.
+/// The delay and the gain values are read from the plugin's state when the
+/// plugin is made ready to play; set them before playing or rendering. The gain
+/// can also be set while the plugin plays (setGain), and takes effect with the
+/// next block; the delay cannot.
 class DelayGainEffect final : public tracktion::Plugin {
 public:
   static constexpr const char *xmlTypeName = "linaTestDelayGain";
@@ -104,7 +105,11 @@ public:
   DelayGainEffect &operator=(DelayGainEffect &&) = delete;
 
   static const char *getPluginName() { return "LINA test delay and gain"; }
-  static juce::ValueTree create(int delayFrames, float gain);
+  static juce::ValueTree create(int delayFrames, float gain,
+                                bool reported = false);
+
+  /// The delay, when it is reported.
+  double getLatencySeconds() override;
 
   /// Writes the gain to the plugin's state and to the running plugin.
   /// Message thread.
@@ -124,6 +129,7 @@ private:
   /// The last `delay` input frames of each channel, used as a ring.
   std::array<std::vector<float>, maxChannels> history_;
   std::size_t position_ = 0;
+  double reportedSeconds_ = 0.0;
   std::atomic<float> gain_{1.0F};
 };
 
@@ -212,10 +218,13 @@ inline constexpr int maxDeviceDelayFrames = 65'536;
 /// two parameters, normalised as the document wants them:
 ///   "delay": delay in frames = round(value * maxDeviceDelayFrames)
 ///   "gain":  gain = 4 * value - 2
+///   "reported": from 0.5 on, the delay is reported as latency
 /// A parameter that the device does not list is at its default: no delay,
 /// unity gain.
 model::Device toneDevice();
 model::Device delayGainDevice(int delayFrames, float gain);
+/// The effect with its delay reported, which the engine compensates.
+model::Device latentDevice(int delayFrames);
 model::Device midiProbeDevice();
 
 /// Makes the test plugins available to devices of a document.
