@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/ui/testing/scripted_file_system.hpp"
 
+#include <atomic>
+#include <cstddef>
 #include <memory>
 #include <string_view>
 #include <utility>
@@ -9,12 +11,15 @@ namespace lina::ui::testing {
 
 namespace {
 
-/// A file whose writing fails while the test says so.
+/// A file whose writing fails, and whose syncing waits, while the test says
+/// so.
 class ScriptedFile final : public format::OutputFile {
 public:
   ScriptedFile(std::unique_ptr<format::OutputFile> file,
-               std::shared_ptr<const bool> fails)
-      : file_(std::move(file)), fails_(std::move(fails)) {}
+               std::shared_ptr<const bool> fails,
+               std::shared_ptr<const std::atomic<bool>> syncingHeld)
+      : file_(std::move(file)), fails_(std::move(fails)),
+        syncingHeld_(std::move(syncingHeld)) {}
 
   std::expected<void, format::Error> write(std::string_view bytes) override {
     if (*fails_) {
@@ -30,14 +35,26 @@ public:
   overwrite(std::uint64_t offset, std::string_view bytes) override {
     return file_->overwrite(offset, bytes);
   }
-  std::expected<void, format::Error> sync() override { return file_->sync(); }
+  std::expected<void, format::Error> sync() override {
+    syncingHeld_->wait(true);
+    return file_->sync();
+  }
 
 private:
   std::unique_ptr<format::OutputFile> file_;
   std::shared_ptr<const bool> fails_;
+  std::shared_ptr<const std::atomic<bool>> syncingHeld_;
 };
 
 } // namespace
+
+std::shared_ptr<void> ScriptedFileSystem::holdSyncing() {
+  *syncingHeld_ = true;
+  return {nullptr, [held = syncingHeld_](std::nullptr_t) {
+            *held = false;
+            held->notify_all();
+          }};
+}
 
 std::expected<std::unique_ptr<format::InputFile>, format::Error>
 ScriptedFileSystem::openForReading(const std::filesystem::path &file,
@@ -59,7 +76,8 @@ ScriptedFileSystem::createFile(const std::filesystem::path &file,
   if (!created) {
     return created;
   }
-  return std::make_unique<ScriptedFile>(std::move(*created), failWriting_);
+  return std::make_unique<ScriptedFile>(std::move(*created), failWriting_,
+                                        syncingHeld_);
 }
 
 std::expected<void, format::Error>

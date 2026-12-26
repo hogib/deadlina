@@ -16,6 +16,7 @@
 #include "support/builders.hpp"
 
 #include <QSignalSpy>
+#include <QTimer>
 
 #include <chrono>
 #include <cmath>
@@ -446,6 +447,27 @@ TEST_CASE("closing while the file is made safe waits for nothing, and says "
   CHECK_FALSE(std::filesystem::exists(rig.folder / "a.wav.lina-partial"));
   rig.exporter.show();
   CHECK(rig.exporter.state() == State::Settings);
+}
+
+TEST_CASE("an export on a slow disk is not done before its file is safe",
+          "[ui][export]") {
+  Rig rig("export-slow-disk");
+  const auto file = rig.folder / "a.wav";
+  auto held = rig.files.holdSyncing();
+  rig.exporter.show();
+  rig.exporter.start(Rig::url(file));
+  REQUIRE(lina::ui::testing::spinUntil(
+      [&rig] { return rig.exporter.state() == State::Finishing; }));
+  // Longer than the controller takes to look whether it is.
+  bool looked = false;
+  QTimer::singleShot(100ms, [&looked] { looked = true; });
+  REQUIRE(lina::ui::testing::spinUntil([&looked] { return looked; }));
+  CHECK(rig.exporter.state() == State::Finishing);
+  CHECK_FALSE(std::filesystem::exists(file));
+  held.reset();
+  REQUIRE(lina::ui::testing::spinUntil(
+      [&rig] { return rig.exporter.state() == State::Done; }));
+  CHECK(std::filesystem::exists(file));
 }
 
 TEST_CASE("a file that is being made safe is finished though the application "

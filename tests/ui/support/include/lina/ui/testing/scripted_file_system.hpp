@@ -4,6 +4,7 @@
 
 #include "lina/format/file_system.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -35,6 +36,9 @@ public:
   void failRenamingTo(std::string fragment) {
     failRenaming_ = std::move(fragment);
   }
+  /// While what this gives lives, making a file safe on the disk takes as
+  /// long: the thread that asks for it waits.
+  [[nodiscard]] std::shared_ptr<void> holdSyncing();
 
   std::expected<std::unique_ptr<format::InputFile>, format::Error>
   openForReading(const std::filesystem::path &file,
@@ -66,6 +70,9 @@ private:
   std::optional<std::string> failRenaming_;
   /// Shared with the files handed out.
   std::shared_ptr<bool> failWriting_{std::make_shared<bool>(false)};
+  std::shared_ptr<std::atomic<bool>> syncingHeld_{
+      std::make_shared<std::atomic<bool>>(false),
+  };
   format::PosixFileSystem real_;
 };
 
