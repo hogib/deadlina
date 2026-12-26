@@ -34,6 +34,24 @@ std::size_t nearest(const std::vector<double> &choices, double value) {
       choices.begin());
 }
 
+/// The choices fill the control from the first to the last, wherever in 0 to
+/// 1 they lie: a list with room for more leaves no dead stretch.
+double choiceAt(const std::vector<double> &choices, double position) {
+  const double wanted = std::lerp(choices.front(), choices.back(), position);
+  return choices.at(nearest(choices, wanted));
+}
+
+/// Where a device parameter's value stands on its control.
+double positionOf(const engine::DeviceParameter &parameter) {
+  double lowest = 0.0;
+  double highest = 1.0;
+  if (parameter.choices.size() > 1) {
+    lowest = parameter.choices.front();
+    highest = parameter.choices.back();
+  }
+  return std::clamp((parameter.value - lowest) / (highest - lowest), 0.0, 1.0);
+}
+
 /// The value at a position of the control, in the value's own unit.
 double valueAt(Kind kind, double position, const ControlReading &now) {
   position = std::clamp(position, 0.0, 1.0);
@@ -42,7 +60,7 @@ double valueAt(Kind kind, double position, const ControlReading &now) {
     return (position / centre) - 1.0;
   case Kind::DeviceParameter:
     if (!now.choices.empty()) {
-      return now.choices.at(nearest(now.choices, position));
+      return choiceAt(now.choices, position);
     }
     return now.steps > 1
                ? std::round(position * (now.steps - 1)) / (now.steps - 1)
@@ -184,7 +202,7 @@ ControlEditor::readParameter(const ControlTarget &target) const {
   }
   return ControlReading{
       .value = parameter->value,
-      .position = std::clamp(parameter->value, 0.0, 1.0),
+      .position = positionOf(*parameter),
       .origin = 0.0,
       .defaultValue = parameter->defaultValue,
       .steps = parameter->steps,

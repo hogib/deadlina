@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/engine/internal/projection.hpp"
 
+#include "lina/engine/internal/built_in_devices.hpp"
 #include "lina/engine/internal/hosted_plugins.hpp"
 #include "lina/engine/internal/mixing.hpp"
 
@@ -617,10 +618,13 @@ void Projection::syncDevices(const model::Project &project,
 }
 
 void Projection::setBypassed(te::Plugin &plugin, bool bypassed) {
-  // A hosted plugin fades in and out of its bypass; Tracktion's own switch
-  // would click (hosted_plugins.hpp).
+  // Hosted plugins and built-in devices each fade in and out of their bypass
+  // themselves; Tracktion's own switch would click (hosted_plugins.hpp,
+  // built_in_devices.hpp). It is left for placeholders, which change nothing.
   if (auto *hosted = dynamic_cast<HostedPlugin *>(&plugin)) {
     hosted->setBypassed(bypassed);
+  } else if (auto *builtIn = dynamic_cast<BuiltInPlugin *>(&plugin)) {
+    builtIn->setBypassed(bypassed);
   } else {
     plugin.setEnabled(!bypassed);
   }

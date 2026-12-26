@@ -36,7 +36,9 @@ Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
       editor_(document_, appearance_), selection_(document_),
       parameters_(document_, playback), controls_(document_, parameters_),
       mixer_(document_, playback),
-      devices_(document_, selection_, parameters_, playback) {
+      devices_(document_, selection_, parameters_, playback),
+      builtIns_(playback) {
+  browser_.addSource(builtIns_);
   transport_.usePreferences(preferences_);
   connectViews();
   connectMixer();

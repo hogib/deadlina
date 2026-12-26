@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lina::format::testing {
@@ -351,6 +352,33 @@ TEST_CASE("format/round-trip: what the reader would refuse is not written") {
     REQUIRE(loaded->writtenBy == writer);
     REQUIRE(loaded->document.project() == document.project());
   }
+}
+
+TEST_CASE("format/round-trip: a built-in device is stored as any device, "
+          "known or not") {
+  model::Document document = everythingDocument();
+  const auto add = [&document](model::Device device) {
+    device.plugin.format = std::string(model::builtInFormat);
+    mustApply(document, model::AddDevice{
+                            .track = document.project().master.id,
+                            .device = std::move(device),
+                            .index = 0,
+                        });
+  };
+  model::Device tool;
+  tool.plugin.identifier = "gain-stereo";
+  tool.parameters = {{.id = "gain", .value = 0.1}, {.id = "mono", .value = 1}};
+  add(tool);
+  model::Device later;
+  later.plugin.identifier = "from-the-future";
+  later.plugin.version = "12";
+  later.stateRef = std::string(64, '7') + ".bin";
+  later.parameters = {{.id = "unheard-of", .value = 0.123456789}};
+  add(later);
+  const std::string bytes = checkRoundTrip(document);
+  REQUIRE(bytes.contains("\"format\": \"built-in\""));
+  REQUIRE(bytes.contains("\"identifier\": \"gain-stereo\""));
+  REQUIRE(bytes.contains("unheard-of"));
 }
 
 TEST_CASE("format/round-trip: only a project the model accepts is written") {

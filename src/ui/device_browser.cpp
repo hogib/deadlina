@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <iterator>
+#include <utility>
 
 namespace lina::ui {
 
@@ -43,6 +44,24 @@ void PluginOffers::setCatalog(const engine::PluginCatalog &catalog) {
         .format = QString::fromStdString(plugin.descriptor.format),
     });
   }
+}
+
+std::vector<DeviceOffer> BuiltInOffers::offers() const {
+  std::vector<DeviceOffer> offers;
+  for (engine::BuiltInDevice &each : playback_->builtInDevices()) {
+    model::Device device;
+    device.role = each.role;
+    device.plugin = std::move(each.descriptor);
+    const QString name = QString::fromStdString(device.plugin.name);
+    const QString vendor = QString::fromStdString(device.plugin.vendor);
+    offers.push_back({
+        .device = std::move(device),
+        .name = name,
+        .vendor = vendor,
+        .format = DeviceBrowser::tr("Built-in"),
+    });
+  }
+  return offers;
 }
 
 DeviceBrowser::DeviceBrowser(QObject *parent)

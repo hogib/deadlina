@@ -173,6 +173,7 @@ private:
   ControlEditor controls_;
   MixerController mixer_;
   DeviceChainController devices_;
+  BuiltInOffers builtIns_;
   DeviceBrowser browser_;
 };
 

@@ -51,7 +51,7 @@ struct ControlReading {
   double defaultValue{0.0};
   /// How many values it steps through; 0 when it is continuous.
   int steps{0};
-  /// The values themselves when they are not evenly spaced
+  /// The values of a choice between named ones
   /// (engine::DeviceParameter::choices).
   std::vector<double> choices;
   QString name;

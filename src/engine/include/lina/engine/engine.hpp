@@ -508,6 +508,13 @@ public:
   // (pullDeviceState()) and stores it by a command. A state reference that
   // names what the plugin itself last gave is not handed back to it.
   //
+  // A built-in device (built_in_devices.hpp) needs no catalog. It is handed
+  // its state and parameter values in the same way and answers
+  // deviceProblems() and deviceParameters() as a hosted one does; it never
+  // changes by itself, so it has no state to pull, and it has no editor
+  // window. Its parameters and its bypass switch change without a click and
+  // without touching the playback graph.
+  //
   // A device that is not hosted, or whose plugin could not be made, has no
   // state, parameters or editor to give: the calls below then give nothing,
   // or an error.
@@ -551,12 +558,12 @@ public:
   [[nodiscard]] std::vector<DeviceParameter>
   deviceParameters(model::DeviceId device) const;
 
-  /// What the device's plugin makes of `text` as a value of one of its
-  /// parameters ("-6 dB"), normalised to 0..1, for typing a value in the
-  /// plugin's own unit. Nothing for a device that is not hosted, a parameter
-  /// it does not have, a value outside the range, and a text that is neither
-  /// the name of one of the parameter's values nor a number the plugin reads
-  /// as the value it shows for it.
+  /// What the device's plugin, or the built-in device, makes of `text` as a
+  /// value of one of its parameters ("-6 dB"), normalised to 0..1, for typing
+  /// a value in its own unit. Nothing for a device that does not play, a
+  /// parameter it does not have, a value outside the range, and a text that is
+  /// neither the name of one of the parameter's values nor a number the plugin
+  /// reads as the value it shows for it.
   [[nodiscard]] std::optional<double>
   parameterFromText(model::DeviceId device, const std::string &parameter,
                     const std::string &text) const;

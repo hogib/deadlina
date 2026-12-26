@@ -100,6 +100,10 @@ public:
   session(const model::Project & /*project*/) const override {
     return sessionShown;
   }
+  [[nodiscard]] std::vector<lina::engine::BuiltInDevice>
+  builtInDevices() const override {
+    return {};
+  }
   void
   setPluginCatalog(const lina::engine::PluginCatalog & /*catalog*/) override {}
   void setStateLoader(lina::engine::StateLoader /*loader*/) override {}

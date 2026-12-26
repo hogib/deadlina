@@ -58,11 +58,11 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
 4. Hosted plugins run as a LINA subclass of Tracktion's external plugin, which hands the device's
    parameter values over again after every initialisation: JUCE's LV2 host makes the instance
    anew when playback is prepared and loses values set since the last processed block.
-5. Bypass is LINA's own; Tracktion's switches between two blocks and clicks. The plugin goes on
-   running, and over 5 ms its output is faded to its input, held back by the delay the plugin
-   reports, which stays compensated (doc 09, "Devices", rule 5). Channels beyond the first two are
-   silent while bypassed. When a bypassed plugin changes its delay, the signal passed through is
-   silent for the length of the new delay.
+5. A hosted plugin's bypass is LINA's own; Tracktion's switches between two blocks and clicks.
+   The plugin goes on running, and over 5 ms its output is faded to its input, held back by the
+   delay the plugin reports, which stays compensated (doc 09, "Devices", rule 5). Channels beyond
+   the first two are silent while bypassed. When a bypassed plugin changes its delay, the signal
+   passed through is silent for the length of the new delay.
 
 ## Editor windows
 
@@ -97,7 +97,8 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
    commands and are undoable.
 3. Changes made inside a plugin's own editor are captured as part of the plugin's state (below)
    and are undoable as one step per gesture (adopted).
-4. A value typed in the generic panel is checked, because JUCE answers any text with some value:
+4. A value typed for a hosted plugin in the generic panel is checked, because JUCE answers any text
+   with some value:
    - for a stepped parameter, the text must be the name of one of its values, or the same whole
      number as one;
    - for any other LV2 parameter, it must start with a number within the port's range;
@@ -148,18 +149,42 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
 
 ## LINA's own plugins (GRAVE)
 
-Adopted (doc 17); how it is built is *proposed* until the work package that builds it.
+Adopted (doc 17). Running the devices inside LINA is built; the standalone plugins (items 3 and 4)
+are not.
 
-1. Each GRAVE device's sound is one implementation in a library of LINA's own with no JUCE, Qt or
-   Tracktion types, safe for the audio thread and testable by offline render.
+1. Each GRAVE device's sound is one implementation in a library of LINA's own (`lina_dsp`) with no
+   JUCE, Qt or Tracktion types, safe for the audio thread and testable by offline render.
 2. Inside LINA a GRAVE device is an engine plugin of LINA's own, like the audio player, placed in
-   the track's chain; it is not scanned and does not go through this doc's hosting path. Its
-   controls are drawn by LINA's interface (doc 09 rule 6 does not apply).
+   the track's chain (doc 13, "The projection as built", 13); it is not scanned, needs no plugin
+   catalog and does not go through this doc's hosting path. Its controls are drawn by LINA's
+   interface, as built in the generic parameter panel. It has no editor window, and it never
+   changes by itself, so there is no state to pull from it.
 3. The standalone LV2 and VST3 plugins are built with JUCE's plugin wrapper, already a
    dependency. CLAP needs a library beyond JUCE: CLAP is approved in principle, and the exact
    library is approved when that work starts.
 4. LINA's tests host the standalone builds through this doc's own hosting path, so they double as
    test plugins for the hosting code.
+5. **Bypass.** A built-in device is bypassed by its own runner (`dsp::DeviceRunner`) and by nothing
+   else, so that it sounds the same inside LINA and in other hosts. The fade takes 10 ms, the
+   device's delay stays, and once faded out the device stands still. The fade of hosted plugins
+   (`BypassFade`) is not used for it, and Tracktion's own switch stays on; only placeholders use
+   that.
+6. **Settings of a later version.** A device that LINA does not know, or that stores a parameter, a
+   choice or state it does not know, passes its input through and is reported missing
+   (`DeviceProblemKind::Missing`), with the reason when the device itself is known. The document
+   keeps everything it stores. The stored version does not decide (doc 17, "Rules every device
+   follows", rule 2).
+7. **State that cannot be read.** When the state file is missing or damaged, the device plays as if
+   it had no state and is reported like a hosted plugin whose state was not restored. Reading is
+   tried again when the device refers to other state or the project folder that state is read
+   from changes, not at other edits.
+8. **Faults.** When a device gives a sample that is not a finite number, the runner silences that
+   stretch and starts the device again. The device is reported as `DeviceProblemKind::Faulted`,
+   also after a render has ended, until it is next edited; switching its bypass counts as an edit.
+9. **Typed values** are read by the device's own description of the parameter, not by the check for
+   hosted plugins: the name of a choice in any letter case, or a number with or without its unit
+   ("-6", "30 l", "150 %"). A value outside the range is refused, except that a level below the
+   one that stands for silence is silence.
 
 ## Open questions
 

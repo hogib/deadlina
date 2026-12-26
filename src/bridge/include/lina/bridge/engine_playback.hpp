@@ -142,6 +142,8 @@ public:
   void setMetronome(bool on) override;
   void setCountIn(int bars) override;
 
+  [[nodiscard]] std::vector<engine::BuiltInDevice>
+  builtInDevices() const override;
   void setPluginCatalog(const engine::PluginCatalog &catalog) override;
   void setStateLoader(engine::StateLoader loader) override;
   [[nodiscard]] std::vector<engine::DeviceProblem>

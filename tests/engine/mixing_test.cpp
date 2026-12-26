@@ -4,6 +4,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "lina/dsp/levels.hpp"
 #include "lina/engine/internal/mixing.hpp"
 
 #include <cmath>
@@ -11,6 +12,7 @@
 
 using namespace lina::engine::internal;
 using namespace lina::model;
+using lina::dsp::gainFromDb;
 
 namespace {
 

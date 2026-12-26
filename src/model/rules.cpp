@@ -518,6 +518,9 @@ void checkDevices(TrackKind trackKind, const std::vector<Device> &devices,
                 isStorableText(plugin.name) && isStorableText(plugin.vendor) &&
                 isStorableText(plugin.version),
             Fault::TextInvalid, self, failures);
+    // Without its identity nothing says which of LINA's devices it is.
+    require(!device->isBuiltIn() || !plugin.identifier.empty(),
+            Fault::ValueOutOfRange, self, failures);
     const bool placementAllowed =
         device->role != DeviceRole::Instrument ||
         (trackKind == TrackKind::Midi && device == devices.begin());

@@ -36,9 +36,6 @@
 
 namespace lina::engine::internal {
 
-/// The gain of a level in decibels; exactly 0 at and below model::silenceDb.
-[[nodiscard]] double gainFromDb(double db);
-
 struct StereoGain {
   float left{1.0F};
   float right{1.0F};

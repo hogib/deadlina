@@ -37,7 +37,7 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
   with `-fdelayed-template-parsing`.
   - Cost: in those files, Clang does not check the bodies of templates that are never
     instantiated, so Clang diagnostics, `clang-tidy` and coverage do not see them. GCC still
-    does. `lina_model` and `lina_format` never include JUCE and are unaffected.
+    does. `lina_model`, `lina_format` and `lina_dsp` never include JUCE and are unaffected.
   - Risk: Clang deprecates this mode after C++20 and may remove it. The remaining ways out would
     be a JUCE version that fixes the header, or a patch, which the project rules forbid.
 - **UBSan workaround (adopted).** In the `asan` preset the third-party library is built with UBSan's
@@ -134,7 +134,8 @@ reconsidered if its quality turns out not to be good enough.
 - Every library of ours is added through one CMake function, `lina_add_library`, so none can
   miss the warnings or the coverage instrumentation.
 - The CMake option `LINA_ENABLE_ENGINE` (on by default) can be switched off to build and test
-  the model tier alone, without compiling the third-party library. CI always builds with it on.
+  the model, format and device tiers alone, without compiling the third-party library. CI always
+  builds with it on.
 - CMake's scanning for C++ modules is switched off, consistent with "headers, not modules".
 - Functions that run on the audio thread are marked `[[clang::nonblocking]]`.
 
@@ -169,6 +170,7 @@ reconsidered if its quality turns out not to be good enough.
 |---|---|---|---|
 | Model | Commands, inverses, model rules, exact time arithmetic | Catch2 | Nothing; no Qt, no JUCE |
 | Format | Round trip, byte-stable save, migrations, golden files per format version, damaged input | Catch2, plus a fuzz target | Nothing |
+| Devices | LINA's own devices (doc 17): the rules every device follows, the runner, parameters and their text, what each device does | Catch2 | Nothing; no Qt, no JUCE. Devices in the engine are tested in the engine's tier, with the same test devices |
 | Projection | Incremental projection equals a from-scratch build, for generated command sequences (doc 13) | Catch2 | Engine, no audio device |
 | Audio | Offline render of small projects compared with checked-in reference audio within a stated tolerance | Catch2 | Engine, no audio device |
 | Session timing | Launch boundaries, scene launch, stop, record rounding, at the exact sample | Catch2 | Engine driven block by block |
@@ -196,6 +198,11 @@ reconsidered if its quality turns out not to be good enough.
   oracle's sequences; `lina_projection_bench` measures edits on a reference-size project and
   `lina_projection_large_bench` on doc 11's large project, counting the playback graphs each
   edit builds. Timing targets are checked by the benches only, never by the gating suite.
+- `lina_device_bench` measures what each of LINA's own devices costs: one device on one thread, at
+  48 kHz in blocks of 256 frames, at rest, with every parameter changed once a block, with every
+  parameter changed every 16 frames, and bypassed. It prints the median, its share of one core
+  and the 99th percentile. It is not registered with CTest; build it in the `release` preset and
+  run it by hand. The budgets are in doc 17 ("Processing budgets").
 - `lina_ui_frame_bench` measures frames of the heavy views on projects of the size of doc 11's
   large and reference projects. It is not registered with CTest; build it in the `release` preset
   and run it by hand. It shows the real `MainView` in an offscreen window of 1920 by 1080 pixels
@@ -220,10 +227,10 @@ reconsidered if its quality turns out not to be good enough.
   thread's GLib event loop. The entries match what a report names without Qt's debug symbols;
   the test presets set `DEBUGINFOD_URLS` empty, so the symbolizer never fetches symbols over
   the network and reports read the same on every machine.
-- The two tests where the main thread and an audio thread run at once (the sequencer's, and a
-  sound device's on a thread of its own) are left out of the coverage run: which retry paths
-  of their lock-free loops they reach depends on timing, so the figures would differ from run
-  to run. They run in every other preset.
+- The tests where the main thread and an audio thread run at once (the sequencer's, the audio
+  player's, the session requests', a built-in device's, and those of a sound device on a thread of
+  its own) are left out of the coverage run: which retry paths of their lock-free loops they reach
+  depends on timing, so the figures would differ from run to run. They run in every other preset.
 - On the offscreen platform Qt uses its basic render loop, which draws on the main thread. The
   threaded loop of a desktop session, where a view's `updatePaintNode` runs on the render thread
   while the main thread is blocked, is not exercised by any test.
@@ -246,6 +253,37 @@ reconsidered if its quality turns out not to be good enough.
   which the stuck-note sweeps place after the instrument.
 - Golden project files live in `tests/golden/v<N>/` and are never edited after the format
   version that wrote them is released.
+
+### Rule tests for LINA's own devices
+
+Every device in the list of LINA's own devices is put under these tests by joining the list, and so
+are four devices made for tests, which use what no real device needs yet: notes, content, a delay, a
+tail and noise. The measures and limits are adopted.
+
+| Rule of doc 17 | Measure | Limit |
+|---|---|---|
+| Identities (1) | Every device, parameter, range, scale, step count, choice and default against the checked-in list `tests/dsp/device-identities.txt` | the same text |
+| Clicks (3) | How far the sharpest corner of the waveform stands out from the same performance without the change and with it throughout, relative to the peak. Every parameter jumps between its ends, content is swapped, and the device is bypassed and brought back, while a sound is held | -30 dB |
+| Sample rates (4) | The level at 44.1, 88.2, 96 and 192 kHz against 48 kHz, for tones of 110 Hz and 1,760 Hz | 0.1 dB, plus five standard errors of the measured levels (next to nothing for a tone, a fair allowance for noise) |
+| Reproducible output (4) | A second device, and the same one after a reset | the same samples |
+| Block sizes (4) | Blocks of 1, 32, 333 and 4,096 frames and mixed ones against blocks of 512 | 1e-5 (100 dB below full scale), because the musical position is rounded for each block |
+| Valid output (6) | Input that is extreme, invalid or denormal; every parameter at both ends; 50 sets of random settings | no invalid and no denormal sample |
+| Silence (6) | Silent input, no notes | exactly 0 |
+| Bypass (9) | The input, held back by the device's delay, once the fade is over | the same samples |
+| Controllers over a bypass (9) | A note after a bypass during which a wheel, pressure or controller moved, against a device that heard the move | 80 dB below full scale |
+| Panic (10) | What still sounds 10 ms after it | 80 dB below full scale |
+| Tail (12) | What still sounds once the stated tail and delay have passed | 80 dB below full scale |
+| Real-time safety | Calls of the C++ allocation operators while the device plays | none |
+
+- Each rule is a function that says what broke it. It is also run against devices that break it on
+  purpose, 14 in all, so a test that notices nothing fails. Bypass has none: the runner sees to
+  it, and no device can break it.
+- The click measure has a limit: after a change of pitch no frame can be compared with its own, and
+  a jump smaller than the sound's own edges goes unseen.
+- Allocations are not counted in the `asan`, `tsan` and `rtsan` presets, whose sanitizers bring
+  allocation operators of their own. RealtimeSanitizer covers the calls marked real-time.
+- Once a device is released, its lines in the list of identities change only by new choices at the
+  end of a list that has room for them, and by its version. New parameters add lines.
 
 ## Coverage ratchet
 
@@ -302,13 +340,14 @@ CMakeLists.txt  CMakePresets.json  .clang-format  .clang-tidy
 cmake/                               (CMake modules: third-party library, Qt, warnings, sanitizers)
 tools/                               (grid, flat, pawl: see "Tools")
 .github/workflows/ci.yml
-src/model/  src/format/  src/media/  src/engine/  src/bridge/  src/ui/  src/app/
+src/dsp/  src/model/  src/format/  src/media/  src/engine/  src/bridge/  src/ui/  src/app/
   <library>/include/lina/<library>/  (public headers)
   engine/internal/                   (headers for code inside the engine tier and its tests)
   media/internal/                    (headers for code inside the media library and its tests)
 qml/
-tests/model/  tests/format/  tests/media/  tests/engine/  tests/bridge/  tests/ui/  tests/golden/
-tests/audio-refs/
+tests/dsp/  tests/model/  tests/format/  tests/media/  tests/engine/  tests/bridge/  tests/ui/
+tests/golden/  tests/audio-refs/
+  dsp/support/                       (playing a device in a test, test devices)
   model/support/                     (command generator and change-set oracle, also for WP4)
   engine/support/                    (test instrument and effect, edit building, scratch folders)
 third_party/tracktion_engine/        (submodule)

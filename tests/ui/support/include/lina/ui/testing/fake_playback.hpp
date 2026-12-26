@@ -41,6 +41,10 @@ public:
   void setMetronome(bool on) override { metronome = on; }
   void setCountIn(int bars) override { countInBars = bars; }
 
+  [[nodiscard]] std::vector<engine::BuiltInDevice>
+  builtInDevices() const override {
+    return builtIns;
+  }
   void setPluginCatalog(const engine::PluginCatalog &newCatalog) override {
     catalog = newCatalog;
   }
@@ -87,6 +91,8 @@ public:
 
   // --- What the test sets ---
 
+  /// LINA's own devices; none unless the test wants them in the browser.
+  std::vector<engine::BuiltInDevice> builtIns;
   /// What each hosted device's plugin holds; a device not listed is not
   /// hosted.
   std::map<model::DeviceId, std::string> states;

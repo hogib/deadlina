@@ -418,6 +418,23 @@ TEST_CASE("what is wrong with a device is shown on it", "[ui][devices]") {
   CHECK(problem(engine::DeviceProblemKind::NotLoaded).contains("(why)"));
   CHECK(problem(engine::DeviceProblemKind::StateNotRestored)
             .contains("saved state of Echo"));
+  // LINA's own: nothing to install, and what became of the sound is told.
+  const QString faulted = problem(engine::DeviceProblemKind::Faulted);
+  CHECK(faulted.contains("why"));
+  CHECK(faulted.contains("Change a setting"));
+  CHECK(!faulted.contains("installed"));
+  CHECK(problem(engine::DeviceProblemKind::Missing).contains("installed"));
+  rig.playback.problems.front().plugin.format = model::builtInFormat;
+  rig.shell.pollEngine(0.1);
+  const QString later = rig.role(0, Chain::ProblemRole).toString();
+  CHECK(later.contains("(why)"));
+  CHECK(later.contains("newer version of LINA"));
+  CHECK(!later.contains("installed"));
+  rig.playback.problems.front().message.clear();
+  rig.shell.pollEngine(0.1);
+  CHECK(rig.role(0, Chain::ProblemRole)
+            .toString()
+            .contains("does not know this device"));
   // Installed after all.
   rig.playback.problems.clear();
   const QSignalSpy changed(&rig.chain, &Chain::dataChanged);
@@ -574,6 +591,88 @@ TEST_CASE("a choice between names is stepped and dragged from one to another",
                                    {.id = "shape", .value = 0.3}}}));
   CHECK(control.press(Qt::Key_Down, 0));
   CHECK(stored() == 0.0);
+}
+
+TEST_CASE("a list of choices with room for more uses the whole control and "
+          "nothing above its last choice",
+          "[ui][devices]") {
+  Rig rig;
+  rig.chain.add(deviceNamed("Synth"));
+  const model::DeviceId synth = rig.track(0).devices.front().id;
+  // Three choices of a list that may grow to 32.
+  engine::DeviceParameter shape = parameterNamed("shape", 3);
+  shape.value = 0.0;
+  shape.defaultValue = 1.0 / 31.0;
+  shape.choices = {0.0, 1.0 / 31.0, 2.0 / 31.0};
+  const std::vector<double> choices = shape.choices;
+  rig.playback.parameters[synth] = {shape};
+  rig.shell.usePlugins({});
+  ui::ParameterControl control;
+  control.setShell(&rig.shell);
+  control.setKind(ui::ParameterControl::Kind::DeviceParameter);
+  control.setDevice(ui::idText(synth));
+  control.setParameter("shape");
+  const auto stored = [&] {
+    return rig.track(0).devices.front().parameters.front().value;
+  };
+  for (const std::size_t next : {1U, 2U, 2U}) {
+    CHECK(control.press(Qt::Key_Up, 0));
+    CHECK(stored() == choices.at(next));
+  }
+  CHECK(control.position() == 1.0);
+  CHECK(control.press(Qt::Key_Delete, 0));
+  CHECK(stored() == choices.at(1));
+  CHECK(control.position() == 0.5);
+
+  // From the middle to either end and past it.
+  control.beginDrag();
+  control.drag(40.0, 100.0, false);
+  CHECK(stored() == choices.at(2));
+  control.drag(500.0, 100.0, false);
+  CHECK(stored() == choices.at(2));
+  control.drag(400.0, 100.0, false);
+  CHECK(stored() == choices.at(0));
+  control.drag(450.0, 100.0, false);
+  CHECK(stored() == choices.at(1));
+  control.endDrag();
+
+  // Automation may leave the value above the last choice, which it holds.
+  REQUIRE(rig.shell.document()->perform(
+      "above",
+      model::SetDeviceProperty{.device = synth,
+                               .property = model::ParameterSettingValue{
+                                   {.id = "shape", .value = 0.8}}}));
+  CHECK(control.position() == 1.0);
+  CHECK(control.press(Qt::Key_Down, 0));
+  CHECK(stored() == choices.at(1));
+}
+
+TEST_CASE("the browser lists LINA's own devices among the plugins",
+          "[ui][devices]") {
+  Rig rig;
+  DeviceBrowser &browser = *rig.shell.browser();
+  rig.playback.builtIns = engine::builtInDevices();
+  REQUIRE(!rig.playback.builtIns.empty());
+  browser.refresh();
+  const auto own = static_cast<int>(rig.playback.builtIns.size());
+  REQUIRE(browser.count() == own);
+  engine::PluginCatalog catalog;
+  catalog.plugins = {pluginNamed("Organ", model::DeviceRole::Instrument)};
+  rig.shell.usePlugins(catalog);
+  CHECK(browser.count() == own + 1);
+  // They are no plugins that a scan found.
+  CHECK(browser.scanText() == "Plugins found: 1");
+  browser.setQuery("lina");
+  REQUIRE(browser.count() == own);
+  const auto &first = rig.playback.builtIns.front();
+  CHECK(browser.data(browser.index(0), DeviceBrowser::NameRole).toString() ==
+        QString::fromStdString(first.descriptor.name));
+  CHECK(browser.data(browser.index(0), DeviceBrowser::FormatRole) ==
+        "Built-in");
+  rig.shell.addDevice(0);
+  REQUIRE(rig.track(0).devices.size() == 1);
+  CHECK(rig.track(0).devices.front().plugin == first.descriptor);
+  CHECK(rig.track(0).devices.front().role == first.role);
 }
 
 TEST_CASE("device commands work only while the chain is on screen",

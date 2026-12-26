@@ -147,6 +147,22 @@ private:
          settings.device);
   }
 
+  /// What a device of LINA's own was handed: it keeps nothing in the
+  /// engine's state.
+  static std::string builtIn(const te::Plugin &plugin) {
+    const auto *device = dynamic_cast<const internal::BuiltInPlugin *>(&plugin);
+    if (device == nullptr) {
+      return {};
+    }
+    const auto &description = device->type()->description();
+    std::string text =
+        std::format(" {} bypassed {}", description.id, !device->plays());
+    for (std::size_t at = 0; at < description.parameters.size(); ++at) {
+      text += std::format(" {}", device->stored().values.at(at));
+    }
+    return text;
+  }
+
   void plugin(te::Plugin &plugin, const Projection::TrackEntry *entry) {
     if (entry != nullptr && &plugin == entry->strip.get()) {
       line("  strip {}", gains(*entry->strip));
@@ -212,6 +228,7 @@ private:
     for (const auto &[name, value] : sorted) {
       properties += std::format(" {}={}", name, value);
     }
+    properties += builtIn(plugin);
     line("  device {} enabled {}{}{}", device->first.value, plugin.isEnabled(),
          device->second.binding == nullptr ? " placeholder" : "", properties);
   }

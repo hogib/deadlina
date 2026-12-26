@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/engine/internal/audio_plan.hpp"
 
+#include "lina/dsp/levels.hpp"
 #include "lina/engine/internal/wide_math.hpp"
 
 #include <algorithm>
@@ -199,10 +200,7 @@ JoinGains joinGains(std::int64_t into, std::int64_t crossfade) noexcept {
 
 Playback playbackFor(const AudioClipContent &clip, const TimeMap &time) {
   Playback playback;
-  const double db = clip.audio.gainDb;
-  playback.gain = db <= model::silenceDb
-                      ? 0.0F
-                      : static_cast<float>(std::pow(10.0, db / 20.0));
+  playback.gain = static_cast<float>(dsp::gainFromDb(clip.audio.gainDb));
   const Rate rate = rateOf(clip, time);
   playback.rate = clampedRate(rate.value);
   const bool stretch = clip.audio.stretchMode == model::StretchMode::Stretch;

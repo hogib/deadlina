@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -23,11 +24,16 @@ inline constexpr double maxVolumeDb = 6.0;
 // Top of the send level range. The bottom is `silenceDb`.
 inline constexpr double maxSendDb = 0.0;
 
-// What a hosted plugin does in a chain.
+// What a device does in a chain.
 enum class DeviceRole : std::uint8_t { Instrument, AudioEffect };
 
-// Names the plugin a device stands for, so that a missing plugin can still be
-// shown.
+// The `format` of a device that is one of LINA's own (docs/design/17), where a
+// hosted plugin has the name of its plugin format. Its `identifier` is the
+// device's own stable identity and its `version` counts the device's releases.
+inline constexpr std::string_view builtInFormat = "built-in";
+
+// Names the plugin or the built-in device a device stands for, so that one that
+// is missing can still be shown.
 struct PluginDescriptor {
   std::string format;
   std::string identifier;
@@ -39,8 +45,8 @@ struct PluginDescriptor {
                          const PluginDescriptor &) = default;
 };
 
-// The value of one plugin parameter, normalised to 0..1, keyed by the plugin's
-// own stable parameter identifier.
+// The value of one parameter, normalised to 0..1, keyed by the plugin's or the
+// built-in device's own stable parameter identifier.
 struct ParameterValue {
   std::string id;
   double value{0.0};
@@ -49,9 +55,10 @@ struct ParameterValue {
                          const ParameterValue &) = default;
 };
 
-// A hosted plugin in a track's chain. The model keeps a reference to the
-// plugin's opaque state (the name of a state file) and the parameter values set
-// from LINA, sorted by identifier.
+// A device in a track's chain: a hosted plugin or one of LINA's own. The model
+// keeps a reference to its opaque state (the name of a state file) and the
+// parameter values set from LINA, sorted by identifier; a parameter that is not
+// listed is at its default.
 struct Device {
   DeviceId id;
   DeviceRole role{DeviceRole::AudioEffect};
@@ -59,6 +66,10 @@ struct Device {
   std::string stateRef;
   bool bypassed{false};
   std::vector<ParameterValue> parameters;
+
+  [[nodiscard]] bool isBuiltIn() const {
+    return plugin.format == builtInFormat;
+  }
 
   friend bool operator==(const Device &, const Device &) = default;
 };

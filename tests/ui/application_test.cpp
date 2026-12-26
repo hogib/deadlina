@@ -14,6 +14,8 @@
 #include "lina/engine/testing/test_environment.hpp"
 #include "lina/model/command.hpp"
 #include "lina/ui/document_controller.hpp"
+#include "lina/ui/object_ids.hpp"
+#include "lina/ui/parameter_control.hpp"
 #include "lina/ui/testing/fake_playback.hpp"
 #include "lina/ui/testing/headless.hpp"
 
@@ -353,6 +355,100 @@ TEST_CASE("the application scans for plugins in the background and hands "
   CHECK(assertions.count() == 0);
 }
 
+TEST_CASE("LINA's own utility device is added, shown, edited, bypassed, "
+          "duplicated, removed and undone in the application",
+          "[app]") {
+  using Chain = lina::ui::DeviceChainController;
+  const auto scratch = lina::ui::testing::enterHeadless("app-own-device");
+  const lina::engine::testing::AssertionCounter assertions;
+  qInstallMessageHandler(collectWarnings);
+  const lina::ui::testing::GuiApplication qt;
+  {
+    Application lina(withoutAudio(), scratch / "engine");
+    lina::ui::Shell &shell = lina.shell();
+    Chain &chain = *shell.devices();
+    const auto devices = [&shell] -> const std::vector<lina::model::Device> & {
+      return shell.document()->project().tracks.front().devices;
+    };
+    REQUIRE(shell.run("track.addAudio"));
+    shell.selection()->select(shell.document()->project().tracks.front().id);
+    // Added from the browser, it runs in the real engine.
+    shell.browser()->setQuery("built-in");
+    REQUIRE(shell.browser()->count() == 1);
+    shell.addDevice(0);
+    REQUIRE(devices().size() == 1);
+    CHECK(devices().front().plugin.identifier == "gain-stereo");
+    CHECK(devices().front().plugin.name == "SWAG");
+    const auto role = [&chain](int row, int which) {
+      return chain.data(chain.index(row), which);
+    };
+    const QStringList all{
+        "gain", "pan", "width", "mono", "invert-left", "invert-right", "swap",
+    };
+    CHECK(role(0, Chain::ParametersRole).toStringList() == all);
+    CHECK(role(0, Chain::ProblemRole).toString().isEmpty());
+
+    lina::ui::ParameterControl control;
+    control.setShell(&shell);
+    control.setKind(lina::ui::ParameterControl::Kind::DeviceParameter);
+    control.setDevice(lina::ui::idText(devices().front().id));
+    const auto typed = [&control](const char *parameter, const char *text) {
+      control.setParameter(parameter);
+      return control.setText(text) ? control.text() : "refused";
+    };
+    control.setParameter("gain");
+    CHECK(control.text() == "0.0 dB");
+    CHECK(typed("gain", "-6") == "-6.0 dB");
+    CHECK(typed("gain", "3 dB") == "+3.0 dB");
+    CHECK(typed("gain", "-inf") == QString::fromUtf8("-∞ dB"));
+    CHECK(typed("gain", "25") == "refused");
+    CHECK(typed("gain", "loud") == "refused");
+    CHECK(control.press(Qt::Key_Delete, 0));
+    CHECK(control.text() == "0.0 dB");
+    CHECK(typed("gain", "-6") == "-6.0 dB");
+    CHECK(typed("pan", "30 l") == "L 30");
+    CHECK(typed("width", "150 %") == "150 %");
+    CHECK(typed("mono", "on") == "On");
+    CHECK(typed("mono", "maybe") == "refused");
+    CHECK(control.press(Qt::Key_Down, 0));
+    CHECK(control.text() == "Off");
+    control.beginDrag();
+    control.drag(300.0, 100.0, false);
+    control.endDrag();
+    CHECK(control.text() == "On");
+
+    chain.toggleBypass(0);
+    CHECK(role(0, Chain::BypassedRole).toBool());
+    chain.toggleBypass(0);
+    CHECK(!role(0, Chain::BypassedRole).toBool());
+    chain.duplicate(0);
+    REQUIRE(devices().size() == 2);
+    CHECK(devices().back().parameters == devices().front().parameters);
+    CHECK(role(1, Chain::ParametersRole).toStringList() == all);
+    CHECK(role(1, Chain::ProblemRole).toString().isEmpty());
+    chain.remove(0);
+    CHECK(devices().size() == 1);
+    REQUIRE(shell.run("edit.undo"));
+    REQUIRE(devices().size() == 2);
+    // Back with what it was set to, in the engine too.
+    control.setParameter("gain");
+    CHECK(control.text() == "-6.0 dB");
+    while (devices().size() == 2 || !devices().front().parameters.empty()) {
+      REQUIRE(shell.run("edit.undo"));
+    }
+    CHECK(control.text() == "0.0 dB");
+    REQUIRE(shell.run("edit.undo"));
+    CHECK(devices().empty());
+    CHECK(chain.count() == 0);
+  }
+  qInstallMessageHandler(nullptr);
+  for (const std::string &warning : warnings()) {
+    UNSCOPED_INFO(warning);
+  }
+  CHECK(warnings().empty());
+  CHECK(assertions.count() == 0);
+}
+
 TEST_CASE("a scan asked for while one runs is not started", "[app]") {
   const auto scratch = lina::ui::testing::enterHeadless("app-scan-runner");
   const lina::ui::testing::GuiApplication qt;
@@ -421,7 +517,8 @@ TEST_CASE("a plugin scan is followed, stopped and started again from the "
     CHECK(!shell.run("plugins.rescan"));
     REQUIRE(
         lina::ui::testing::spinUntil([&] { return !lina.scanningPlugins(); }));
-    CHECK(browser.count() == 2);
+    // Behind LINA's own devices, which no scan has to find.
+    CHECK(browser.count() == 2 + std::ssize(lina::engine::builtInDevices()));
     CHECK(browser.failedCount() == 2);
     CHECK(lina.pluginCatalog().failed.size() == 2);
 

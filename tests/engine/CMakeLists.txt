@@ -109,6 +109,10 @@ lina_target_defaults(lina_projection_large_bench)
 target_link_libraries(lina_projection_large_bench PRIVATE
   Catch2::Catch2WithMain lina::engine_testing lina::model_test_support)
 
+# --- LINA's own devices (docs/design/17-built-in-devices.md) ---
+lina_add_projection_test(lina_built_in_devices_test built_in_devices_test.cpp)
+target_link_libraries(lina_built_in_devices_test PRIVATE lina::dsp_testing lina::format)
+
 # --- Plugin hosting (docs/design/15-plugin-hosting.md) ---
 
 # The scanner child that the scanner tests start, as the application starts itself.

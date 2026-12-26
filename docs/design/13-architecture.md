@@ -38,21 +38,24 @@ lina_app ──► lina_ui ──► lina_bridge ──► lina_engine ──►
                 │             │                              ▲
                 ├─────────────┴──────────────► lina_format ──┤
                 └────────────► lina_media ──► lina_format ───┘
+
+lina_engine ──► lina_dsp
 ```
 
 | Library | Contains | May use | Must not use |
 |---|---|---|---|
 | `lina_model` | Document types, exact musical time, identities, commands, undo, change sets, commands composed for callers (`clearRange`) | C++23 standard library | Qt, JUCE, Tracktion |
 | `lina_format` | Reading and writing the project document, migrations (doc 16) | `lina_model`, a JSON parser | Qt, JUCE, Tracktion |
+| `lina_dsp` | The sound of LINA's own devices (doc 17): what a device is, its parameters with their ranges and text, the runner that every device is hosted by, the level and pan laws | C++23 standard library | Qt, JUCE, Tracktion, every other library of LINA |
 | `lina_media` | Importing audio files (decoding, sample-rate conversion), waveform overviews and tempo estimates, run on a worker; adding an imported file or a finished recording to the document by command | `lina_model`, `lina_format`, Tracktion and JUCE linked privately (their decoders, the bundled libsamplerate and SoundTouch's tempo detector) | Qt; Tracktion or JUCE types in its public headers |
-| `lina_engine` | Projection into a Tracktion edit, transport and launch control, recording, rendering, plugin hosting, engine-state snapshots | `lina_model`, Tracktion, JUCE | Qt |
+| `lina_engine` | Projection into a Tracktion edit, transport and launch control, recording, rendering, plugin hosting, running LINA's own devices, engine-state snapshots | `lina_model`, `lina_dsp` (linked privately), Tracktion, JUCE | Qt |
 | `lina_bridge` | Event-loop integration; the interface's view of the engine (`Playback`, `EnginePlayback`) | `lina_model`, `lina_engine`'s public headers, Qt | Tracktion or JUCE types in any header QML can see |
 | `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance), the application's preferences, QML and custom scene-graph items; the commands that keep clips and notes from overlapping when an edit places them | `lina_bridge`, `lina_model`, `lina_format`, `lina_media`'s public headers (waveform overviews), Qt Quick | Tracktion, JUCE |
 | `lina_app` | `main`, command line, start-up, running plugin scans | all | |
 
-- The build enforces the "must not use" column: `lina_model` and `lina_format` have no Qt or
-  JUCE include paths, so a stray include is a compile error. The Qt Quick spike built its model
-  this way without friction.
+- The build enforces the "must not use" column: `lina_model`, `lina_format` and `lina_dsp` have no
+  Qt or JUCE include paths, so a stray include is a compile error. The Qt Quick spike built its
+  model this way without friction.
 - `lina_engine`'s public headers expose LINA types only. Tracktion and JUCE types stay in its
   source files.
 - The one place where Qt and JUCE meet in a single file is the event-loop integration in
@@ -226,8 +229,9 @@ Built ahead of the projection.
 
 Scope: tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's own
 sequencer, audio clips by its own audio player), launching, scenes, stop and back to arrangement,
-volume, pan, mute, solo, sends and returns, devices: hosted VST3 and LV2 plugins (item 11), and arm,
-monitoring and inputs, with recording, the count-in and the metronome (item 12). The time signature
+volume, pan, mute, solo, sends and returns, devices: hosted VST3 and LV2 plugins (item 11) and
+LINA's own (item 13), and arm, monitoring and inputs, with recording, the count-in and the metronome
+(item 12). The time signature
 is not projected into Tracktion: Tracktion's stays at 4/4, and hosted plugins that read the host's
 bar position see 4/4. LINA's metronome reads the document's. Not projected yet: automation,
 controller data, the loop range. Change sets that touch those are ignored safely. The start marker
@@ -267,6 +271,8 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
    unity gain at centre (+3.01 dB hard to one side). Both are applied by a plugin of LINA's
    own with a 5 millisecond ramp counted in frames; Tracktion's volume and pan plugin is not
    used. Sends are after the fader.
+   - *Laws.* Both laws are functions of `lina_dsp`, the only place they are written. Clip gain
+     uses the same gain law, and LINA's own devices use both.
    - *Levels.* The same plugin keeps the highest level that left it on each side in an atomic,
      which the audio thread raises and `Engine::takeLevels()` takes back to zero. Neither thread
      waits, and a peak is told once, however seldom the levels are read. A render leaves none.
@@ -429,6 +435,30 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
       playback graph holds its capture any more: its track goes, the project is set anew, or
       the device closes or is opened again, a render included. A render neither hears nor
       records input.
+13. **LINA's own devices** (adopted; docs 15 and 17). One engine plugin of LINA's own,
+    `BuiltInPlugin`, runs any of them. Each kind of device has a binding in the device registry
+    under the format `built-in`. The plugin keeps nothing in the Tracktion edit. It plays through
+    `dsp::DeviceRunner`, which holds what all devices have in common and is made to serve the
+    standalone plugins too.
+    - *One snapshot.* The parameter values, the content (what the device plays from besides its
+      parameters, such as tables) and whether the device can play reach the audio thread as one
+      immutable snapshot through an atomic pointer. No block plays new values with old content or
+      the other way round. The bypass switch is an atomic of its own. None of these edits rebuilds
+      the playback graph.
+    - *Changes of content.* A change takes 5 ms, during which the device mixes the old and the new
+      content. A snapshot that brings yet other content waits until the change is over, its values
+      included. The hand-off therefore keeps up to four snapshots: the newest, the one a block is
+      taking, and the two held from block to block. The main thread frees old content at the next
+      hand-off after the change, so it stays in memory until then.
+    - *Making content.* Content is made on the main thread, and only when the stored state, a
+      parameter that shapes it, or, for a device that asks for it, the sample rate has changed.
+      Making it on a worker is not built; a device whose content takes long to make needs that.
+    - *Events.* Notes, pressures, pitch bend and controllers reach an instrument on their exact
+      frames, with their channel. Tracktion gives notes no identity. A block has room for 4,096
+      events, and besides them for one edit of every parameter, so an edit is never lost. When a
+      note message finds no room, all notes end at the next block.
+    - *Transport.* The device is told the tempo and the musical position at which the first frame
+      of the block's output is heard. During a count-in it is told that nothing plays.
 
 ## The interface (`lina_ui`, `lina_bridge`)
 
@@ -550,11 +580,13 @@ mixer, the device chain and the device browser.
     `ParameterControl`; `ControlEditor` turns drags, key steps and typed text into commands. A
     drag is one gesture; a save or a question that ends the gesture ends the drag.
 13. **The device chain and browser.** `DeviceChainController` lists the selected track's devices,
-    `DeviceBrowser` what can be added and what failed its scan. A second kind of device, such as
-    LINA's own (doc 17), plugs in at two interfaces:
-    - `DeviceOfferSource` gives the browser its entries; `PluginOffers` is the one for plugins.
+    `DeviceBrowser` what can be added and what failed its scan. Kinds of devices plug in at two
+    interfaces:
+    - `DeviceOfferSource` gives the browser its entries: `PluginOffers` for plugins,
+      `BuiltInOffers` for LINA's own devices, which it takes from `Playback::builtInDevices()`.
     - `ParameterSource` gives a device's parameters and reads typed text; `PluginParameters`
-      answers for every device that no source added later handles.
+      answers for every device that no source added later handles. It asks the engine, which
+      answers for hosted plugins and LINA's own devices alike.
 14. **Plugin scans.** The browser starts and cancels scans through the `PluginScans` interface,
     which the application implements with `PluginScanRunner` on a thread of its own (the threads
     table). It offers a scan for new and changed plugins, a retry of the failed ones and a full

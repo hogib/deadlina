@@ -218,7 +218,8 @@ product offers that capability; how Toxins provides it is in "Phase A in detail"
 7. **Start phase**: 0 to 360 degrees, where the cycle starts on a new note `[manual: UG p.41]`.
    **Phase randomness**: 0 to 100 %; each new note, and each unison voice, adds a random offset
    up to that fraction of a cycle `[manual: UG p.42]`. Random values come from the device's
-   seeded generator (doc 17 rule 4) `[own design]`.
+   seeded generator (doc 17 rule 4) `[own design]`. They follow from the stored seed alone and
+   are the same at every sample rate `[own design]`.
 8. **Phase mode**: *restart* (default) applies start phase and randomness on every note;
    *free* keeps running from the previous note's phase `[manual: UG p.44]`. In mono legato
    playing the phase never restarts `[own design]`.
@@ -267,6 +268,11 @@ source `[manual: UG pp.49-56]`. Unless stated, the amount runs 0 to 1 and 0 mean
     down leaves the modulation unchanged `[manual: UG p.54]` `[own design]`. The modulator is
     the source's centre unison voice, so unison on the modulator does not multiply the cost
     `[own design]`.
+13. **Later modes**: phase B adds warp modes, so the list of modes says from its first release how
+    many it can ever have (doc 17 rule 1) `[own design]`. How many is set in stage 1, before the
+    release.
+14. **Changing the mode** changes the warped frames the oscillator plays from ("Methods", "Warp",
+    2), not only a value. The change is a fade as in "LFOs and smoothing", 2 `[own design]`.
 
 ### Unison
 
@@ -468,7 +474,8 @@ source `[manual: UG pp.49-56]`. Unless stated, the amount runs 0 to 1 and 0 mean
    and a chorus that Toxins ships until GRAVE's tier-2 saturation and chorus exist `[own design]`.
 4. Every continuous effect parameter is a modulation destination `[manual: UG p.159]`.
 5. A slot whose device delays its signal reports that delay through Toxins (doc 17 rule 5)
-   `[own design]`.
+   `[own design]`. The framework does not support this yet: as built, a device's delay does not
+   vary with its settings.
 
 ### Global settings
 
@@ -714,7 +721,8 @@ literature each method rests on.
    one-pole low-pass whose time constant the smooth control sets `[literature: Redmon 2012b]`.
 2. Parameter changes from the interface and from automation pass through a one-pole smoother of
    about 10 ms `[literature: Redmon 2012b]` `[own design]` (time); discrete changes crossfade over
-   5 ms `[own design]`.
+   5 ms `[own design]`. GRAVE's framework times that crossfade and keeps the old and the new
+   wavetables and warped frames in place; Toxins plays both and mixes them (doc 17 rule 3).
 3. Modulation is evaluated every 16 samples and interpolated linearly in between; pitch, level
    and cross-modulation depth are evaluated every sample `[own design]`. Stage 1 confirms by
    offline render that no modulated parameter steps audibly (rule 2).
@@ -738,8 +746,8 @@ literature each method rests on.
 1. **Stage 0, the spec.** Verify the phase A list against permitted sources, fill in the detail
    (ranges, defaults, curves, warp formulas from DSP literature), and record the result here for
    the maintainer to review. Done; the phase A spec is adopted.
-2. **Stage 1, the phase A sound engine**, on GRAVE's framework (doc 17), tested by offline render
-   against the rules above.
+2. **Stage 1, the phase A sound engine**, on GRAVE's framework (doc 17), which is built, tested by
+   offline render against the rules above and the rule tests every device passes.
 3. **Stage 2, the phase A panel** inside LINA.
 4. **Stage 3, factory content**: generated wavetables and the first presets.
 5. **Stage 4, export** as LV2, VST3 and CLAP plugins with GRAVE's other devices, first with the

@@ -13,7 +13,7 @@ My Song/
 ├── view.lina               zoom, scroll, start marker, which view has the keys (text)
 ├── media/                  imported copies and recordings
 │   └── kick-3f9a1c2e.wav
-├── state/                  plugin state, one file per distinct state
+├── state/                  state of plugins and built-in devices, one file per distinct state
 │   └── 8d41…e07.bin
 ├── backup/
 │   ├── project.lina        the previous saved document
@@ -114,12 +114,25 @@ system reports).
 **Device**: `id`, `role` (`instrument`, `audio_effect`), `plugin` (`format`, `identifier`,
 `name`, `vendor`, `version`: strings), `state` (`null` for no stored state, or the name of a
 state file: 64 lower-case hexadecimal digits and `.bin`), `bypassed` (boolean), `parameters`
-(list of `{ id, value }`: the plugin's own parameter identifier and a decimal from 0 to 1).
+(list of `{ id, value }`: the plugin's or built-in device's own parameter identifier and a decimal
+from 0 to 1; a parameter that is not listed is at its default).
 Identifiers are the plugin format's own, never a host library's: for `format` `vst3`,
 `identifier` is the plugin's 128-bit class ID as 32 upper-case hexadecimal digits, bytes in the
 order the format's TUID holds them on Linux, and a parameter `id` is the decimal ParamID; for
 `format` `lv2`, `identifier` is the plugin's URI and a parameter `id` is the port symbol, or the
-property URI for a patch parameter.
+property URI for a patch parameter; for `format` `built-in`, one of LINA's own devices (doc 17),
+`identifier` is the device's identity, which must not be empty, `vendor` is `LINA`, and `version`
+is the number of the device's release that was added.
+
+**Values of built-in devices.** A built-in device's parameters are stored as a hosted plugin's are,
+so the shape of a device is the same for both and format version 1 covers both.
+- A value is the parameter's place in its range, from 0 to 1, by the scale the device describes. A
+  parameter with n steps stores step k as k / (n - 1).
+- A list of choices with room to grow stores choice k as k / (r - 1), where r is the number of
+  choices the list can ever have. Choices added later leave stored values as they are.
+- `version` decides nothing on loading. A parameter, a choice or a device this version of LINA does
+  not know is not an error of the file: it is loaded, kept and saved again as it was, and the
+  device is shown as missing (doc 17, "Rules every device follows", rule 2).
 
 **Slot**: `id`, `scene` (ref), `clip` (`null` for an empty slot, or a clip).
 
@@ -213,7 +226,8 @@ order, any white space, and an integer literal where a decimal is expected (`"vo
 ## Plugin state
 
 1. A plugin's opaque state is stored as a binary file in `state/`, named by the SHA-256 of its
-   content with `.bin` appended. The device in the document refers to it by that name.
+   content with `.bin` appended. The device in the document refers to it by that name. State of a
+   built-in device, for what its parameters do not hold, is stored in the same way.
 2. Reasons: megabytes of encoded data inside the text document would defeat reading and
    comparing it; and files named by content never need rewriting, which makes saving safe.
 3. Storing content that is already there writes nothing, after checking that the file really
@@ -360,3 +374,8 @@ Not built yet:
     (doc 10, "Crash recovery", rule 3). *Proposed.*
 13. Removing `start_marker` from the document, now that the view state holds the start marker. It
     remains only as the fallback described under "View state". *Proposed.*
+14. Factory presets of LINA's own devices (doc 17, "Rules every device follows", rule 7).
+    Adopted: each preset is one JSON file, compiled into the application, with the device's
+    identity and version, the preset's name, real parameter values by parameter identity, and
+    optional state. Loading a preset is one undoable command. A test loads every preset and
+    checks its identities and ranges.

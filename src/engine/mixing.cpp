@@ -1,52 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/engine/internal/mixing.hpp"
 
+#include "lina/dsp/levels.hpp"
+
 #include <algorithm>
-#include <cmath>
-#include <numbers>
 
 namespace lina::engine::internal {
 
-double gainFromDb(double db) {
-  constexpr double decibelsPerDecade = 20.0;
-  return db <= model::silenceDb ? 0.0 : std::pow(10.0, db / decibelsPerDecade);
-}
-
-namespace {
-
-struct Sides {
-  double left{1.0};
-  double right{1.0};
-};
-
-Sides panSides(double pan) {
-  // The ends and the centre are stated, not computed: the cosine of a
-  // quarter turn is not exactly zero in floating point, and the centre must
-  // be exactly unity.
-  if (pan == 0.0) {
-    return {.left = 1.0, .right = 1.0};
-  }
-  if (pan <= -1.0) {
-    return {.left = std::numbers::sqrt2, .right = 0.0};
-  }
-  if (pan >= 1.0) {
-    return {.left = 0.0, .right = std::numbers::sqrt2};
-  }
-  const double angle = (pan + 1.0) * std::numbers::pi / 4.0;
-  return {
-      .left = std::numbers::sqrt2 * std::cos(angle),
-      .right = std::numbers::sqrt2 * std::sin(angle),
-  };
-}
-
-} // namespace
+// The document and the devices mean silence by the same level.
+static_assert(dsp::silenceDb == model::silenceDb);
 
 StereoGain stripGains(const model::MixerStrip &strip, bool audible) {
   if (!audible) {
     return {.left = 0.0F, .right = 0.0F};
   }
-  const double volume = gainFromDb(strip.volumeDb);
-  const Sides sides = panSides(strip.pan);
+  const double volume = dsp::gainFromDb(strip.volumeDb);
+  const dsp::Balance sides = dsp::constantPowerBalance(strip.pan);
   return {
       .left = static_cast<float>(volume * sides.left),
       .right = static_cast<float>(volume * sides.right),

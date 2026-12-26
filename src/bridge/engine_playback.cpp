@@ -391,6 +391,10 @@ std::optional<std::string> EnginePlayback::takeOutputLoss() {
   return std::exchange(loss_, std::nullopt);
 }
 
+std::vector<engine::BuiltInDevice> EnginePlayback::builtInDevices() const {
+  return engine::builtInDevices();
+}
+
 void EnginePlayback::setPluginCatalog(const engine::PluginCatalog &catalog) {
   engine_->setPluginCatalog(catalog);
 }

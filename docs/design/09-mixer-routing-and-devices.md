@@ -102,17 +102,24 @@ input or clip playback → clip gain → device chain → volume and pan → out
    - Copying or duplicating a device copies its settings but not its automation. Moving a device
      takes its automation along (doc 06).
 5. **(R1)** Each device has a bypass switch. A bypassed device passes signal through unchanged
-   and without a click: the sound fades between the device and its input over 5 ms.
+   and without a click: the sound fades between the device and its input over 5 ms for a plugin
+   and 10 ms for a built-in device.
    - A bypassed plugin keeps running, so that it is up to date when it is heard again.
-   - Its delay stays compensated, and the signal passed through is held back by the same delay,
-     so bypassing moves nothing in time.
+   - A bypassed built-in device stands still and starts afresh when it is heard again, with its
+     settings as they are by then (doc 17, "Rules every device follows", rule 9).
+   - The delay of a bypassed device stays compensated, and the signal passed through is held back
+     by the same delay, so bypassing moves nothing in time.
 6. **(R1)** A plugin's own editor window can be opened and closed. Every plugin, with or without
-   an editor, has a generic panel in the device chain listing its parameters.
+   an editor, has a generic panel in the device chain listing its parameters. A built-in device
+   has the same panel and no editor window.
 7. **(R1)** A plugin's parameters are available for automation (doc 06).
 8. **(R1)** A plugin's complete state is saved with the project and restored on load (doc 10).
 9. **(R1)** If a plugin used by a project is not installed, the project still opens. The device
    is shown as missing, passes audio through unchanged, and keeps its saved state so that saving
    the project again loses nothing.
+   - The same holds for a built-in device that this version of LINA does not know, or that stores
+     settings it does not know (doc 17, "Rules every device follows", rule 2). The device chain
+     then says so, and that a newer version of LINA may play it.
 10. **(R1)** Looking for and examining installed plugins is isolated from LINA: a plugin that
     crashes while being examined cannot take LINA down, and is listed as failed.
 11. **(R1)** A plugin that crashes while running in a project can take LINA down with it. The
@@ -122,6 +129,9 @@ input or clip playback → clip gain → device chain → volume and pan → out
     nothing but that plugin.
 13. Later: more built-in devices (doc 17); note effects before the instrument; device groups with
     parallel chains; saving and loading device presets.
+14. **(R1)** A built-in device that produces sound that cannot be played is silenced for that
+    stretch and started again. The device chain says what happened and what to do, until the
+    device is next changed.
 
 ## Delay compensation
 
@@ -146,8 +156,8 @@ input or clip playback → clip gain → device chain → volume and pan → out
 4. Should the first release offer any way to record what the master outputs into a new clip?
    It is the simple way to "bounce" something before track freezing exists.
 5. Settled, to be moved into the rules above: value ranges are volume from silence (stored as
-   -96 dB) to +6 dB; pan -1 to 1; send level from silence to 0 dB; plugin parameter values
-   normalised 0 to 1. Mute and solo are allowed on return tracks.
+   -96 dB) to +6 dB; pan -1 to 1; send level from silence to 0 dB; parameter values of plugins and
+   built-in devices normalised 0 to 1. Mute and solo are allowed on return tracks.
 6. Settled: a track's input is stored without depending on a device being present: an audio
    input by channel number, mono or stereo; a MIDI input as "all" or one device by the name the
    system reports. A device that is missing is kept as stored.

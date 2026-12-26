@@ -13,6 +13,7 @@ lina_add_library(lina_engine
     audio_player.cpp
     block_runner.cpp
     bypass_fade.cpp
+    built_in_devices.cpp
     engine.cpp
     engine_plugins.cpp
     hosted_plugins.cpp
@@ -46,6 +47,7 @@ lina_add_library(lina_engine
   PUBLIC_LIBRARIES
     lina::model
   PRIVATE_LIBRARIES
+    lina::dsp
     lina::tracktion
     ALSA::ALSA)
 target_include_directories(lina_engine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/internal")
@@ -58,4 +60,4 @@ add_library(lina_engine_internals INTERFACE)
 add_library(lina::engine_internals ALIAS lina_engine_internals)
 target_include_directories(lina_engine_internals INTERFACE
   "${CMAKE_CURRENT_SOURCE_DIR}/internal")
-target_link_libraries(lina_engine_internals INTERFACE lina::engine lina::tracktion)
+target_link_libraries(lina_engine_internals INTERFACE lina::engine lina::dsp lina::tracktion)

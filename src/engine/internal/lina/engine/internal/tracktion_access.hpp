@@ -4,6 +4,7 @@
 
 #include "lina/engine/engine.hpp"
 #include "lina/engine/internal/block_runner.hpp"
+#include "lina/engine/internal/built_in_devices.hpp"
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/hosted_plugins.hpp"
 #include "lina/engine/internal/projection.hpp"
@@ -29,6 +30,8 @@ struct TracktionAccess {
   /// before the project that uses them is set.
   static DeviceRegistry &devices(Engine &engine);
   static const Projection &projection(Engine &engine);
+  /// LINA's own devices, where tests add theirs.
+  static BuiltInDevices &builtInDevices(Engine &engine);
   /// The hosted plugins, where tests put an editor host that opens no
   /// windows.
   static HostedPlugins &hostedPlugins(Engine &engine);

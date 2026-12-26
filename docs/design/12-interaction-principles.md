@@ -150,6 +150,10 @@ suggestion not yet adopted. All statements are `[own design]`.
     text that is not a value for the control changes nothing, and LINA says what it takes.
   - While the control has the keys, the arrow keys step the value, finely with Shift, Page Up and
     Page Down take ten steps, and Delete or Backspace resets it.
+  - A list of choices fills its whole control, from the first choice to the last. A drag and the
+    arrow keys go from one choice to the next.
+  - LINA's own devices write levels and pans as the mixer does, and take every value they show
+    when it is typed (doc 17, "Rules every device follows", rule 13).
 - **(R1)** Values are shown in the units musicians use (dB, bars and beats, semitones, Hz,
   milliseconds), never as bare internal numbers.
 
@@ -161,6 +165,9 @@ suggestion not yet adopted. All statements are `[own design]`.
   area.
 - **(R1)** Interface text uses the terms of doc 03 and no others.
 - **(R1)** Error messages say what happened and what the user can do next, in plain language.
+  - A device that does not play as the project says shows why in the device chain: a missing
+    plugin, saved state that could not be restored, a built-in device with settings of a newer
+    version of LINA, or one that failed and was started again (doc 09, "Devices", rules 9 and 14).
 
 ### 10. One window
 
@@ -190,7 +197,9 @@ suggestion not yet adopted. All statements are `[own design]`.
      the selected track's device chain after a track is. Selecting does not show a hidden strip.
      Double-clicking a track's header or mixer strip, or going to the device chain, shows the
      strip and gives it the keys.
-   - The device browser opens beside the device chain, at its left, and is hidden at first.
+   - The device browser opens beside the device chain, at its left, and is hidden at first. It
+     lists LINA's own devices among the plugins, marked "Built-in". They need no scan, and the
+     number of plugins found does not count them.
    - As built, the clip editor shows the notes of a MIDI clip. The details of an audio clip are not
      built yet.
 6. **(R1)** The mixer folds out under the session grid's track columns, one strip per track. The

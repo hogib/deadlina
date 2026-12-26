@@ -134,6 +134,32 @@ TEST_CASE("adding a device is refused when it breaks a rule",
           Fault::ValueOutOfRange);
 }
 
+TEST_CASE("a built-in device needs its identity, whatever it is",
+          "[model][command][device]") {
+  Fixture fixture = makeFixture();
+  Document &document = fixture.document;
+  Device device;
+  device.plugin.format = std::string(builtInFormat);
+  REQUIRE(device.isBuiltIn());
+  const auto adding = [&] {
+    return AddDevice{.track = fixture.audio, .device = device, .index = 0};
+  };
+  REQUIRE(refused(document, adding()) == Fault::ValueOutOfRange);
+  // The model does not know which devices there are, or what they do: one of
+  // a later version is kept like any other.
+  device.plugin.identifier = "from-the-future";
+  device.parameters = {{.id = "whatever", .value = 0.5}};
+  const DeviceId id = add(document, fixture.audio, device, 0);
+  REQUIRE(findDevice(fixture.project(), id).device->isBuiltIn());
+  REQUIRE(findDevice(fixture.project(), id).device->parameters ==
+          device.parameters);
+  // A hosted plugin may come without one.
+  REQUIRE(!makeEffect("x").isBuiltIn());
+  Device hosted = makeEffect("x");
+  hosted.plugin.identifier.clear();
+  add(document, fixture.audio, hosted, 0);
+}
+
 TEST_CASE("devices are removed and undo puts them back in place",
           "[model][command][device]") {
   Fixture fixture = makeFixture();

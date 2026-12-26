@@ -41,8 +41,23 @@ QString problemText(const engine::DeviceProblem &problem) {
                "The saved state of %1 could not be restored (%2). It is kept "
                "in the project.")
         .arg(name, why);
+  case engine::DeviceProblemKind::Faulted:
+    return DeviceChainController::tr(
+               "%1 failed and was started again: %2. Change a setting to "
+               "clear this message; if it comes back, undo what you changed "
+               "last or bypass the device.")
+        .arg(name, why);
   default:
     break;
+  }
+  if (problem.plugin.format == model::builtInFormat) {
+    return DeviceChainController::tr(
+               "%1 cannot be played (%2). Sound passes through unchanged, and "
+               "its settings are kept. A newer version of LINA may play it.")
+        .arg(name, why.isEmpty()
+                       ? DeviceChainController::tr(
+                             "this version of LINA does not know this device")
+                       : why);
   }
   const QString full =
       problem.plugin.vendor.empty()

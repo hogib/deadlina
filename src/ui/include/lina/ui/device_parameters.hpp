@@ -18,9 +18,8 @@ namespace lina::ui {
 
 class DocumentController;
 
-/// Where the parameters of a kind of device come from. Hosted plugins are one
-/// such kind (PluginParameters); LINA's own devices, which know their
-/// parameters without an engine running, are to be another.
+/// Where the parameters of a kind of device come from. The devices the engine
+/// runs, hosted plugins and LINA's own, are one such kind (PluginParameters).
 class ParameterSource {
 public:
   ParameterSource() = default;
@@ -42,8 +41,8 @@ public:
             const std::string &text) const = 0;
 };
 
-/// The parameters of hosted plugins, from the playback engine. Answers for
-/// every device.
+/// The parameters of hosted plugins and LINA's own devices, from the playback
+/// engine. Answers for every device.
 class PluginParameters final : public ParameterSource {
 public:
   explicit PluginParameters(const bridge::Playback &playback)

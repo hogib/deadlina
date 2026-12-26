@@ -198,6 +198,36 @@ TEST_CASE("a hand-off keeps the newest and the one in use", "[live]") {
   handOff.release();
 }
 
+TEST_CASE("a hand-off keeps what the audio thread holds between its blocks",
+          "[live]") {
+  HandOff<int> handOff;
+  const auto kept = [&handOff] {
+    std::vector<int> values;
+    for (const auto &item : handOff.kept()) {
+      values.push_back(*item);
+    }
+    return values;
+  };
+  handOff.publish(std::make_shared<int>(1));
+  int *before = handOff.take();
+  handOff.hold(before, nullptr);
+  handOff.release();
+  handOff.publish(std::make_shared<int>(2));
+  int *now = handOff.take();
+  handOff.hold(now, before);
+  handOff.release();
+  handOff.publish(std::make_shared<int>(3));
+  handOff.publish(std::make_shared<int>(4));
+  CHECK(kept() == std::vector{1, 2, 4});
+  // Done with the first, and then with both.
+  handOff.hold(now, nullptr);
+  handOff.retire();
+  CHECK(kept() == std::vector{2, 4});
+  handOff.hold(nullptr, nullptr);
+  handOff.retire();
+  CHECK(kept() == std::vector{4});
+}
+
 TEST_CASE("audio is captured from the record delay after the take's start, "
           "for as long as the timeline played it",
           "[live][recording]") {

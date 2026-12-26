@@ -790,3 +790,31 @@ TEST_CASE("an engine playback passes on what the mixer shows",
   }
   CHECK(environment.assertions.count() == 0);
 }
+
+TEST_CASE("an engine playback offers LINA's own devices, and plays them",
+          "[bridge][playback]") {
+  const Environment environment("bridge-engine-playback-built-in");
+  lina::engine::Engine engine({.storageFolder = environment.scratch / "e"});
+  EnginePlayback playback(engine);
+  // Without a plugin catalog.
+  const auto offered = playback.builtInDevices();
+  CHECK(offered == lina::engine::builtInDevices());
+  REQUIRE(!offered.empty());
+
+  model::Document document;
+  model::Device device;
+  device.role = offered.front().role;
+  device.plugin = offered.front().descriptor;
+  const auto added =
+      document.perform("add", model::AddDevice{
+                                  .track = document.project().master.id,
+                                  .device = device,
+                                  .index = 0,
+                              });
+  REQUIRE(added.has_value());
+  playback.setProject(document.project(), environment.scratch);
+  CHECK(playback.deviceProblems().empty());
+  CHECK(!playback.deviceParameters(document.project().master.devices.front().id)
+             .empty());
+  CHECK(environment.assertions.count() == 0);
+}

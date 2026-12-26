@@ -2,6 +2,7 @@
 #include "lina/engine/engine.hpp"
 
 #include "lina/engine/internal/block_runner.hpp"
+#include "lina/engine/internal/built_in_devices.hpp"
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/engine_plugins.hpp"
 #include "lina/engine/internal/hosted_plugins.hpp"
@@ -474,6 +475,7 @@ struct Engine::Impl {
     plugins.createBuiltInType<internal::AudioPlayerPlugin>();
     plugins.createBuiltInType<internal::SessionCuePlugin>();
     plugins.createBuiltInType<internal::HostedPlugin>();
+    plugins.createBuiltInType<internal::BuiltInPlugin>();
     devices.setFallback([this](const model::PluginDescriptor &plugin) {
       return this->plugins.find(plugin);
     });
@@ -592,6 +594,8 @@ struct Engine::Impl {
   /// The plugins the projection's hosted devices hold; let go of with the
   /// projection's engine objects (~Engine), before the edit goes.
   internal::HostedPlugins plugins{engine};
+  /// As above, for LINA's own devices.
+  internal::BuiltInDevices builtIns{devices, live};
   std::unique_ptr<te::Edit> edit;
   /// The format of the hosted device while it is set up: the manual
   /// device's, the system device's or a render's.
@@ -1010,6 +1014,7 @@ void Engine::setProject(const model::Project &project,
                         const std::filesystem::path &mediaFolder) {
   requireMessageThread("Engine::setProject");
   impl_->signature = project.timeSignature;
+  impl_->builtIns.setTempo(project.tempo.beatsPerMinute());
   try {
     impl_->projection.build(project, mediaFolder);
   } catch (...) {
@@ -1023,6 +1028,7 @@ void Engine::applyChanges(const model::Project &project,
                           const model::ChangeSet &changes) {
   requireMessageThread("Engine::applyChanges");
   impl_->signature = project.timeSignature;
+  impl_->builtIns.setTempo(project.tempo.beatsPerMinute());
   // A track no longer armed records nothing at the next start.
   std::erase_if(impl_->recordNext, [&project](model::TrackId track) {
     const model::Track *found = model::findTrack(project, track);
@@ -1545,6 +1551,7 @@ void Engine::setPluginCatalog(const PluginCatalog &catalog) {
 
 void Engine::setStateLoader(StateLoader loader) {
   requireMessageThread("Engine::setStateLoader");
+  impl_->builtIns.setStateLoader(loader);
   impl_->plugins.setStateLoader(std::move(loader));
 }
 
@@ -1561,6 +1568,8 @@ std::vector<DeviceProblem> Engine::deviceProblems() const {
       });
     } else if (auto problem = impl_->plugins.problem(id)) {
       problems.push_back(std::move(*problem));
+    } else if (auto builtIn = impl_->builtIns.problem(id)) {
+      problems.push_back(std::move(*builtIn));
     }
   }
   return problems;
@@ -1579,14 +1588,18 @@ std::vector<DeviceStateChange> Engine::devicesWithChangedState() const {
 std::vector<DeviceParameter>
 Engine::deviceParameters(model::DeviceId device) const {
   requireMessageThread("Engine::deviceParameters");
-  return impl_->plugins.parameters(device);
+  return impl_->builtIns.plugin(device) != nullptr
+             ? impl_->builtIns.parameters(device)
+             : impl_->plugins.parameters(device);
 }
 
 std::optional<double> Engine::parameterFromText(model::DeviceId device,
                                                 const std::string &parameter,
                                                 const std::string &text) const {
   requireMessageThread("Engine::parameterFromText");
-  return impl_->plugins.parameterFromText(device, parameter, text);
+  return impl_->builtIns.plugin(device) != nullptr
+             ? impl_->builtIns.parameterFromText(device, parameter, text)
+             : impl_->plugins.parameterFromText(device, parameter, text);
 }
 
 bool Engine::deviceHasEditor(model::DeviceId device) const {
@@ -1627,6 +1640,10 @@ tracktion::Edit &TracktionAccess::edit(Engine &engine) {
 
 DeviceRegistry &TracktionAccess::devices(Engine &engine) {
   return engine.impl_->devices;
+}
+
+BuiltInDevices &TracktionAccess::builtInDevices(Engine &engine) {
+  return engine.impl_->builtIns;
 }
 
 HostedPlugins &TracktionAccess::hostedPlugins(Engine &engine) {

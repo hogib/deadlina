@@ -2,6 +2,7 @@
 #ifndef LINA_BRIDGE_PLAYBACK_HPP
 #define LINA_BRIDGE_PLAYBACK_HPP
 
+#include "lina/engine/built_in_devices.hpp"
 #include "lina/engine/devices.hpp"
 #include "lina/engine/levels.hpp"
 #include "lina/engine/plugin_catalog.hpp"
@@ -164,6 +165,11 @@ public:
   // state pulled from a plugin reaches it only by a command the caller
   // issues.
 
+  /// LINA's own devices, always there beside the catalog's plugins
+  /// (docs/design/17-built-in-devices.md), in the order they are offered.
+  [[nodiscard]] virtual std::vector<engine::BuiltInDevice>
+  builtInDevices() const = 0;
+
   /// The plugins devices can stand for, as a scan found them.
   virtual void setPluginCatalog(const engine::PluginCatalog &catalog) = 0;
 
@@ -190,8 +196,8 @@ public:
   [[nodiscard]] virtual std::vector<engine::DeviceParameter>
   deviceParameters(model::DeviceId device) const = 0;
 
-  /// What the device's plugin makes of `text` as a value of one of its
-  /// parameters, normalised; nothing when it is none.
+  /// What the plugin or built-in device makes of `text` as a value of one of
+  /// its parameters, normalised; nothing when it is none.
   [[nodiscard]] virtual std::optional<double>
   parameterFromText(model::DeviceId device, const std::string &parameter,
                     const std::string &text) const = 0;

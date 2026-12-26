@@ -2,6 +2,7 @@
 #ifndef LINA_UI_DEVICE_BROWSER_HPP
 #define LINA_UI_DEVICE_BROWSER_HPP
 
+#include "lina/bridge/playback.hpp"
 #include "lina/engine/plugin_catalog.hpp"
 #include "lina/engine/plugin_scanner.hpp"
 #include "lina/model/track.hpp"
@@ -23,14 +24,14 @@ struct DeviceOffer {
   model::Device device;
   QString name;
   QString vendor;
-  /// What kind of thing it is: a plugin's format.
+  /// What kind of thing it is, as shown: a plugin's format, or "Built-in".
   QString format;
 
   friend bool operator==(const DeviceOffer &, const DeviceOffer &) = default;
 };
 
-/// Where the browser's devices come from. Installed plugins are one source;
-/// LINA's own devices are to be another.
+/// Where the browser's devices come from: installed plugins (PluginOffers)
+/// and LINA's own devices (BuiltInOffers).
 class DeviceOfferSource {
 public:
   DeviceOfferSource() = default;
@@ -53,6 +54,17 @@ public:
 
 private:
   std::vector<DeviceOffer> offers_;
+};
+
+/// LINA's own devices, which are there without a scan.
+class BuiltInOffers final : public DeviceOfferSource {
+public:
+  explicit BuiltInOffers(const bridge::Playback &playback)
+      : playback_(&playback) {}
+  [[nodiscard]] std::vector<DeviceOffer> offers() const override;
+
+private:
+  const bridge::Playback *playback_;
 };
 
 /// Looks for plugins without holding up the interface. The application gives

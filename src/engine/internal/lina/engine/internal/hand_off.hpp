@@ -10,7 +10,8 @@
 // before they load, in one total order, so an object the audio thread is
 // about to use is either still the newest or marked before the main thread
 // looks. Nothing is allocated, locked or freed on the audio thread, and at
-// most two objects are kept.
+// most two objects are kept, and two more when the audio thread goes on
+// using some between its blocks (hold()).
 #ifndef LINA_ENGINE_INTERNAL_HAND_OFF_HPP
 #define LINA_ENGINE_INTERNAL_HAND_OFF_HPP
 
@@ -49,9 +50,14 @@ public:
     // Stored before this is loaded, in one total order with the audio
     // thread's store of the mark and its second load (take()).
     const Item *used = inUse_.load();
+    // In the order an item passes through them, so that none is missed on
+    // its way from one to the next.
+    const Item *held = held_.load();
+    const Item *heldBefore = heldBefore_.load();
     const Item *newest = kept_.empty() ? nullptr : kept_.back().get();
-    std::erase_if(kept_, [newest, used](const std::shared_ptr<Item> &item) {
-      return item.get() != newest && item.get() != used;
+    std::erase_if(kept_, [&](const std::shared_ptr<Item> &item) {
+      return item.get() != newest && item.get() != used && item.get() != held &&
+             item.get() != heldBefore;
     });
   }
 
@@ -72,11 +78,20 @@ public:
   void release() noexcept [[clang::nonblocking]] {
     inUse_.store(nullptr, std::memory_order_release);
   }
+  /// Before release(): goes on using these two, either null, until the next
+  /// hold(). `item` is the one taken now or the one held before;
+  /// `before` is what was held as either.
+  void hold(Item *item, Item *before) noexcept [[clang::nonblocking]] {
+    heldBefore_.store(before);
+    held_.store(item);
+  }
 
 private:
   std::vector<std::shared_ptr<Item>> kept_;
   std::atomic<Item *> current_{nullptr};
   std::atomic<Item *> inUse_{nullptr};
+  std::atomic<Item *> held_{nullptr};
+  std::atomic<Item *> heldBefore_{nullptr};
 };
 
 } // namespace lina::engine::internal
