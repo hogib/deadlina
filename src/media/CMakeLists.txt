@@ -7,6 +7,7 @@
 lina_add_library(lina_media
   SOURCES
     analysis.cpp
+    audio_export.cpp
     audio_reading.cpp
     beat_lag.cpp
     clip_import.cpp

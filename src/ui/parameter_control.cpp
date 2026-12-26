@@ -54,6 +54,15 @@ void ParameterControl::setShell(Shell *shell) {
                     refresh();
                   }
                 }),
+        connect(shell_->automation(), &AutomationController::changed, this,
+                &ParameterControl::refresh),
+        connect(shell_->transport(), &TransportController::positionChanged,
+                this,
+                [this] {
+                  if (automated()) {
+                    refresh();
+                  }
+                }),
     };
   }
   Q_EMIT targetChanged();
@@ -129,10 +138,20 @@ void ParameterControl::refresh() {
 }
 
 QString ParameterControl::explanation() const {
-  return valid() ? tr("%1. Drag to change it, with Shift finely; double-click "
-                      "to reset it; press Enter to type a value.")
-                       .arg(text())
-                 : QString();
+  if (!valid()) {
+    return {};
+  }
+  const QString how =
+      tr("%1. Drag to change it, with Shift finely; double-click to reset it; "
+         "press Enter to type a value.")
+          .arg(text());
+  if (automated()) {
+    return tr("%1 It follows its automation until you change it.").arg(how);
+  }
+  return overridden() ? tr("%1 Changed by hand, it does not follow its "
+                           "automation until that is re-enabled.")
+                            .arg(how)
+                      : how;
 }
 
 void ParameterControl::beginDrag() {
@@ -167,6 +186,12 @@ void ParameterControl::reset() {
 
 bool ParameterControl::setText(const QString &text) {
   return shell_ != nullptr && shell_->controls()->setText(target_, text);
+}
+
+void ParameterControl::reenable() {
+  if (shell_ != nullptr) {
+    shell_->controls()->reenable(target_);
+  }
 }
 
 bool ParameterControl::press(int key, int modifiers) {

@@ -22,7 +22,7 @@ ApplicationWindow {
     // and the application ends when the document controller approves.
     onClosing: close => {
         close.accepted = false;
-        window.shell.document.requestQuit();
+        window.shell.requestClose();
     }
 
     MainView {

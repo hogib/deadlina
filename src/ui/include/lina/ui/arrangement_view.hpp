@@ -24,6 +24,8 @@ class QSGTransformNode;
 
 namespace lina::ui {
 
+class ViewNodes;
+
 /// The arrangement's timeline (docs/design/06-arrangement-workflow.md): the
 /// ruler with bar numbers, the start marker and the loop range; a lane per
 /// track with the grid; the clips with their names and waveforms; the
@@ -74,6 +76,7 @@ public:
   [[nodiscard]] int labelCount() const;
   /// The content of a tile kept now, or null; for tests.
   [[nodiscard]] const TileContent *tile(TileKey key) const;
+  [[nodiscard]] const TileContent *laneTile(const LaneTileKey &key) const;
   /// The ruler and lane backgrounds as last built; for tests.
   [[nodiscard]] const Mesh &backgroundMesh() const { return background_; }
   [[nodiscard]] const Mesh &rulerMesh() const { return ruler_; }
@@ -126,11 +129,20 @@ private:
   void invalidateAll();
   void viewChanged();
   void selectionChanged();
+  void pointSelectionChanged();
   [[nodiscard]] QPointF lanePoint(QPointF point) const;
   /// A press, or with `clicks` 2 a double-click.
   void pointerPress(QMouseEvent *event, int clicks);
   [[nodiscard]] TileInput tileInput() const;
   void buildTiles();
+  void buildLaneTiles();
+  /// The columns of tiles in sight, and one more on each side.
+  [[nodiscard]] std::pair<std::int64_t, std::int64_t> wantedColumns() const;
+  /// Drops the tiles that are not wanted any more.
+  template <class Key>
+  void keepOnly(std::map<Key, Tile> &tiles, const std::set<Key> &wanted);
+  void synchronise(Tile &tile, ViewNodes &nodes);
+  void buildDragText();
   void buildBackground();
   void buildRuler();
   void buildOverlay();
@@ -143,10 +155,15 @@ private:
   QPointer<QQuickItem> sessionView_;
   std::vector<QMetaObject::Connection> connections_;
   std::map<TileKey, Tile> tiles_;
+  std::map<LaneTileKey, Tile> laneTiles_;
   /// Nodes of tiles that went, freed at the next synchronisation.
   std::vector<QSGNode *> doomed_;
   std::set<std::uint64_t> dirtyTracks_;
+  /// Tracks whose automation lanes are to be built again.
+  std::set<std::uint64_t> dirtyLanes_;
+  bool allLanesDirty_{true};
   std::vector<model::ClipId> shownSelection_;
+  AutomationLanes::Selection shownPoints_;
   double builtPixelsPerTick_{0.0};
   double builtRowHeight_{0.0};
   bool allDirty_{true};

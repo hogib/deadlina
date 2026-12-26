@@ -346,8 +346,7 @@ TEST_CASE("the waveform store asks once per file and forgets on a new project",
   CHECK(store.find(a) == nullptr);
   CHECK(overviews.requests == 1);
   REQUIRE(overviews.waiting.size() == 1);
-  CHECK(overviews.waiting.front().file ==
-        document.mediaFolder() / "media/a.wav");
+  CHECK(overviews.waiting.front().file == document.mediaBase() / "media/a.wav");
   CHECK(overviews.waiting.front().cacheRoot.empty());
   overviews.deliver(lina::ui::testing::FakeOverviews::square(1'000, 0.5F));
   REQUIRE(arrived.count() == 1);

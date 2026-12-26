@@ -17,6 +17,8 @@ play from left to right. It is also what gets exported.
    - All tracks have the same height. Commands make them taller or shorter, down to an overview
      in which a track is 4 pixels high at the usual size.
    - As built, tracks cannot be given heights of their own yet.
+   - Automation lanes ("Automation", rule 1) are as high as the tracks, but never lower than a track
+     at its usual height.
 3. **(R1)** An option makes the view follow the playhead during playback. Any manual scroll
    pauses following until playback restarts or the user re-enables it. The option is off at
    first. As built, only scrolling sideways pauses it; scrolling up and down does not.
@@ -78,23 +80,71 @@ play from left to right. It is also what gets exported.
 2. **(R1)** A time range can be selected on one or several tracks. Operations then apply to the
    part of each clip inside the range, splitting at the range edges where needed. Not built yet.
 3. **(R1)** A command sets the loop range to the current selection. Not built yet.
+4. **(R1)** Clips and automation points are never selected at the same time: selecting one kind lets
+   go of the other. Select all takes the points of every lane shown while points are selected, and
+   the clips otherwise.
 
 ## Automation
 
 1. **(R1)** Any parameter of a mixer strip or device on a track can have one envelope in the
    arrangement, shown in a lane under the track.
+   - The parameters are volume, pan, the level of each send, and those of the track's devices. Mute,
+     solo and arm have no automation (doc 09, "The mixer strip", rule 8).
+   - Showing a track's lanes gives one for each automated parameter, or one for the volume when
+     there is none. Further lanes can be added and single ones hidden, and each lane's header
+     chooses the parameter it shows. Hiding a lane changes nothing about its automation. A command
+     shows or hides the lanes of all tracks.
+   - Which lanes are shown is not saved with the project.
+   - Return tracks and the master have no rows in the arrangement and so no lanes; those come later.
+     An envelope that a project holds for one of them is followed.
 2. **(R1)** An envelope is a list of points in musical time joined by straight segments. Points
    can be added, moved and deleted, with edit snapping.
+   - A segment is straight in the parameter's own unit, which is decibels for volume and sends.
+     Before the first point the first point's value holds, and after the last the last's. Two points
+     at one time are a step.
+   - A double-click on an empty place of a lane adds a point; the first one makes the envelope, and
+     deleting the last one removes it. The first point on a device's parameter also stores the value
+     the parameter has without automation, in the same undo step.
+   - Points are selected, dragged, copied, duplicated and deleted as clips are (doc 12, principle
+     6), across several lanes at once. The arrow keys move them in time only.
+   - Besides the grid, a point's own old time and value draw it while it is dragged. The time and
+     the value it has now are written beside the pointer.
+   - A lane of volume or of a send gives the top 80 % of its height to the levels from -30 dB up,
+     and the rest to those below, down to silence.
+   - A lane of a stepped parameter takes only the parameter's own values. A list of choices fills
+     the lane from the first choice to the last. A point above the last choice is drawn and played
+     as the last.
 3. **(R1)** During playback the parameter follows its envelope. Stepped parameters (switches,
    choices) change at the point, without interpolation.
+   - A step of volume, pan or a send starts at its point and takes 5 ms, so that it does not click.
+     A segment shorter than 5 ms is played as such a step, from its first point.
+   - While the transport is stopped, parameters stand at the values of its position, and during a
+     count-in at those of the position that playback starts from.
 4. **(R1)** If the user moves an automated control by hand, that parameter's automation is
    suspended and the control keeps the hand-set value. The interface shows that the parameter is
    overridden and offers a control to re-enable its automation. `[own design]`, following common
    DAW practice.
+   - This holds for every control of an automated parameter in the mixer and the device chain, for
+     typed values, and for a control moved in a plugin's own window (doc 09). Any edit that changes
+     the stored value overrides, whatever the value.
+   - An override is a state of playback, like a track suspended by the session: it is not stored in
+     the project. It belongs to the undo step of the change that caused it. Undoing that step lets
+     the parameter follow its automation again, redoing it overrides again, and other steps leave
+     it alone.
+   - Setting a control to the value already stored overrides too, without an undo step.
+   - One parameter is re-enabled at its control or in the header of its lane, and all of them by a
+     command.
+   - The lane of an overridden parameter shows the envelope faintly, and the value that holds as a
+     level line.
 5. **(R1)** Moving, splitting or deleting clips does not move automation. Automation stays with
    the time, not with the clip.
 6. Later: recording automation by moving controls during playback.
 7. Later: curved segments, and automation inside session clips.
+8. **(R1)** Removing a device or a return track removes the automation that targets it in the same
+   undo step, and undo brings both back. A device moved to another track takes the automation of its
+   parameters with it.
+9. **(R1)** On a track that the session has taken over, automation is not followed (doc 05, "Session
+   and arrangement on the same track", rule 6).
 
 ## Recording into the arrangement
 
@@ -141,16 +191,46 @@ play from left to right. It is also what gets exported.
 
 1. **(R1)** Export renders the arrangement to an audio file: either the loop range, or from the
    start to the end of the last clip plus a user-set tail for reverbs and delays to ring out.
+   - The loop range is exported as it is, without a tail, whether or not playback loops. Without any
+     clip, only the loop range can be exported.
+   - The tail is 0 to 600 seconds long. Automation after the last clip does not make the file
+     longer.
+   - Where devices delay the sound, the file begins with the sound of its first position, not with
+     the delay (doc 09, "Delay compensation").
 2. **(R1)** Export always renders the arrangement. Session clips, and any tracks currently
    suspended by them, do not change what is exported, and exporting does not change what the
    session plays afterwards.
+   - Every envelope is followed, also those overridden by hand or held on a suspended track. The
+     dialog says so before the export when controls are overridden, and names how many devices
+     do not play and will be missing from the file.
 3. **(R1)** Choices: file format (at least uncompressed WAV and lossless FLAC), sample rate, bit
    depth, with dithering applied when reducing bit depth.
+   - WAV has 16, 24 or 32 bits, the last as floating point, and FLAC 16 or 24. The sample rates are
+     44.1, 48, 88.2, 96, 176.4 and 192 kHz.
+   - At first the choices are WAV, 24-bit, 48 kHz, the whole arrangement and a tail of 2 seconds.
+     They are kept while the application runs.
+   - The dither is noise that depends only on the place in the file, so it does not stand in the way
+     of rule 4.
+   - Afterwards LINA says how loud the loudest sample is, and when a file without floating point is
+     distorted because the mix went over full scale.
 4. **(R1)** Export runs offline, as fast as the machine allows, and its result does not depend on
    how fast that is. Exporting the same project twice gives identical files, provided the plugins
    it uses are themselves deterministic.
 5. **(R1)** The metronome is never in an export (doc 04).
 6. Later: exporting each track to its own file; compressed formats.
+7. **(R1)** An export shows how far it is and can be cancelled. Until the new file is complete and
+   safe on the disk, a file of that name stays as it was, and an export that is cancelled or fails
+   leaves nothing behind.
+   - Playback stops and the windows of plugins close when an export begins. An edit that arrives
+     while it runs ends it, so that no file holds half of an edit.
+   - The last part, making the file safe on the disk, cannot be cancelled. When LINA's window is
+     closed during it, the file is still completed; a notice says how it went if LINA stays open.
+   - The dialog stays in front while it is open (doc 12, principle 2).
+8. **(R1)** An export never replaces what the project uses: its media files, by whatever name or
+   link they are reached, the files of the project folder, and anything in the folders LINA keeps
+   there.
+   - The format's ending is added to a name without it. If a file of the longer name exists, LINA
+     asks for the full name instead of replacing it.
 
 ## Open questions
 
@@ -158,6 +238,5 @@ play from left to right. It is also what gets exported.
    only ever be as long as their content, with repetition done by duplicating?
 2. Are group tracks needed in the first release? They are in the glossary but not in the agreed
    first-release list.
-3. Settled, to be moved into the rules above: removing a device or a return track removes the
-   automation that targets it in the same undo step, and undo brings both back; a device moved to
-   another track takes the automation of its parameters with it.
+3. Settled: what becomes of automation when its device or return track is removed or its device is
+   moved ("Automation", rule 8).

@@ -47,10 +47,10 @@ lina_engine ──► lina_dsp
 | `lina_model` | Document types, exact musical time, identities, commands, undo, change sets, commands composed for callers (`clearRange`) | C++23 standard library | Qt, JUCE, Tracktion |
 | `lina_format` | Reading and writing the project document, migrations (doc 16) | `lina_model`, a JSON parser | Qt, JUCE, Tracktion |
 | `lina_dsp` | The sound of LINA's own devices (doc 17): what a device is, its parameters with their ranges and text, the runner that every device is hosted by, the level and pan laws | C++23 standard library | Qt, JUCE, Tracktion, every other library of LINA |
-| `lina_media` | Importing audio files (decoding, sample-rate conversion), waveform overviews and tempo estimates, run on a worker; adding an imported file or a finished recording to the document by command | `lina_model`, `lina_format`, Tracktion and JUCE linked privately (their decoders, the bundled libsamplerate and SoundTouch's tempo detector) | Qt; Tracktion or JUCE types in its public headers |
+| `lina_media` | Importing audio files (decoding, sample-rate conversion), waveform overviews and tempo estimates, run on a worker; adding an imported file or a finished recording to the document by command; writing the audio file of an export (`ExportFile`) | `lina_model`, `lina_format`, Tracktion and JUCE linked privately (their decoders and encoders, the bundled libsamplerate and SoundTouch's tempo detector) | Qt; Tracktion or JUCE types in its public headers |
 | `lina_engine` | Projection into a Tracktion edit, transport and launch control, recording, rendering, plugin hosting, running LINA's own devices, engine-state snapshots | `lina_model`, `lina_dsp` (linked privately), Tracktion, JUCE | Qt |
 | `lina_bridge` | Event-loop integration; the interface's view of the engine (`Playback`, `EnginePlayback`) | `lina_model`, `lina_engine`'s public headers, Qt | Tracktion or JUCE types in any header QML can see |
-| `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance), the application's preferences, QML and custom scene-graph items; the commands that keep clips and notes from overlapping when an edit places them | `lina_bridge`, `lina_model`, `lina_format`, `lina_media`'s public headers (waveform overviews), Qt Quick | Tracktion, JUCE |
+| `lina_ui` | QObject controllers and list models over the document (commands, the document and its files, transport, workspace, appearance, automation, export), the application's preferences, QML and custom scene-graph items; the commands that keep clips and notes from overlapping when an edit places them | `lina_bridge`, `lina_model`, `lina_format`, `lina_media`'s public headers (waveform overviews, export files), Qt Quick | Tracktion, JUCE |
 | `lina_app` | `main`, command line, start-up, running plugin scans | all | |
 
 - The build enforces the "must not use" column: `lina_model`, `lina_format` and `lina_dsp` have no
@@ -74,10 +74,10 @@ lina_engine ──► lina_dsp
 
 | Thread | Does | Rules |
 |---|---|---|
-| Main | Qt event loop, which also serves as JUCE's message thread. All document mutation, all Tracktion edit mutation, QML | Nothing here may block for more than a few milliseconds |
+| Main | Qt event loop, which also serves as JUCE's message thread. All document mutation, all Tracktion edit mutation, QML, rendering an export in slices | Nothing here may block for more than a few milliseconds; a slice of an export takes about 10 ms ("The views as built", 17) |
 | Qt render | Scene-graph rendering. Reads item state during the sync phase while the main thread is blocked | Never touches the engine |
 | Audio (several) | The sound device's own thread, which runs Tracktion's node graph, and Tracktion's helper threads: playback, plugins, launch timing | No allocation, locks, I/O or logging (`CLAUDE.md`); never touches the document |
-| Workers | Imports, waveform overviews, tempo detection, file copying and hashing, writing saves and recovery copies; loading the pages of mapped audio files before playback reads them | Deliver results to the main thread; never mutate the document themselves |
+| Workers | Imports, waveform overviews, tempo detection, file copying and hashing, writing saves and recovery copies, making an exported file safe on the disk; loading the pages of mapped audio files before playback reads them | Deliver results to the main thread; never mutate the document themselves |
 | Plugin scan | Runs one scan at a time: starts the child processes and waits for them (doc 15, "Scanning") | Reports progress and the result to the main thread through Qt's event loop. Cancelling, or closing LINA, kills the child under way |
 | Recording writer | Empties the recording rings of armed tracks every 20 ms; writes audio takes to disk and turns MIDI takes into notes | LINA's own (adopted), made with the first armed track and asleep while nothing is armed or under way. A short lock guards its bookkeeping and another its disk work, so the main thread never waits for the disk; the audio thread takes neither ("The projection as built", 12) |
 
@@ -156,6 +156,15 @@ Built ahead of the projection.
    middle of a project is therefore not a slice of a render of the whole. A sound device of the
    system that is open during a render is detached for its length, playing silence, and
    attached again afterwards, stopped; the render's samples do not depend on what was open.
+   - *In pieces.* `Engine::startRender()` gives an object that renders the next frames on every
+     call, for an export that returns to the event loop in between. It plays what a render of the
+     range plays, but leaves out what the graph delays everything by, so its first frame is the
+     sound of the start frame. While it lives, opening or closing a device, playing, `process()`
+     and other renders throw.
+   - *No search for MIDI devices.* Tracktion looks for them by a timer and stops the transport for
+     what it finds, which would silence such a render. The engine switches the search off through
+     Tracktion's public setting. A render whose transport has stopped all the same throws, so that
+     no file has a hole in it.
 3. **Files are replaced safely.** A render to a file is written under a temporary name next to
    the target, checked, and renamed over it. A failure leaves an existing file untouched.
 4. **Changing the edit while playing.** After the edit is changed, one call rebuilds the
@@ -227,15 +236,15 @@ Built ahead of the projection.
 
 ## The projection as built
 
-Scope: tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's own
-sequencer, audio clips by its own audio player), launching, scenes, stop and back to arrangement,
-volume, pan, mute, solo, sends and returns, devices: hosted VST3 and LV2 plugins (item 11) and
-LINA's own (item 13), and arm, monitoring and inputs, with recording, the count-in and the metronome
-(item 12). The time signature
-is not projected into Tracktion: Tracktion's stays at 4/4, and hosted plugins that read the host's
-bar position see 4/4. LINA's metronome reads the document's. Not projected yet: automation,
-controller data, the loop range. Change sets that touch those are ignored safely. The start marker
-is view state and not projected: the bridge holds it ("The views as built", 8).
+Scope: tempo, tracks, clips in the arrangement and in session slots (MIDI clips played by LINA's
+own sequencer, audio clips by its own audio player), launching, scenes, stop and back to
+arrangement, volume, pan, mute, solo, sends and returns, automation (item 14), devices: hosted VST3
+and LV2 plugins (item 11) and LINA's own (item 13), and arm, monitoring and inputs, with recording,
+the count-in and the metronome (item 12). The time signature is not projected into Tracktion:
+Tracktion's stays at 4/4, and hosted plugins that read the host's bar position see 4/4. LINA's
+metronome reads the document's. Not projected yet: controller data, the loop range. Change sets
+that touch those are ignored safely. The start marker is view state and not projected: the bridge
+holds it ("The views as built", 8).
 
 1. **One entry point.** The application hands the engine a whole project once, and after that
    each change set together with the document after the change. While a device is open the
@@ -270,7 +279,7 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
 5. **Mixer.** Gain is 10^(dB/20), exactly zero at silence. Pan is a constant-power balance with
    unity gain at centre (+3.01 dB hard to one side). Both are applied by a plugin of LINA's
    own with a 5 millisecond ramp counted in frames; Tracktion's volume and pan plugin is not
-   used. Sends are after the fader.
+   used. Sends are after the fader. Automated levels are in item 14.
    - *Laws.* Both laws are functions of `lina_dsp`, the only place they are written. Clip gain
      uses the same gain law, and LINA's own devices use both.
    - *Levels.* The same plugin keeps the highest level that left it on each side in an atomic,
@@ -321,6 +330,10 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
      rebuilds nothing; a block of 512 frames then takes 3.1 ms (median) on one thread, against
      2.1 ms for the arrangement. Before LINA played MIDI itself every note edit cost about
      340 ms, and before it played audio an audio clip move cost 66 ms.
+   - Automation in the same project, with 1,000 points on each of its 192 MIDI tracks: moving a
+     point costs 0.38 ms on the main thread (worst 0.49 ms) and adding all the envelopes 6.5 ms,
+     without a rebuild. A block of 512 frames then takes 2.8 ms (median, worst 4.8 ms) on one
+     thread.
    - With a real device, Tracktion can hand a rebuilt graph to the audio thread a block before
      the new MIDI sequences are published. After a tempo change one block can then play new
      audio against old MIDI; the sequencer reconciles on the next block and no note sticks.
@@ -459,6 +472,41 @@ is view state and not projected: the bridge holds it ("The views as built", 8).
       note message finds no room, all notes end at the next block.
     - *Transport.* The device is told the tempo and the musical position at which the first frame
       of the block's output is heard. During a count-in it is told that nothing plays.
+    - *Automation* (item 14). At the start of every block the plugin works out what each parameter
+      should be, from its envelope or else from the snapshot, and gives the device what differs from
+      what it gave last; further moves follow on their frames within the block. A device starts
+      from the values of its first frame, without a ramp. Notes go first: a move that a full block
+      has no room for arrives with the next. Automation makes no content anew. For the main thread
+      the plugin keeps the value of every parameter as last given, updated in each block also where
+      nothing changed, so what is shown is right after a new start too.
+14. **Automation** (doc 06, "Automation"). LINA drives every automated parameter itself.
+    Tracktion's automation curves are not used: they are read once per block, or per 128 frames of
+    it, so what is heard would depend on the block size and lag, and a parameter that becomes
+    automated would need a new graph.
+    - *Curves.* The main thread places an envelope's points on the device's frames and publishes the
+      result as an immutable object, as the sequencer does (item 3). What the audio thread works out
+      from it depends on the frame of the timeline alone, not on the blocks. An edit of points, an
+      override and a hold rebuild no graph. The first envelope on a send of a track, and the end
+      of the last, do, because they change the track's chain.
+    - *Alignment.* The frame is that of the audio a plugin takes in, which is behind the playhead by
+      the delay of the devices before it (doc 09, "Delay compensation", 2). For devices the plugin's
+      own delay, which Tracktion takes off too, is added back.
+    - *Levels.* The plugin that applies volume and pan works out the exact gain at every point and
+      every 64 frames, and runs straight in between. Steps, and what an edit or a jump leaves over,
+      fade over 5 ms. Tracktion's sends read one level a block and are a block late, so on a track
+      with an automated send every send gets a gain plugin of LINA's before it, and Tracktion's
+      own stays at unity.
+    - *Parameters of devices.* `DeviceBinding::automate()` hands a device its envelopes. A
+      parameter takes its value at every point and, while its envelope moves, every 64 frames; a
+      stepped one keeps the value of the last point. Hosted plugins are in doc 15 ("Parameters and
+      automation", 6 to 9), LINA's own devices in item 13.
+    - *Overrides and holds.* The interface gives the engine two lists: the envelopes that are not
+      followed because of a change by hand (`setAutomationSuspended()`), and those whose parameters
+      stand at a given value because the session has taken the track over (`setAutomationHeld()`;
+      doc 05, "Session and arrangement on the same track", 6). An override wins over a hold. Setting
+      a project forgets both, and a render follows every envelope.
+    - *Limits.* With hundreds of automated parameters on one built-in device and a very long block,
+      the room for events can run out, and moves in the middle of that block are skipped.
 
 ## The interface (`lina_ui`, `lina_bridge`)
 
@@ -486,12 +534,16 @@ the help area, notices and questions, light and dark.
    gesture (a drag that becomes one undo step). Each change set goes to the engine first and
    then to the interface's models. If the engine throws, the notice says so and the edit
    stands.
+   - `projectChanged` carries the change set and its source: an edit, state or values taken over
+     from a plugin, an undo, a redo or a gesture given up, and the undo step it belongs to.
+   - Relative media paths start at the project's folder, for playback and for waveforms. Playback is
+     told the new folder after Save As (`setMediaBase()`).
 2. **Commands.** Every user action is registered once, with an identifier, a translated name, a
-   one-sentence description, shortcuts and an action. Menus, buttons, the command list and the
-   help area all read the registry. Shortcuts are dispatched through it; text fields keep the
-   keys they type and edit with. Commands pause while a question is open. A held key runs its
-   command once, unless the command is registered as repeating (doc 12, principle 5). Commands on
-   a selection go to the pane that has the keys, and some change their name with it.
+   one-sentence description, shortcuts and an action. Menus, buttons, the command list and the help
+   area all read the registry. Shortcuts are dispatched through it; text fields keep the keys they
+   type and edit with. Commands pause while a question or the export dialog is open. A held key
+   runs its command once, unless the command is registered as repeating (doc 12, principle 5).
+   Commands on a selection go to the pane that has the keys, and some change their name with it.
 3. **The engine through an interface.** The interface sees the engine only through `Playback`
    in `lina_bridge`, so tests replace it with a fake. Output goes to a sound device of the
    system. Only when none can be opened does the fallback run: the engine's own device driven
@@ -500,14 +552,19 @@ the help area, notices and questions, light and dark.
      and `isEditorOpen()`. `parameterFromText()` is called when the user types a value.
    - The application's 100 ms timer (doc 15, "Plugin state") also calls `Shell::pollEngine()`,
      which reads what plugins changed on their own, device problems, open editors, the
-     compensated delay and, while no mixer reads them every frame, the levels.
+     compensated delay and, while no mixer reads them every frame, the levels. It also reads the
+     parameters of devices that automation moves, for their text. During an export the timer does
+     nothing.
+   - `devicesMovedByAutomation()` and `takeTouchedParameters()` tell the document controller what
+     automation changed in plugins and what the user moved in their windows (doc 15).
 4. **Playhead.** The bridge reads the engine's playhead (engine bring-up, item 9) and converts
    the frame heard to ticks at the current tempo; the interface polls it once per frame, only
    while playing.
 5. **Losing the output.** While playing, the bridge stops the engine itself when the device
    reports a failure or has run no block for one second, and the interface shows one notice,
    "Playback stopped because …", per loss.
-6. **Leaving or saving during a drag** first ends the drag as it stands. Escape cancels it.
+6. **Leaving or saving during a drag** first ends the drag as it stands, and so does opening the
+   export dialog. Escape cancels it.
 7. **Preferences.** The application's own preferences (the metronome and the count-in length,
    doc 04) are an INI file, `preferences.ini`, in Qt's application configuration folder
    (`QStandardPaths::AppConfigLocation`), read at start and written on every change. The
@@ -536,6 +593,9 @@ mixer, the device chain and the device browser.
      rebuilds the bands of the tracks it touched. A change of zoom or track height rebuilds the
      tiles in sight. Banding keeps the number of tiles small when tracks are made small to see
      many of them.
+   - *Automation lanes:* one lane by 1024 pixels of time, for the lanes in sight. An edit, a change
+     of the selected points or an override rebuilds the lanes of the tracks it touches. A tile with
+     more than 512 points draws the span of the values in each pixel column instead of the points.
    - *Session:* one tile per track column. Slot states, progress and selection are in the overlay,
      so playing rebuilds no tile.
    - *Note editor:* 1024 pixels of time by all pitches, with the notes and their velocity bars. An
@@ -557,6 +617,8 @@ mixer, the device chain and the device browser.
 6. **Drags.** `DocumentController::replaceGesture` takes back what the open gesture applied and
    applies commands worked out afresh from the document as the gesture found it, on every pointer
    move, with one change set for both. A refused command leaves the last result that was accepted.
+   A drag of clips, notes, points or a control that needs an undo step does not start while another
+   gesture has one open.
 7. **Overlaps.** The model refuses overlaps; `placement.hpp` composes the commands that resolve
    them for the views' edits: `placeClips` and `placeNewClip` cut what a clip covers out of the
    other clips (doc 06, "Clips in the arrangement", 1), and `placeNotes` shortens or removes notes
@@ -577,8 +639,10 @@ mixer, the device chain and the device browser.
 11. **Selection.** `TrackSelection` holds the one selected track for both views, the mixer and the
     device chain (doc 12, "Layout", rule 3).
 12. **Controls.** Volume, pan, sends and device parameters are all shown by one QML control over
-    `ParameterControl`; `ControlEditor` turns drags, key steps and typed text into commands. A
-    drag is one gesture; a save or a question that ends the gesture ends the drag.
+    `ParameterControl`; `ControlEditor` turns drags, key steps and typed text into commands. A drag
+    is one gesture; a save or a question that ends the gesture ends the drag. `ControlEditor` asks
+    the `AutomationController` (item 15) for the value that is played, and takes a parameter over
+    when the value wanted is the stored one, so that there is nothing to change.
 13. **The device chain and browser.** `DeviceChainController` lists the selected track's devices,
     `DeviceBrowser` what can be added and what failed its scan. Kinds of devices plug in at two
     interfaces:
@@ -591,6 +655,34 @@ mixer, the device chain and the device browser.
     which the application implements with `PluginScanRunner` on a thread of its own (the threads
     table). It offers a scan for new and changed plugins, a retry of the failed ones and a full
     rescan, and shows how far a scan has got. A cancelled scan keeps what it has found.
+15. **Automation state.** `AutomationController` knows which parameters are automated or overridden
+    and what each is at the playhead. It compares the stored values before and after each change of
+    the document, and keeps with each undo step what that step overrode (adopted; doc 06,
+    "Automation", rule 4). It holds the envelopes of tracks that the session has taken over, which
+    it learns from the session state polled every frame (adopted; doc 05).
+16. **Rows and lanes.** Rows differ in height once lanes are shown. `ArrangementRows` is the one
+    place that works out where rows and lanes are; the timeline, hit-testing and the headers use
+    it. The headers of tracks and lanes are two list models of the rows in sight only
+    (`ArrangementHeaders`). `AutomationLanes`, owned by `ArrangementController`, holds which lanes
+    are shown, the selected points and the gestures on them. Points have no identity: a selected
+    point is known by its envelope, time and value, and is let go of when an edit takes it away.
+    The lanes cover the project's tracks only, not returns and the master (adopted; doc 06,
+    "Automation", rule 1).
+17. **Export.** `ExportController` holds the choices and runs the export (doc 06, "Export").
+    - The engine renders on the main thread only, so the event loop runs the export in slices of
+      about 10 ms, and of one block of 512 frames at least, whatever the output's block size. A
+      project that renders slowly can still make the interface stutter.
+    - `Playback::startExport()` stops playback, closes plugin windows and gives an `ExportSource`.
+      While it lives the transport shows as stopped, the meters get nothing, and a plugin catalog
+      that arrives waits.
+    - `ExportFile` in `lina_media` writes through JUCE's WAV and FLAC writers and LINA's file system
+      interface to `<name>.lina-partial` beside the target. The render stays in floating point up to
+      there; LINA's own dither, triangular noise from a function of frame and channel, comes before
+      rounding.
+    - Flushing the file and renaming it over the target run on a thread of their own, which the
+      controller looks after every 20 ms. Quitting waits for it.
+    - `DocumentController::keeps()` refuses targets the project uses. It compares file identities,
+      so links and other spellings are recognised.
 
 ## Start-up and shutdown
 

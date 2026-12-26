@@ -5,6 +5,7 @@
 #include "lina/format/file_system.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -26,6 +27,8 @@ public:
   void failCreating(std::string fragment) {
     failCreating_ = std::move(fragment);
   }
+  /// From now on writing to a file created before or after fails.
+  void failWriting() { *failWriting_ = true; }
   /// Creating files works again.
   void stopFailingCreation() { failCreating_.reset(); }
   /// From now on renaming onto a path that contains `fragment` fails.
@@ -61,6 +64,8 @@ private:
   Lock lockAnswer_{Lock::Real};
   std::optional<std::string> failCreating_;
   std::optional<std::string> failRenaming_;
+  /// Shared with the files handed out.
+  std::shared_ptr<bool> failWriting_{std::make_shared<bool>(false)};
   format::PosixFileSystem real_;
 };
 

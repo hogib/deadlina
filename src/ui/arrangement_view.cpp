@@ -2,6 +2,7 @@
 #include "lina/ui/arrangement_view.hpp"
 
 #include "lina/ui/arrangement_controller.hpp"
+#include "lina/ui/lane_tiles.hpp"
 #include "lina/ui/sg_nodes.hpp"
 #include "lina/ui/shell.hpp"
 #include "lina/ui/timeline.hpp"
@@ -31,6 +32,8 @@ constexpr double loopAlpha = 0.35;
 constexpr double crossSize = 24.0;
 /// Room around a clip's name, as in the tiles.
 constexpr double labelPadding = 4.0;
+/// How far from the pointer the place of a dragged point is written.
+constexpr double dragTextDistance = 12.0;
 /// The width of the playhead and start marker lines.
 constexpr double markerWidth = 2.0;
 
@@ -76,6 +79,16 @@ void ArrangementView::connectShell() {
       connect(arrangement, &ArrangementController::draggingChanged, this,
               [this] {
                 overlayCommit_ = true;
+                polish();
+              }),
+      connect(arrangement->lanes(), &AutomationLanes::lanesChanged, this,
+              &ArrangementView::invalidateAll),
+      connect(arrangement->lanes(), &AutomationLanes::selectionChanged, this,
+              &ArrangementView::pointSelectionChanged),
+      connect(shell_->automation(), &AutomationController::overridesChanged,
+              this,
+              [this] {
+                allLanesDirty_ = true;
                 polish();
               }),
       // A clip dragged here from the session: where it would go.
@@ -125,6 +138,11 @@ const TileContent *ArrangementView::tile(TileKey key) const {
   return found == tiles_.end() ? nullptr : &found->second.content;
 }
 
+const TileContent *ArrangementView::laneTile(const LaneTileKey &key) const {
+  const auto found = laneTiles_.find(key);
+  return found == laneTiles_.end() ? nullptr : &found->second.content;
+}
+
 double ArrangementView::playheadX() const {
   return shell_->arrangement()->scale().x(shell_->transport()->position());
 }
@@ -147,6 +165,8 @@ void ArrangementView::changed(const model::ChangeSet &changes) {
       // A track that comes or goes moves every row below it.
       if (change.kind == model::ChangeKind::Changed) {
         invalidateTrack(change.object.id);
+        // Lanes show the value of a parameter that is set.
+        dirtyLanes_.insert(change.object.id);
       } else {
         invalidateAll();
       }
@@ -159,6 +179,10 @@ void ArrangementView::changed(const model::ChangeSet &changes) {
           invalidateTrack(parent.id);
         }
       }
+      break;
+    case model::ObjectKind::Envelope:
+    case model::ObjectKind::Device:
+      dirtyLanes_.insert(change.parent.id);
       break;
     case model::ObjectKind::Media:
       invalidateAll();
@@ -199,6 +223,26 @@ void ArrangementView::selectionChanged() {
     }
   }
   shownSelection_ = now;
+  polish();
+}
+
+void ArrangementView::pointSelectionChanged() {
+  const AutomationLanes::Selection &now =
+      shell_->arrangement()->lanes()->selection();
+  const model::Project &project = shell_->document()->project();
+  const auto invalidate = [&](const AutomationLanes::Selection &from,
+                              const AutomationLanes::Selection &other) {
+    for (const auto &[id, points] : from) {
+      const auto same = other.find(id);
+      const model::Track *track = model::findEnvelope(project, id).track;
+      if (track != nullptr && (same == other.end() || same->second != points)) {
+        dirtyLanes_.insert(track->id.value);
+      }
+    }
+  };
+  invalidate(shownPoints_, now);
+  invalidate(now, shownPoints_);
+  shownPoints_ = now;
   polish();
 }
 
@@ -243,6 +287,7 @@ void ArrangementView::updatePolish() {
     allDirty_ = true;
   }
   buildTiles();
+  buildLaneTiles();
   if (viewDirty_) {
     buildBackground();
     buildRuler();
@@ -250,6 +295,7 @@ void ArrangementView::updatePolish() {
   }
   buildOverlay();
   buildPinned();
+  buildDragText();
   // Every label a scene graph made anew would fill again.
   std::vector<const std::vector<Label> *> shown;
   shown.reserve(tiles_.size() + 2);
@@ -273,6 +319,7 @@ void ArrangementView::buildTiles() {
   }
   const bool rebuildAll = allDirty_;
   if (allDirty_) {
+    allLanesDirty_ = true;
     builtPixelsPerTick_ = ppt;
     builtRowHeight_ = arrangement.trackHeight();
     allDirty_ = false;
@@ -291,10 +338,7 @@ void ArrangementView::buildTiles() {
   // them built.
   const auto [firstRow, lastRow] = arrangement.visibleRows();
   const double scrolled = arrangement.scale().left() * ppt;
-  const auto firstColumn =
-      static_cast<std::int64_t>(std::floor(scrolled / tileWidth)) - 1;
-  const auto lastColumn = static_cast<std::int64_t>(
-      std::floor((scrolled + width()) / tileWidth) + 1);
+  const auto [firstColumn, lastColumn] = wantedColumns();
   const int rowFrom = std::max(firstRow - 1, 0);
   const int rowTo =
       std::min(lastRow + 1, static_cast<int>(project.tracks.size()));
@@ -302,19 +346,25 @@ void ArrangementView::buildTiles() {
   std::set<TileKey> wanted;
   const TileInput input = tileInput();
   const std::span<const model::Track> tracks(project.tracks);
+  const ArrangementRows rows = arrangement.rows();
+  std::vector<double> tops;
   for (int band = rowFrom / perBand; band * perBand < rowTo; ++band) {
     const int bandRow = band * perBand;
     const auto first = static_cast<std::size_t>(bandRow);
     const std::size_t count =
         std::min(static_cast<std::size_t>(perBand), tracks.size() - first);
-    for (std::int64_t column = std::max<std::int64_t>(firstColumn, 0);
-         column <= lastColumn; ++column) {
+    tops.clear();
+    for (std::size_t row = 0; row < count; ++row) {
+      tops.push_back(rows.top(bandRow + static_cast<int>(row)) -
+                     rows.top(bandRow));
+    }
+    for (std::int64_t column = firstColumn; column <= lastColumn; ++column) {
       const TileKey key{.band = band, .column = column};
       wanted.insert(key);
       auto [found, made] = tiles_.try_emplace(key);
       Tile &tile = found->second;
       if (made || rebuildAll || dirtyBands.contains(band)) {
-        buildArrangementTile(input, tracks.subspan(first, count), column,
+        buildArrangementTile(input, tracks.subspan(first, count), tops, column,
                              tile.content);
         text_.prepare(tile.content.labels);
         tile.commit = true;
@@ -324,7 +374,23 @@ void ArrangementView::buildTiles() {
                      arrangement.rowTop(bandRow) + arrangement.rulerHeight()};
     }
   }
-  for (auto tile = tiles_.begin(); tile != tiles_.end();) {
+  keepOnly(tiles_, wanted);
+}
+
+std::pair<std::int64_t, std::int64_t> ArrangementView::wantedColumns() const {
+  const TimeScale &scale = shell_->arrangement()->scale();
+  const double scrolled = scale.left() * scale.pixelsPerTick();
+  const auto first =
+      static_cast<std::int64_t>(std::floor(scrolled / tileWidth)) - 1;
+  const auto last = static_cast<std::int64_t>(
+      std::floor((scrolled + width()) / tileWidth) + 1);
+  return {std::max<std::int64_t>(first, 0), last};
+}
+
+template <class Key>
+void ArrangementView::keepOnly(std::map<Key, Tile> &tiles,
+                               const std::set<Key> &wanted) {
+  for (auto tile = tiles.begin(); tile != tiles.end();) {
     if (wanted.contains(tile->first)) {
       ++tile;
       continue;
@@ -333,8 +399,59 @@ void ArrangementView::buildTiles() {
       doomed_.push_back(tile->second.node);
       doomed_.push_back(tile->second.labelNode);
     }
-    tile = tiles_.erase(tile);
+    tile = tiles.erase(tile);
   }
+}
+
+void ArrangementView::buildLaneTiles() {
+  const ArrangementController &arrangement = *shell_->arrangement();
+  const AutomationLanes &lanes = *arrangement.lanes();
+  const auto &tracks = shell_->document()->project().tracks;
+  const Appearance &look = *shell_->appearance();
+  const LanePalette palette{
+      .curve = look.accent(),
+      .selected = look.focus(),
+      .faint = look.mutedText(),
+      .stored = look.text(),
+  };
+  const ArrangementRows rows = arrangement.rows();
+  const double scrolled =
+      arrangement.scale().left() * arrangement.scale().pixelsPerTick();
+  const auto [firstColumn, lastColumn] = wantedColumns();
+  const auto [firstRow, lastRow] = arrangement.visibleRows();
+  std::set<LaneTileKey> wanted;
+  for (int row = firstRow; row < lastRow; ++row) {
+    const model::TrackId track = tracks.at(static_cast<std::size_t>(row)).id;
+    const bool dirty = allLanesDirty_ || dirtyLanes_.contains(track.value);
+    for (int lane = 0; lane < lanes.laneCount(track); ++lane) {
+      const double top = rows.laneTop(row, lane) - arrangement.scrollY();
+      if (top + rows.laneHeight() <= 0.0 || top >= height()) {
+        continue;
+      }
+      LaneInput input = lanes.input(track, lane, rows.laneHeight());
+      input.palette = palette;
+      for (std::int64_t column = firstColumn; column <= lastColumn; ++column) {
+        const LaneTileKey key{
+            .track = track.value,
+            .lane = lane,
+            .column = column,
+        };
+        wanted.insert(key);
+        auto [found, made] = laneTiles_.try_emplace(key);
+        Tile &tile = found->second;
+        if (made || dirty) {
+          buildLaneTile(input, column, tile.content);
+          tile.commit = true;
+          ++tilesBuilt_;
+        }
+        tile.origin = {(static_cast<double>(column) * tileWidth) - scrolled,
+                       top + arrangement.rulerHeight()};
+      }
+    }
+  }
+  allLanesDirty_ = false;
+  dirtyLanes_.clear();
+  keepOnly(laneTiles_, wanted);
 }
 
 void ArrangementView::buildBackground() {
@@ -344,10 +461,15 @@ void ArrangementView::buildBackground() {
   background_.clear();
   const double top = arrangement.rulerHeight();
   const auto [firstRow, lastRow] = arrangement.visibleRows();
+  const ArrangementRows rows = arrangement.rows();
   for (int row = firstRow; row < lastRow; ++row) {
     background_.rect({0.0, top + arrangement.rowTop(row), width(),
                       arrangement.trackHeight()},
                      Rgba::from(row % 2 == 0 ? look.surface() : look.raised()));
+    const double lanes = rows.top(row + 1) - rows.top(row) - rows.trackHeight();
+    background_.rect({0.0, top + arrangement.rowTop(row) + rows.trackHeight(),
+                      width(), lanes},
+                     Rgba::from(look.window()));
   }
   const double lanesBottom = std::min(
       height(), top + arrangement.contentHeight() - arrangement.scrollY());
@@ -361,8 +483,15 @@ void ArrangementView::buildBackground() {
                      line.bar ? bar : beat);
   }
   for (int row = firstRow; row < lastRow; ++row) {
-    background_.rect(
-        {0.0, top + arrangement.rowTop(row + 1) - 1.0, width(), 1.0}, bar);
+    const double under = top + arrangement.rowTop(row) + rows.trackHeight();
+    const double bottom = top + arrangement.rowTop(row + 1);
+    const auto lanes = std::lround((bottom - under) / rows.laneHeight());
+    for (long lane = 0; lane < lanes; ++lane) {
+      const double laneTop =
+          under + (static_cast<double>(lane) * rows.laneHeight());
+      background_.rect({0.0, laneTop - 1.0, width(), 1.0}, beat);
+    }
+    background_.rect({0.0, bottom - 1.0, width(), 1.0}, bar);
   }
   backgroundCommit_ = true;
 }
@@ -483,7 +612,66 @@ void ArrangementView::buildPinned() {
   text_.prepare(pinnedLabels_);
 }
 
+void ArrangementView::buildDragText() {
+  const ArrangementController &arrangement = *shell_->arrangement();
+  const QString text = arrangement.lanes()->dragText();
+  if (text.isEmpty()) {
+    return;
+  }
+  // Above the pointer to its right, and always inside the view.
+  const Appearance &look = *shell_->appearance();
+  const QSizeF size(QFontMetricsF(text_.font()).horizontalAdvance(text) +
+                        (2 * labelPadding),
+                    text_.lineHeight() + (2 * labelPadding));
+  const QPointF pointer = arrangement.lanes()->dragPoint() +
+                          QPointF(0.0, arrangement.rulerHeight());
+  const QPointF at(std::clamp(pointer.x() + dragTextDistance, 0.0,
+                              std::max(width() - size.width(), 0.0)),
+                   std::clamp(pointer.y() - dragTextDistance - size.height(),
+                              arrangement.rulerHeight(),
+                              std::max(height() - size.height(),
+                                       arrangement.rulerHeight())));
+  pinned_.rect({at, size}, Rgba::from(look.raised()));
+  pinned_.frame({at, size}, 1.0, Rgba::from(look.divider()));
+  pinnedLabels_.push_back({
+      .position = at + QPointF(labelPadding, labelPadding),
+      .text = text,
+      .colour = look.text(),
+  });
+  text_.prepare(pinnedLabels_);
+}
+
 // --- Synchronisation, main thread blocked ---
+
+void ArrangementView::synchronise(Tile &tile, ViewNodes &nodes) {
+  if (tile.node == nullptr) {
+    auto node = std::make_unique<QSGTransformNode>();
+    auto geometry = makeMeshNode();
+    tile.geometry = geometry.get();
+    node->appendChildNode(geometry.release());
+    tile.node = node.get();
+    nodes.content->appendChildNode(node.release());
+    // Labels go above every tile's body, so that a name running on past
+    // its tile's edge is not covered by the next tile.
+    auto labels = std::make_unique<QSGTransformNode>();
+    tile.text = window()->createTextNode();
+    labels->appendChildNode(tile.text);
+    tile.labelNode = labels.get();
+    nodes.labels->appendChildNode(labels.release());
+  }
+  if (tile.commit) {
+    tile.content.mesh.commit(*tile.geometry);
+    text_.fill(*tile.text, tile.content.labels);
+    tile.commit = false;
+  }
+  QMatrix4x4 matrix;
+  matrix.translate(static_cast<float>(tile.origin.x()),
+                   static_cast<float>(tile.origin.y()));
+  if (tile.node->matrix() != matrix) {
+    tile.node->setMatrix(matrix);
+    tile.labelNode->setMatrix(matrix);
+  }
+}
 
 QSGNode *ArrangementView::updatePaintNode(QSGNode *old,
                                           UpdatePaintNodeData * /*data*/) {
@@ -494,10 +682,14 @@ QSGNode *ArrangementView::updatePaintNode(QSGNode *old,
   if (root == nullptr) {
     root = makeViewNodes(*window()).release();
     // A new scene graph: every tile's nodes are to be made.
-    for (auto &[key, tile] : tiles_) {
-      tile.node = nullptr;
-      tile.commit = true;
-    }
+    const auto forget = [](auto &tiles) {
+      for (auto &[key, tile] : tiles) {
+        tile.node = nullptr;
+        tile.commit = true;
+      }
+    };
+    forget(tiles_);
+    forget(laneTiles_);
     doomed_.clear();
     backgroundCommit_ = true;
     overlayCommit_ = true;
@@ -511,33 +703,10 @@ QSGNode *ArrangementView::updatePaintNode(QSGNode *old,
               QRectF(0.0, arrangement.rulerHeight(), width(),
                      std::max(height() - arrangement.rulerHeight(), 0.0)));
   for (auto &[key, tile] : tiles_) {
-    if (tile.node == nullptr) {
-      auto node = std::make_unique<QSGTransformNode>();
-      auto geometry = makeMeshNode();
-      tile.geometry = geometry.get();
-      node->appendChildNode(geometry.release());
-      tile.node = node.get();
-      root->content->appendChildNode(node.release());
-      // Labels go above every tile's body, so that a name running on past
-      // its tile's edge is not covered by the next tile.
-      auto labels = std::make_unique<QSGTransformNode>();
-      tile.text = window()->createTextNode();
-      labels->appendChildNode(tile.text);
-      tile.labelNode = labels.get();
-      root->labels->appendChildNode(labels.release());
-    }
-    if (tile.commit) {
-      tile.content.mesh.commit(*tile.geometry);
-      text_.fill(*tile.text, tile.content.labels);
-      tile.commit = false;
-    }
-    QMatrix4x4 matrix;
-    matrix.translate(static_cast<float>(tile.origin.x()),
-                     static_cast<float>(tile.origin.y()));
-    if (tile.node->matrix() != matrix) {
-      tile.node->setMatrix(matrix);
-      tile.labelNode->setMatrix(matrix);
-    }
+    synchronise(tile, *root);
+  }
+  for (auto &[key, tile] : laneTiles_) {
+    synchronise(tile, *root);
   }
   const bool backgroundCommitted = backgroundCommit_;
   if (backgroundCommit_) {

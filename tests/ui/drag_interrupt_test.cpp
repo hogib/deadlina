@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Drags of clips and notes with something else coming between: a save, a
-// question that is cancelled, undo, Delete or another selection, before the
-// first move and after it. The pointer goes on, is released, and an arrow key
-// follows, as they do when a hand is on each.
+// Drags of clips, notes and automation points with something else coming
+// between: a save, a question that is cancelled, undo, Delete or another
+// selection, before the first move and after it. The pointer goes on, is
+// released, and an arrow key follows, as they do when a hand is on each.
 #include <catch2/catch_test_macros.hpp>
 
 #include "lina/model/command.hpp"
@@ -97,7 +97,17 @@ struct Rig {
       return std::ranges::contains(shell.editor()->notes(), id,
                                    &model::Note::id);
     };
-    return std::ranges::all_of(shell.arrangement()->selection(), clipThere) &&
+    const auto pointsThere = [&](const auto &chosen) {
+      const auto *envelope =
+          model::findEnvelope(project(), chosen.first).envelope;
+      return envelope != nullptr &&
+             std::ranges::all_of(chosen.second, [&](const auto &point) {
+               return std::ranges::contains(envelope->points, point);
+             });
+    };
+    return std::ranges::all_of(shell.arrangement()->lanes()->selection(),
+                               pointsThere) &&
+           std::ranges::all_of(shell.arrangement()->selection(), clipThere) &&
            std::ranges::all_of(shell.session()->selection(), slotThere) &&
            std::ranges::all_of(shell.editor()->selection(), noteThere);
   }
@@ -178,13 +188,66 @@ void play(Rig &rig, const Hands<Controller> &hands, const DragCase &drag,
   CHECK(rig.selectionsAreThere());
 }
 
-/// Every drag with every interruption at both moments, each on a project of
-/// its own.
+/// One drag that comes to its first move while somebody else's gesture is
+/// under way, begun before the press or after it. The drag has no step of its
+/// own then, and leaves the other one alone.
+template <typename Controller>
+void playDuring(Rig &rig, const Hands<Controller> &hands, const DragCase &drag,
+                bool pressedBefore) {
+  Controller &controller = *hands.controller;
+  const auto press = [&] { controller.press(drag.from, drag.modifiers, 1); };
+  if (pressedBefore) {
+    press();
+  }
+  REQUIRE(rig.document.beginGesture("Other"));
+  REQUIRE(rig.document.applyInGesture(model::SetTrackProperty{
+      .track = rig.track(1).id,
+      .property = model::VolumeValue{-3.0},
+  }));
+  const model::Project kept = rig.project();
+  if (!pressedBefore) {
+    press();
+  }
+  moveOn(hands, drag, false);
+  CHECK(controller.dragging() == drag.band);
+  moveOn(hands, drag, true);
+  CHECK(rig.project() == kept);
+  controller.release(drag.second, drag.modifiers);
+  CHECK(!controller.dragging());
+  CHECK(rig.project() == kept);
+  CHECK(rig.selectionsAreThere());
+  REQUIRE(rig.document.inGesture());
+  rig.document.endGesture();
+  CHECK(rig.project() == kept);
+  CHECK(rig.document.undoText() == "Undo Other");
+  // The next drag is one like any other.
+  press();
+  REQUIRE(controller.dragging());
+  moveOn(hands, drag, false);
+  CHECK(rig.document.inGesture() == !drag.band);
+  moveOn(hands, drag, true);
+  controller.release(drag.second, drag.modifiers);
+  CHECK(!controller.dragging());
+  CHECK(!rig.document.inGesture());
+  CHECK((rig.project() == kept) == drag.band);
+}
+
+/// Every drag with every interruption at both moments, and during another
+/// gesture, each on a project of its own.
 template <typename Controller>
 void playAll(const std::vector<DragCase> &drags,
              const std::function<void(Rig &, bool band)> &fill,
              const std::function<Hands<Controller>(Rig &)> &handsFor) {
   for (const DragCase &drag : drags) {
+    for (const bool pressedBefore : {false, true}) {
+      DYNAMIC_SECTION(
+          drag.name << (pressedBefore ? ", pressed before" : ", pressed during")
+                    << " another gesture") {
+        Rig rig;
+        fill(rig, drag.band);
+        playDuring(rig, handsFor(rig), drag, pressedBefore);
+      }
+    }
     for (const Interruption &each : interruptions()) {
       for (const bool started : {false, true}) {
         DYNAMIC_SECTION(drag.name << ", " << each.name
@@ -274,6 +337,68 @@ TEST_CASE("a drag of clips in the arrangement ends with its gesture or its "
                   // The views ask while they draw.
                   static_cast<void>(arrangement.sessionHint());
                 },
+            .arrow = [&arrangement] { arrangement.nudge(1); },
+        };
+      });
+}
+
+TEST_CASE("a drag of automation points ends with its gesture or its point",
+          "[ui][interrupt][automation]") {
+  // The volume lane under the first track, from 56 to 112: the point at beat
+  // 2 is grabbed.
+  using Controller = ui::ArrangementController;
+  const double top = 56.0;
+  const ui::LaneScale scale(
+      {
+          .target = model::MixerTarget{model::MixerParameter::Volume},
+          .name = {},
+          .low = model::silenceDb,
+          .high = model::maxVolumeDb,
+          .choices = {},
+      },
+      56.0);
+  const double y = top + scale.y(-10.0);
+  playAll<Controller>(
+      {
+          {
+              .name = "move",
+              .from = {48, y},
+              .first = {96, y},
+              .second = {120, y - 12},
+          },
+          {
+              .name = "copy",
+              .from = {48, y},
+              .first = {96, y},
+              .second = {120, y - 12},
+              .modifiers = ctrl,
+          },
+          {
+              .name = "band",
+              .from = {400, top + 50},
+              .first = {200, top + 30},
+              .second = {20, top + 2},
+              .modifiers = ctrl,
+              .band = true,
+          },
+      },
+      [](Rig &rig, bool band) {
+        rig.shell.arrangement()->lanes()->toggle(0);
+        model::Envelope envelope;
+        envelope.target = model::MixerTarget{model::MixerParameter::Volume};
+        envelope.points = {{.time = beat(2), .value = -10.0}};
+        REQUIRE(rig.document.perform(
+            "envelope", model::AddEnvelope{.track = rig.track(0).id,
+                                           .envelope = envelope}));
+        if (band) {
+          rig.shell.arrangement()->lanes()->selectAll();
+        }
+      },
+      [](Rig &rig) {
+        auto &arrangement = *rig.shell.arrangement();
+        return Hands<Controller>{
+            .controller = &arrangement,
+            .across = {},
             .arrow = [&arrangement] { arrangement.nudge(1); },
         };
       });

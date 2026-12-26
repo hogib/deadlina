@@ -19,6 +19,7 @@ namespace lina::engine::testing {
 /// The test plugins' bundles, as tests/engine/plugins/CMakeLists.txt lays
 /// them out.
 inline constexpr std::string_view vst3Gain = "lina-test-gain.vst3";
+inline constexpr std::string_view vst3Late = "lina-test-late.vst3";
 inline constexpr std::string_view vst3Crash = "lina-test-crash.vst3";
 inline constexpr std::string_view lv2Test = "lina-test.lv2";
 inline constexpr std::string_view lv2Crash = "lina-test-crash.lv2";

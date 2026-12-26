@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 
 namespace lina::ui {
 
@@ -150,14 +151,13 @@ void appendTrack(const TileInput &input, const model::Track &track,
 
 void buildArrangementTile(const TileInput &input,
                           std::span<const model::Track> tracks,
-                          std::int64_t column, TileContent &out) {
+                          std::span<const double> tops, std::int64_t column,
+                          TileContent &out) {
   out.mesh.clear();
   out.labels.clear();
   out.clips = 0;
-  double top = 0.0;
-  for (const model::Track &track : tracks) {
+  for (const auto &[track, top] : std::views::zip(tracks, tops)) {
     appendTrack(input, track, column, top, out);
-    top += input.rowHeight;
   }
 }
 

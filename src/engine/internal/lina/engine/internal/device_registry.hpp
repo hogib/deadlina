@@ -13,6 +13,8 @@
 #ifndef LINA_ENGINE_INTERNAL_DEVICE_REGISTRY_HPP
 #define LINA_ENGINE_INTERNAL_DEVICE_REGISTRY_HPP
 
+#include "lina/engine/internal/automation.hpp"
+#include "lina/engine/internal/live_control.hpp"
 #include "lina/model/track.hpp"
 
 #include <tracktion_engine/tracktion_engine.h>
@@ -46,6 +48,18 @@ public:
   /// default; a parameter the plugin does not know is ignored.
   virtual void apply(tracktion::Plugin &plugin,
                      const model::Device &device) const = 0;
+
+  /// Which of the device's parameters follow an envelope from now on, and
+  /// how (docs/design/06, "Automation"); none when the list is empty. Called
+  /// after apply(), whenever that changes; the plugin then sets those
+  /// parameters itself on the audio thread, and a parameter no longer listed
+  /// goes back to the value apply() gave last. `live`
+  /// says when a count-in holds the music still. A parameter the plugin does
+  /// not have is ignored.
+  virtual void automate([[maybe_unused]] tracktion::Plugin &plugin,
+                        [[maybe_unused]] model::DeviceId device,
+                        [[maybe_unused]] const DeviceAutomation &automation,
+                        [[maybe_unused]] const LiveControl &live) const {}
 
   /// The plugin made for `device` is about to leave the edit, or the edit
   /// is about to go. Whatever the binding keeps for it is let go here.

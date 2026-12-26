@@ -244,6 +244,16 @@ bool SessionController::suspended(int track) const {
          state_.tracks.at(static_cast<std::size_t>(track)).suspended;
 }
 
+std::set<model::TrackId> SessionController::suspendedTracks() const {
+  std::set<model::TrackId> tracks;
+  for (const bridge::TrackSessionView &track : state_.tracks) {
+    if (track.suspended) {
+      tracks.insert(track.track);
+    }
+  }
+  return tracks;
+}
+
 void SessionController::poll() {
   bridge::SessionView now = playback_->session(project());
   if (now == state_) {
@@ -593,10 +603,22 @@ void SessionController::move(QPointF point, Qt::KeyboardModifiers modifiers) {
     if (QLineF(drag.from, point).length() < dragThreshold) {
       return;
     }
-    drag.started = true;
-    document_->beginGesture(drag.copy ? tr("Copy Clips") : tr("Move Clips"));
+    if (!startDrag(drag)) {
+      return;
+    }
   }
   dragTo(drag, point);
+}
+
+bool SessionController::startDrag(Drag &drag) {
+  drag.started =
+      document_->beginGesture(drag.copy ? tr("Copy Clips") : tr("Move Clips"));
+  if (drag.started) {
+    return true;
+  }
+  drag_.reset();
+  Q_EMIT draggingChanged();
+  return false;
 }
 
 QRectF SessionController::bandOf(const Drag &drag) const {
@@ -756,9 +778,8 @@ void SessionController::dragToArrangement(
     return;
   }
   // Not a band, so the drag began on a clip.
-  if (!drag.started) {
-    drag.started = true;
-    document_->beginGesture(tr("Move Clips"));
+  if (!drag.started && !startDrag(drag)) {
+    return;
   }
   drag.outside = target;
   if (!target) {

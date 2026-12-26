@@ -124,7 +124,8 @@ std::optional<dsp::EventBody> deviceEvent(const juce::MidiMessage &message)
 BuiltInPlugin::Running::Running(const dsp::DeviceType &type,
                                 const dsp::DeviceRunner::Setup &setup)
     : runner(type, setup), sampleRate(setup.sampleRate),
-      handed(setup.values.begin(), setup.values.end()) {}
+      given(setup.values.begin(), setup.values.end()),
+      wanted(setup.values.size()) {}
 
 BuiltInPlugin::BuiltInPlugin(const te::PluginCreationInfo &info)
     : Plugin(info) {}
@@ -139,6 +140,8 @@ void BuiltInPlugin::attach(const dsp::DeviceType &type,
                            const Surroundings &surroundings) {
   type_ = &type;
   surroundings_ = surroundings;
+  played_ =
+      std::vector<std::atomic<double>>(type.description().parameters.size());
 }
 
 void BuiltInPlugin::store(Stored stored) {
@@ -185,18 +188,90 @@ void BuiltInPlugin::publish() {
       std::make_shared<Snapshot>(stored_.values, content_, playable()));
 }
 
-bool BuiltInPlugin::automate(std::size_t parameter, std::size_t frame,
-                             double value) [[clang::nonblocking]] {
-  Running *running = running_.take();
-  // The last places are for the document's own changes (adopt()).
-  const bool taken =
-      running != nullptr && running->runner.room() > running->handed.size() &&
-      running->runner.add({
+bool BuiltInPlugin::follows(const BuiltInAutomation *automation,
+                            std::size_t parameter) {
+  return automation != nullptr &&
+         std::ranges::contains(automation->parameters, parameter);
+}
+
+void BuiltInPlugin::setAutomation(
+    std::shared_ptr<const BuiltInAutomation> automation) {
+  const auto before = automation_.latest();
+  for (std::size_t index = 0; index < played_.size(); ++index) {
+    if (!follows(before.get(), index)) {
+      played_.at(index).store(stored_.values.at(index),
+                              std::memory_order_relaxed);
+    }
+  }
+  automation_.publish(std::move(automation));
+}
+
+double BuiltInPlugin::value(std::size_t parameter) const {
+  return follows(automation_.latest().get(), parameter)
+             ? played_.at(parameter).load(std::memory_order_relaxed)
+             : stored_.values.at(parameter);
+}
+
+void BuiltInPlugin::automate(Running &running, std::size_t parameter,
+                             std::size_t frame, double value)
+    [[clang::nonblocking]] {
+  double &given = running.given.at(parameter);
+  if (value != given &&
+      running.runner.add({
           .frame = frame,
           .body = dsp::ParameterChange{.parameter = parameter, .value = value},
-      });
-  running_.release();
-  return taken;
+      })) {
+    given = value;
+  }
+  // Also where the device has the value already: the main thread may have put
+  // another one there, and a new Running starts from the stored values.
+  played_.at(parameter).store(given, std::memory_order_relaxed);
+}
+
+void BuiltInPlugin::moveParameters(Running &running,
+                                   const BuiltInAutomation *automation,
+                                   const te::PluginRenderContext &context)
+    [[clang::nonblocking]] {
+  std::ranges::copy(running.current->values, running.wanted.begin());
+  const bool held = surroundings_.live->held();
+  std::int64_t start = 0;
+  if (automation != nullptr) {
+    // The frame of the audio the device takes in: the engine has taken the
+    // device's own delay off.
+    start =
+        held ? automation->time.frame(surroundings_.live->runStartTick())
+             : te::toSamples(context.editTime.getStart(), running.sampleRate) +
+                   static_cast<std::int64_t>(running.runner.latencyFrames());
+    for (const auto &[parameter, curve] :
+         std::views::zip(automation->parameters, automation->curves)) {
+      running.wanted.at(parameter) = heldValue(curve, start);
+    }
+  }
+  // Always finds room: it is the first to ask, and there is a place for
+  // every parameter.
+  for (std::size_t index = 0; index < running.wanted.size(); ++index) {
+    automate(running, index, 0, running.wanted.at(index));
+  }
+  if (automation == nullptr || held || !context.isPlaying) {
+    return;
+  }
+  // Notes go before automation where there is not room for both.
+  const std::size_t notes =
+      context.bufferForMidiMessages == nullptr
+          ? 0
+          : static_cast<std::size_t>(context.bufferForMidiMessages->size()) + 1;
+  const std::int64_t end = start + context.bufferNumSamples;
+  for (std::int64_t from = partEnd(automation->curves, start, end); from < end;
+       from = partEnd(automation->curves, from, end)) {
+    for (const auto &[parameter, curve] :
+         std::views::zip(automation->parameters, automation->curves)) {
+      if (running.runner.room() <= notes) {
+        return;
+      }
+      automate(running, parameter, static_cast<std::size_t>(from - start),
+               heldValue(curve, from));
+    }
+  }
 }
 
 juce::String BuiltInPlugin::getName() const { return getPluginName(); }
@@ -240,6 +315,7 @@ void BuiltInPlugin::initialise(const te::PluginInitialisationInfo &info) {
 void BuiltInPlugin::deinitialise() {
   running_.publish(nullptr);
   snapshots_.retire();
+  automation_.retire();
 }
 
 void BuiltInPlugin::adopt(Running &running, Snapshot &newest)
@@ -254,19 +330,6 @@ void BuiltInPlugin::adopt(Running &running, Snapshot &newest)
     running.before = running.current;
   }
   running.current = &newest;
-  std::size_t index = 0;
-  for (const auto &[value, handed] :
-       std::views::zip(newest.values, running.handed)) {
-    if (value != handed) {
-      // There is always room: nothing else is given the last places.
-      std::ignore = running.runner.add({
-          .frame = 0,
-          .body = dsp::ParameterChange{.parameter = index, .value = value},
-      });
-      handed = value;
-    }
-    ++index;
-  }
 }
 
 void BuiltInPlugin::handNotes(Running &running,
@@ -307,9 +370,14 @@ void BuiltInPlugin::applyToBuffer(const te::PluginRenderContext &context)
     return;
   }
   Running *running = running_.take();
+  // Before the stored values: the main thread hands those over first, so a
+  // parameter that has just lost its envelope is never at an older one.
+  const BuiltInAutomation *automation = automation_.take();
   Snapshot *newest = snapshots_.take();
   if (running != nullptr && newest != nullptr) {
     adopt(*running, *newest);
+    // Before the notes: one on the frame of a move is played with it.
+    moveParameters(*running, automation, context);
     if (isSynth()) {
       handNotes(*running, context);
     }
@@ -346,6 +414,7 @@ void BuiltInPlugin::applyToBuffer(const te::PluginRenderContext &context)
     snapshots_.hold(running->current, running->before);
   }
   snapshots_.release();
+  automation_.release();
   running_.release();
 }
 
@@ -379,6 +448,35 @@ void BuiltInDevices::Binding::apply(te::Plugin &plugin,
                            });
   }
   owner_->apply(builtIn, device);
+}
+
+void BuiltInDevices::Binding::automate(
+    te::Plugin &plugin, [[maybe_unused]] model::DeviceId device,
+    const DeviceAutomation &automation,
+    [[maybe_unused]] const LiveControl &live) const {
+  std::vector<std::size_t> parameters;
+  std::vector<AutomationCurve> curves;
+  const dsp::DeviceDescription &description = type_->description();
+  for (const DeviceAutomation::Parameter &each : automation.parameters) {
+    // An envelope of a parameter that this version does not know, or does
+    // not let automation move, plays nothing.
+    const auto index = description.indexOf(each.id);
+    if (!index) {
+      continue;
+    }
+    const dsp::ParameterInfo &info =
+        description.parameters.subspan(*index).front();
+    if (info.automatable) {
+      parameters.push_back(*index);
+      curves.push_back(AutomationCurve::fromPoints(each.points, automation.time,
+                                                   info.steps > 0));
+    }
+  }
+  dynamic_cast<BuiltInPlugin &>(plugin).setAutomation(
+      parameters.empty()
+          ? nullptr
+          : std::make_shared<const BuiltInAutomation>(
+                automation.time, std::move(parameters), std::move(curves)));
 }
 
 void BuiltInDevices::Binding::release([[maybe_unused]] te::Plugin &plugin,
@@ -454,12 +552,13 @@ BuiltInDevices::parameters(model::DeviceId device) const {
   std::vector<DeviceParameter> result;
   for (const dsp::ParameterInfo &parameter :
        plugin.type()->description().parameters) {
-    const double value = plugin.stored().values.at(result.size());
+    const double value = plugin.value(result.size());
     result.push_back({
         .id = std::string(parameter.id),
         .name = std::string(parameter.name),
         .label = std::string(dsp::unitText(parameter.unit)),
         .value = value,
+        .restValue = plugin.stored().values.at(result.size()),
         .defaultValue = parameter.toNormalised(parameter.defaultValue),
         .text = dsp::valueText(parameter, parameter.toReal(value)),
         .steps = parameter.steps,

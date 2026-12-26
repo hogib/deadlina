@@ -236,6 +236,21 @@ TEST_CASE("a device that starts bypassed is silent work, and takes the "
       playing.is(2'000 + testDelayFrames + fade, 6'000, 0.5F, testDelayFrames));
 }
 
+TEST_CASE("a device starts from what is moved on its first frame, without a "
+          "ramp",
+          "[dsp][runner]") {
+  const auto firstPlayed = [](std::size_t frame) {
+    Playing playing(testDelay(), {1.0});
+    CHECK(playing.runner.add(
+        {.frame = frame,
+         .body = ParameterChange{.parameter = 0, .value = 0.5}}));
+    playing.play(1'000, false);
+    return playing.is(testDelayFrames, 1'000, 0.5F, testDelayFrames);
+  };
+  CHECK(firstPlayed(0));
+  CHECK(!firstPlayed(1));
+}
+
 TEST_CASE("events are taken in any order, up to the room there is",
           "[dsp][runner]") {
   const std::vector<double> values{1.0};

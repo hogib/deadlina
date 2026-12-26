@@ -151,7 +151,7 @@ ShellTestCase {
         keyClick(Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier);
         tryVerify(() => headers.visible);
         compare(headers.count, 2);
-        tryVerify(() => headers.itemAtIndex(1) !== null);
-        compare(headers.itemAtIndex(1).Accessible.name, "MIDI 1, MIDI track");
+        tryVerify(() => findChild(headers, "trackHeader1") !== null);
+        compare(findChild(headers, "trackHeader1").Accessible.name, "MIDI 1, MIDI track");
     }
 }

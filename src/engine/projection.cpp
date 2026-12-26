@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/engine/internal/projection.hpp"
 
+#include "lina/dsp/levels.hpp"
 #include "lina/engine/internal/built_in_devices.hpp"
 #include "lina/engine/internal/hosted_plugins.hpp"
 #include "lina/engine/internal/mixing.hpp"
@@ -153,6 +154,7 @@ struct Projection::Pending {
   bool trackList{false};
   bool mixer{false};
   std::set<model::TrackId> inputs;
+  std::set<model::TrackId> automation;
   bool allChains{false};
   std::set<model::TrackId> chains;
   std::set<model::DeviceId> devices;
@@ -169,7 +171,7 @@ struct Projection::Pending {
 };
 
 void Projection::Pending::see(const model::Change &change) {
-  // Scenes, slots and envelopes are not projected.
+  // Scenes and slots are not projected.
   const ObjectKind kind = change.object.kind;
   if (kind == ObjectKind::Project) {
     seeProject(change);
@@ -185,6 +187,12 @@ void Projection::Pending::see(const model::Change &change) {
     seeClip(change);
   } else if (kind == ObjectKind::Note) {
     clips.insert(model::ClipId{change.parent.id});
+  } else if (kind == ObjectKind::Envelope) {
+    // An envelope that went with its device is on another track now.
+    for (const model::ObjectRef parent :
+         {change.parent, change.previousParent}) {
+      automation.insert(model::TrackId{parent.id});
+    }
   }
 }
 
@@ -254,12 +262,18 @@ Projection::Projection(const DeviceRegistry &devices, SessionControl &session,
                        LiveControl &live, RecordingWriter &writer)
     : registry_(&devices), session_(&session), live_(&live), writer_(&writer) {}
 
-void Projection::build(const model::Project &project,
-                       const std::filesystem::path &mediaFolder) {
-  if (!mediaFolder.is_absolute()) {
-    throw std::invalid_argument("the media folder must be an absolute path");
+void Projection::setMediaBase(const std::filesystem::path &mediaBase) {
+  if (!mediaBase.is_absolute()) {
+    throw std::invalid_argument("the media base must be an absolute path");
   }
-  mediaFolder_ = mediaFolder;
+  mediaBase_ = mediaBase;
+}
+
+void Projection::build(const model::Project &project,
+                       const std::filesystem::path &mediaBase) {
+  setMediaBase(mediaBase);
+  suspended_.clear();
+  held_.clear();
   buildAll(project);
 }
 
@@ -273,8 +287,10 @@ void Projection::buildAll(const model::Project &project) {
     masterId_ = project.master.id;
     masterStrip_ = insertOwn<StripGainPlugin>(edit_->getMasterPluginList(),
                                               "a strip gain");
+    masterStrip_->attachLive(*live_);
     createMissingTracks(project);
     orderTracks(project);
+    syncAutomation(project, {}, true);
     syncChains(project, {}, true);
     forEachTrack(project, [this](const model::Track &track) {
       for (const model::Device &device : track.devices) {
@@ -295,6 +311,7 @@ void Projection::buildAll(const model::Project &project) {
       }
     }
     syncMixer(project);
+    followAll();
     syncInputs(project, {}, true);
   } catch (...) {
     clear();
@@ -342,6 +359,9 @@ void Projection::applyChanges(const model::Project &project,
   if (pending.trackList) {
     createMissingTracks(project);
   }
+  // Whether a track's sends are automated decides what its chain holds.
+  syncAutomation(project, pending.automation, pending.trackList);
+  pending.chains.merge(std::set(pending.automation));
   syncChains(project, pending.chains, pending.allChains);
   syncDevices(project, pending.devices);
   syncClips(project, pending.clips);
@@ -357,6 +377,9 @@ void Projection::applyChanges(const model::Project &project,
     removeGoneTracks(project);
     orderTracks(project);
   }
+  if (tempoChanged || pending.trackList || !pending.automation.empty()) {
+    followAll();
+  }
   syncInputs(project, pending.inputs, pending.trackList);
   forgetUnusedFiles();
   edit_->getUndoManager().clearUndoHistory();
@@ -369,6 +392,9 @@ void Projection::setSampleRate(double sampleRate) {
   sampleRate_ = sampleRate;
   placeAllClips();
   republishAll();
+  if (built_) {
+    followAll();
+  }
   // Audio rings hold seconds of audio at the rate they were made for.
   for (auto &[id, entry] : tracks_) {
     if (entry.recorder != nullptr && entry.recorder->isAudio()) {
@@ -403,6 +429,7 @@ void Projection::releaseEngineObjects() {
   }
   tracks_.clear();
   masterStrip_ = nullptr;
+  masterLevels_ = {};
   files_.clear();
   unpublished_.clear();
 }
@@ -467,7 +494,10 @@ void Projection::createMissingTracks(const model::Project &project) {
     } else {
       entry.strip = insertOwn<StripGainPlugin>(list, "a strip gain");
       entry.output = insertOwn<StripGainPlugin>(list, "a strip gain");
+      // What the strip put out, whatever a send's level made of it since.
+      entry.output->setSource(entry.strip);
     }
+    entry.strip->attachLive(*live_);
     tracks_.emplace(track.id, std::move(entry));
   });
 }
@@ -542,6 +572,9 @@ void Projection::syncChain(const model::Project &project,
   if (entry.output != nullptr) {
     syncSends(project, entry);
     for (const Send &send : entry.sends) {
+      if (send.level != nullptr) {
+        wanted.push_back(send.level.get());
+      }
       wanted.push_back(send.plugin.get());
     }
     wanted.push_back(entry.output.get());
@@ -576,10 +609,20 @@ te::Plugin *Projection::deviceFor(const model::Device &device,
 }
 
 void Projection::syncSends(const model::Project &project, TrackEntry &entry) {
+  // One automated send makes the levels of all the track's sends plugins of
+  // LINA's own: behind the first, the engine's sends no longer get what the
+  // strip put out.
+  const bool levelled = std::ranges::any_of(
+      entry.levels.automation, [](const model::Envelope &envelope) {
+        return std::holds_alternative<model::SendTarget>(envelope.target);
+      });
   std::vector<Send> sends;
   for (const model::Track &target : project.returns) {
-    const auto existing =
-        std::ranges::find(entry.sends, target.id, &Send::target);
+    const auto existing = std::ranges::find_if(
+        entry.sends, [&target, levelled](const Send &send) {
+          return send.target == target.id &&
+                 (send.level != nullptr) == levelled;
+        });
     if (existing != entry.sends.end()) {
       sends.push_back(*existing);
       entry.sends.erase(existing);
@@ -592,11 +635,23 @@ void Projection::syncSends(const model::Project &project, TrackEntry &entry) {
                             tracks_.at(target.id).bus));
     auto *send = dynamic_cast<te::AuxSendPlugin *>(plugin.get());
     requireMade(send != nullptr, "a send");
-    sends.push_back({.target = target.id, .plugin = send});
+    sends.push_back({.target = target.id, .plugin = send, .level = {}});
+    if (levelled) {
+      sends.back().level =
+          insertOwn<StripGainPlugin>(entry.track->pluginList, "a send level");
+      sends.back().level->attachLive(*live_);
+      sends.back().level->setSource(entry.strip);
+    }
   }
-  // What is left sends to return tracks that are gone.
+  // What is left sends to return tracks that are gone, or in the other way.
+  // A send is never changed from one way to the other: the graph that plays
+  // until the new one is taken up would play it at the wrong level.
   for (const Send &send : entry.sends) {
     send.plugin->deleteFromParent();
+    if (send.level != nullptr) {
+      entry.levels.followed.erase(send.level.get());
+      send.level->deleteFromParent();
+    }
   }
   entry.sends = std::move(sends);
 }
@@ -674,6 +729,9 @@ bool Projection::rebind() {
     binding->apply(*entry.plugin, entry.stored);
     made = true;
   }
+  if (made) {
+    followAll();
+  }
   // The edit's own undo history is not used (doc 13).
   edit_->getUndoManager().clearUndoHistory();
   return made;
@@ -682,24 +740,213 @@ bool Projection::rebind() {
 void Projection::syncMixer(const model::Project &project) {
   const SoloState solo = soloState(project);
   for (const model::Track &track : project.tracks) {
-    const TrackEntry &entry = tracks_.at(track.id);
-    entry.strip->setGains(
-        stripGains(track.mixer, trackFeedsSends(track.mixer, solo)));
+    TrackEntry &entry = tracks_.at(track.id);
+    entry.levels.mixer = track.mixer;
+    entry.levels.audible = trackFeedsSends(track.mixer, solo);
     const float direct = trackReachesMaster(track.mixer, solo) ? 1.0F : 0.0F;
     entry.output->setGains({.left = direct, .right = direct});
-    // The engine's sends and the document's are both in return order.
-    for (std::size_t index = 0; index < entry.sends.size(); ++index) {
-      entry.sends.at(index).plugin->setGainDb(
-          engineDb(track.mixer.sends.at(index).levelDb));
-    }
+    followTrack(entry);
   }
   for (const model::Track &track : project.returns) {
-    tracks_.at(track.id).strip->setGains(
-        stripGains(track.mixer, returnReachesMaster(track.mixer, solo)));
+    TrackEntry &entry = tracks_.at(track.id);
+    entry.levels.mixer = track.mixer;
+    entry.levels.audible = returnReachesMaster(track.mixer, solo);
+    followTrack(entry);
   }
-  model::MixerStrip master = project.master.mixer;
-  master.pan = 0.0;
-  masterStrip_->setGains(stripGains(master, true));
+  masterLevels_.mixer = project.master.mixer;
+  masterLevels_.mixer.pan = 0.0;
+  followStrip(masterLevels_, *masterStrip_);
+}
+
+void Projection::syncAutomation(const model::Project &project,
+                                const std::set<model::TrackId> &only,
+                                bool all) {
+  forEachTrack(project, [&](const model::Track &track) {
+    if (all || only.contains(track.id)) {
+      tracks_.at(track.id).levels.automation = track.automation;
+    }
+  });
+  if (all || only.contains(project.master.id)) {
+    masterLevels_.automation = project.master.automation;
+  }
+}
+
+void Projection::setSuspended(std::set<model::EnvelopeId> suspended) {
+  suspended_ = std::move(suspended);
+  if (built_) {
+    followAll();
+  }
+}
+
+void Projection::setHeld(const std::vector<HeldEnvelope> &held) {
+  held_.clear();
+  for (const HeldEnvelope &each : held) {
+    model::Envelope still;
+    still.id = each.envelope;
+    still.points = {{.time = {}, .value = each.value}};
+    held_.emplace(each.envelope, std::move(still));
+  }
+  if (built_) {
+    followAll();
+  }
+}
+
+void Projection::setRendering(bool rendering) {
+  rendering_ = rendering;
+  if (built_) {
+    followAll();
+  }
+}
+
+const model::Envelope *
+Projection::played(const model::Envelope &envelope) const {
+  if (envelope.points.empty() ||
+      (!rendering_ && suspended_.contains(envelope.id))) {
+    return nullptr;
+  }
+  const auto held = held_.find(envelope.id);
+  return rendering_ || held == held_.end() ? &envelope : &held->second;
+}
+
+const model::Envelope *
+Projection::active(const std::vector<model::Envelope> &automation,
+                   const model::AutomationTarget &target) const {
+  const auto found =
+      std::ranges::find(automation, target, &model::Envelope::target);
+  return found != automation.end() ? played(*found) : nullptr;
+}
+
+void Projection::followAll() {
+  std::vector<const model::Envelope *> envelopes;
+  const auto collect = [&envelopes](const Levels &levels) {
+    for (const model::Envelope &envelope : levels.automation) {
+      envelopes.push_back(&envelope);
+    }
+  };
+  for (auto &[id, entry] : tracks_) {
+    followTrack(entry);
+    collect(entry.levels);
+  }
+  followStrip(masterLevels_, *masterStrip_);
+  collect(masterLevels_);
+  followDevices(envelopes);
+}
+
+void Projection::followTrack(TrackEntry &entry) {
+  followStrip(entry.levels, *entry.strip);
+  for (const Send &send : entry.sends) {
+    const auto stored = std::ranges::find(entry.levels.mixer.sends, send.target,
+                                          &model::Send::target);
+    // Between the steps of an edit of the return tracks there may be a send
+    // to one whose level is not known yet; the last step follows again.
+    if (stored == entry.levels.mixer.sends.end()) {
+      continue;
+    }
+    const double levelDb = stored->levelDb;
+    if (send.level == nullptr) {
+      send.plugin->setGainDb(engineDb(levelDb));
+      continue;
+    }
+    const auto steady = static_cast<float>(dsp::gainFromDb(levelDb));
+    follow(entry.levels, *send.level, {.left = steady, .right = steady},
+           {
+               .steady = levelDb,
+               .envelope = active(entry.levels.automation,
+                                  model::SendTarget{send.target}),
+           },
+           {});
+  }
+}
+
+void Projection::followStrip(Levels &levels, StripGainPlugin &plugin) {
+  // A strip that is not heard stays silent whatever its envelopes say.
+  const auto source = [&](model::MixerParameter parameter, double steady) {
+    return LevelSource{
+        .steady = steady,
+        .envelope = levels.audible ? active(levels.automation,
+                                            model::MixerTarget{parameter})
+                                   : nullptr,
+    };
+  };
+  follow(levels, plugin, stripGains(levels.mixer, levels.audible),
+         source(model::MixerParameter::Volume, levels.mixer.volumeDb),
+         source(model::MixerParameter::Pan, levels.mixer.pan));
+}
+
+void Projection::follow(Levels &levels, StripGainPlugin &plugin,
+                        StereoGain steady, const LevelSource &volume,
+                        const LevelSource &pan) {
+  plugin.setGains(steady);
+  const auto known = levels.followed.find(&plugin);
+  if (volume.envelope == nullptr && pan.envelope == nullptr) {
+    if (known != levels.followed.end()) {
+      plugin.setAutomation(nullptr);
+      levels.followed.erase(known);
+    }
+    return;
+  }
+  const std::array constant{
+      model::AutomationPoint{.time = {}, .value = volume.steady},
+      model::AutomationPoint{.time = {}, .value = pan.steady},
+  };
+  const auto points = [](const LevelSource &source,
+                         const model::AutomationPoint &still) {
+    return source.envelope != nullptr ? std::span(source.envelope->points)
+                                      : std::span(&still, 1);
+  };
+  const std::span volumePoints = points(volume, constant.front());
+  const std::span panPoints = points(pan, constant.back());
+  const TimeMap time = timeMap();
+  if (known != levels.followed.end() && known->second.time == time &&
+      std::ranges::equal(known->second.volume, volumePoints) &&
+      std::ranges::equal(known->second.pan, panPoints)) {
+    return;
+  }
+  plugin.setAutomation(std::make_shared<const GainAutomation>(
+      nextGain_++, time, AutomationCurve::fromPoints(volumePoints, time, false),
+      AutomationCurve::fromPoints(panPoints, time, false)));
+  levels.followed.insert_or_assign(
+      &plugin, FollowedGain{
+                   .time = time,
+                   .volume = {volumePoints.begin(), volumePoints.end()},
+                   .pan = {panPoints.begin(), panPoints.end()},
+               });
+}
+
+void Projection::followDevices(
+    const std::vector<const model::Envelope *> &automation) {
+  std::map<model::DeviceId, DeviceAutomation> wanted;
+  for (const model::Envelope *envelope : automation) {
+    const auto *target =
+        std::get_if<model::DeviceParameterTarget>(&envelope->target);
+    const model::Envelope *shape =
+        target != nullptr ? played(*envelope) : nullptr;
+    if (shape != nullptr) {
+      wanted
+          .try_emplace(target->device,
+                       DeviceAutomation{.time = timeMap(), .parameters = {}})
+          .first->second.parameters.push_back(
+              {.id = target->parameter, .points = shape->points});
+    }
+  }
+  for (auto &[id, entry] : devices_) {
+    if (entry.binding == nullptr) {
+      continue;
+    }
+    const auto found = wanted.find(id);
+    if (found == wanted.end()) {
+      if (entry.followed) {
+        entry.binding->automate(*entry.plugin, id,
+                                {.time = timeMap(), .parameters = {}}, *live_);
+        entry.followed.reset();
+      }
+      continue;
+    }
+    if (entry.followed != found->second) {
+      entry.binding->automate(*entry.plugin, id, found->second, *live_);
+      entry.followed = std::move(found->second);
+    }
+  }
 }
 
 void Projection::syncClips(const model::Project &project,
@@ -922,7 +1169,7 @@ void Projection::relink(const model::Project &project,
 juce::File Projection::mediaFile(const model::MediaReference &media) const {
   std::filesystem::path path(media.path);
   if (path.is_relative()) {
-    path = mediaFolder_ / path;
+    path = mediaBase_ / path;
   }
   return {juce::String(path.lexically_normal().string())};
 }

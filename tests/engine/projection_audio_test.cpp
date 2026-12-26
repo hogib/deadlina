@@ -335,6 +335,24 @@ TEST_CASE("an audio clip whose file is missing is silent until its media is "
   CHECK(fixture.assertions.count() == 0);
 }
 
+TEST_CASE("relative paths start at the folder that the project was saved into",
+          "[projection][audio]") {
+  AudioFixture fixture("projection-audio-saved");
+  const auto song = fixture.scratch / "Song";
+  std::filesystem::create_directories(song / "media");
+  const AudioBuffer kick = noise(2, 24'000, 48'000.0, 5);
+  writeWav(song / "media" / "kick.wav", kick);
+  CHECK_THROWS_AS(fixture.engine.setMediaBase("Song"), std::invalid_argument);
+  fixture.engine.setMediaBase(song);
+  const MediaId media =
+      fixture.add<ObjectKind::Media>(AddMedia{makeMedia("media/kick.wav")});
+  fixture.addClip(fixture.track, makeAudioClip(media, beat(0), beats(1)));
+  CHECK(fixture.engine.mediaProblems().empty());
+  const auto audio = fixture.playFromStart(48'000.0, 24'000);
+  CHECK(playsFaded(audio.channels.at(0), 0, kick.channels.at(0), 0, 24'000,
+                   fade));
+}
+
 TEST_CASE("a file at another sample rate is played at its own speed",
           "[projection][audio]") {
   AudioFixture fixture("projection-audio-rate");

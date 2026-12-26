@@ -11,6 +11,7 @@ lina_add_library(lina_engine
   SOURCES
     audio_plan.cpp
     audio_player.cpp
+    automation.cpp
     block_runner.cpp
     bypass_fade.cpp
     built_in_devices.cpp

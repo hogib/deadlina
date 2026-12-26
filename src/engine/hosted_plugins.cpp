@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <numeric>
 #include <set>
@@ -25,6 +26,13 @@ namespace te = tracktion;
 /// The longest text a parameter is asked for.
 constexpr int textLength = 128;
 
+/// MIDI messages of one block there is room for without allocating.
+constexpr int midiRoom = 1'024;
+
+/// Two values of a parameter this close are one: LV2 values go through the
+/// port's own range and back.
+constexpr float sameValue = 1e-4F;
+
 /// A parameter's stable identifier as the document stores it: the format's
 /// own (doc 16). JUCE names a VST3 parameter by its ParamID in decimal,
 /// which is LINA's form too; it names an LV2 control port "sym:<symbol>"
@@ -38,16 +46,22 @@ std::string parameterId(const juce::HostedAudioProcessorParameter &parameter) {
   return id.toStdString();
 }
 
+/// The place of a parameter in the plugin's list, or nothing.
+std::optional<int> findIndex(juce::AudioPluginInstance const &instance,
+                             const std::string &id) {
+  for (int index = 0; index < instance.getParameters().size(); ++index) {
+    if (parameterId(*instance.getHostedParameter(index)) == id) {
+      return index;
+    }
+  }
+  return std::nullopt;
+}
+
 juce::HostedAudioProcessorParameter *
 findParameter(juce::AudioPluginInstance const &instance,
               const std::string &id) {
-  for (int index = 0; index < instance.getParameters().size(); ++index) {
-    auto *parameter = instance.getHostedParameter(index);
-    if (parameterId(*parameter) == id) {
-      return parameter;
-    }
-  }
-  return nullptr;
+  const std::optional<int> index = findIndex(instance, id);
+  return index ? instance.getHostedParameter(*index) : nullptr;
 }
 
 // --- Values typed as text ---
@@ -291,20 +305,145 @@ HostedPlugin::HostedPlugin(const te::PluginCreationInfo &info)
 HostedPlugin::~HostedPlugin() = default;
 
 void HostedPlugin::initialise(const te::PluginInitialisationInfo &info) {
+  onInitialising_();
   ExternalPlugin::initialise(info);
-  bypass_.prepare(info.sampleRate, info.blockSizeSamples,
-                  delayFrames(info.sampleRate));
+  const int delay = delayFrames(info.sampleRate);
+  bypass_.prepare(info.sampleRate, info.blockSizeSamples, delay);
   onDelayChanged_();
+  rate_.store(info.sampleRate);
+  delay_.store(delay);
+  automation_.retire();
+  for (te::MidiMessageArray *midi : {&blockMidi_, &partMidi_, &givenMidi_}) {
+    midi->reserve(midiRoom);
+  }
   onInitialised_();
+  // An instance made anew has been given the device's own values: the
+  // automated ones are set again.
+  if (const auto automation = automation_.latest()) {
+    std::ranges::fill(automation->sent,
+                      std::numeric_limits<float>::quiet_NaN());
+  }
 }
 
 void HostedPlugin::initialiseWithoutStopping(
     const te::PluginInitialisationInfo &info) {
   ExternalPlugin::initialiseWithoutStopping(info);
+  automation_.retire();
+  // The delay may be what the graph was made anew for.
   const int delay = delayFrames(info.sampleRate);
-  if (delay != bypass_.delay()) {
+  if (delay != delay_.load()) {
+    delay_.store(delay);
     bypass_.setDelay(delay);
     onDelayChanged_();
+  }
+}
+
+void HostedPlugin::setParameters(HostedAutomation &automation,
+                                 std::int64_t frame) {
+  // Only the main thread takes the instance away, with the graph down.
+  const juce::AudioPluginInstance *instance = getAudioPluginInstance();
+  if (instance == nullptr) {
+    return;
+  }
+  const auto set = [instance](int index, float value) {
+    if (index < instance->getParameters().size()) {
+      instance->getHostedParameter(index)->setValue(value);
+    }
+  };
+  if (!automation.released.load(std::memory_order_relaxed)) {
+    for (const HostedAutomation::Release &release : automation.releases) {
+      set(release.parameter, release.value);
+    }
+    // After the values: whoever sees it may set others.
+    automation.released.store(true, std::memory_order_release);
+  }
+  for (std::size_t index = 0; index < automation.parameters.size(); ++index) {
+    const int parameter = automation.parameters.at(index);
+    ParameterWatch &watch =
+        automation.watches->at(static_cast<std::size_t>(parameter));
+    if (watch.touched.load(std::memory_order_acquire)) {
+      continue;
+    }
+    const auto value =
+        static_cast<float>(heldValue(automation.curves.at(index), frame));
+    // Never equal to the NaN of a value not sent yet.
+    if (value != automation.sent.at(index)) {
+      automation.sent.at(index) = value;
+      watch.sent.store(value, std::memory_order_relaxed);
+      set(parameter, value);
+    }
+  }
+}
+
+void HostedPlugin::process(const te::PluginRenderContext &context) {
+  HostedAutomation *automation = automation_.take();
+  if (automation == nullptr) {
+    automation_.release();
+    ExternalPlugin::applyToBuffer(context);
+    return;
+  }
+  const bool held = live_->held();
+  const std::int64_t start =
+      held ? automation->time.frame(live_->runStartTick())
+           : te::toSamples(context.editTime.getStart(), rate_.load()) +
+                 delay_.load();
+  setParameters(*automation, start);
+  if (held || !context.isPlaying) {
+    ExternalPlugin::applyToBuffer(context);
+  } else {
+    applyParts(*automation, context, start);
+  }
+  automation_.release();
+}
+
+void HostedPlugin::applyParts(HostedAutomation &automation,
+                              const te::PluginRenderContext &context,
+                              std::int64_t start) {
+  const std::int64_t end = start + context.bufferNumSamples;
+  std::int64_t to = partEnd(automation.curves, start, end);
+  if (to >= end) {
+    ExternalPlugin::applyToBuffer(context);
+    return;
+  }
+  const double rate = rate_.load();
+  // The graph's nodes always have an array. It gets its own storage back.
+  te::MidiMessageArray &midi = *context.bufferForMidiMessages;
+  blockMidi_.clear();
+  blockMidi_.swapWith(midi);
+  givenMidi_.clear();
+  auto *next = blockMidi_.begin();
+  for (std::int64_t from = start; from < end;) {
+    const auto offset = static_cast<double>(from - start) / rate;
+    partMidi_.clear();
+    partMidi_.isAllNotesOff = blockMidi_.isAllNotesOff && from == start;
+    // A message belongs to the frame the plugin host would put it on.
+    while (
+        next != blockMidi_.end() &&
+        (to == end || start + std::llround(next->getTimeStamp() * rate) < to)) {
+      const double time = std::max(0.0, next->getTimeStamp() - offset);
+      partMidi_.add(std::move(*next), time);
+      std::advance(next, 1);
+    }
+    te::PluginRenderContext part(context);
+    part.bufferStartSample += static_cast<int>(from - start);
+    part.bufferNumSamples = static_cast<int>(to - from);
+    part.bufferForMidiMessages = &partMidi_;
+    const te::TimePosition begins =
+        context.editTime.getStart() + te::TimeDuration::fromSeconds(offset);
+    part.editTime = {begins, te::TimeDuration::fromSamples(to - from, rate)};
+    ExternalPlugin::applyToBuffer(part);
+    givenMidi_.mergeFromAndClearWithOffset(partMidi_, offset);
+    from = to;
+    if (from < end) {
+      to = partEnd(automation.curves, from, end);
+      setParameters(automation, from);
+    }
+  }
+  blockMidi_.swapWith(midi);
+  midi.clear();
+  midi.isAllNotesOff = givenMidi_.isAllNotesOff;
+  for (te::MidiMessageWithSource &message : givenMidi_) {
+    midi.add(std::move(message));
   }
 }
 
@@ -327,7 +466,7 @@ void HostedPlugin::applyToBuffer(const te::PluginRenderContext &context) {
   }
   const std::span used = std::span(channels).first(count);
   bypass_.keepInput(used, context.bufferNumSamples);
-  ExternalPlugin::applyToBuffer(context);
+  process(context);
   bypass_.mix(used, context.bufferNumSamples);
 }
 
@@ -335,18 +474,69 @@ std::unique_ptr<EditorHost> makeDesktopEditorHost(bool onDesktop) {
   return std::make_unique<DesktopEditorHost>(onDesktop);
 }
 
-void HostedPlugins::ChangeWatch::audioProcessorParameterChanged(
-    [[maybe_unused]] juce::AudioProcessor *processor,
-    [[maybe_unused]] int index, [[maybe_unused]] float value)
+ParameterWatch &HostedPlugins::ChangeWatch::at(int index)
     [[clang::nonblocking]] {
+  // JUCE names a parameter by its place in the processor's list, which has
+  // one watch for each.
+  return *std::next(parameters->data(), index);
+}
+
+void HostedPlugins::ChangeWatch::report() [[clang::nonblocking]] {
+  if (!handing.load(std::memory_order_relaxed)) {
+    spoke.store(true, std::memory_order_relaxed);
+  }
   reports.fetch_add(1, std::memory_order_relaxed);
+}
+
+void HostedPlugins::ChangeWatch::touch(ParameterWatch &parameter)
+    [[clang::nonblocking]] {
+  parameter.touched.store(true, std::memory_order_release);
+  parameter.untold.store(true, std::memory_order_release);
+}
+
+void HostedPlugins::ChangeWatch::audioProcessorParameterChanged(
+    [[maybe_unused]] juce::AudioProcessor *processor, int index, float value)
+    [[clang::nonblocking]] {
+  ParameterWatch &parameter = at(index);
+  if (!handing.load(std::memory_order_relaxed)) {
+    const bool follows = parameter.automated.load(std::memory_order_acquire) &&
+                         !parameter.touched.load(std::memory_order_acquire);
+    const bool byHand =
+        parameter.held.load(std::memory_order_relaxed) ||
+        (bareEdits.load(std::memory_order_relaxed) &&
+         (!follows ||
+          std::abs(value - parameter.sent.load(std::memory_order_relaxed)) >
+              sameValue));
+    if (follows && !byHand) {
+      return;
+    }
+    if (byHand) {
+      touch(parameter);
+    }
+  }
+  report();
+}
+
+void HostedPlugins::ChangeWatch::audioProcessorParameterChangeGestureBegin(
+    [[maybe_unused]] juce::AudioProcessor *processor, int index)
+    [[clang::nonblocking]] {
+  ParameterWatch &parameter = at(index);
+  parameter.held.store(true, std::memory_order_relaxed);
+  touch(parameter);
+  report();
+}
+
+void HostedPlugins::ChangeWatch::audioProcessorParameterChangeGestureEnd(
+    [[maybe_unused]] juce::AudioProcessor *processor, int index)
+    [[clang::nonblocking]] {
+  at(index).held.store(false, std::memory_order_relaxed);
 }
 
 void HostedPlugins::ChangeWatch::audioProcessorChanged(
     [[maybe_unused]] juce::AudioProcessor *processor,
     const ChangeDetails &details) [[clang::nonblocking]] {
   if (details.nonParameterStateChanged || details.programChanged) {
-    reports.fetch_add(1, std::memory_order_relaxed);
+    report();
   }
 }
 
@@ -431,6 +621,11 @@ juce::AudioPluginInstance *HostedPlugins::instanceOf(Hosted &hosted) {
   // its listeners.
   if (instance != nullptr && instance != hosted.watched) {
     hosted.watched = instance;
+    const auto count =
+        static_cast<std::size_t>(instance->getParameters().size());
+    if (hosted.watch->parameters->size() != count) {
+      hosted.watch->parameters = std::make_shared<ParameterWatches>(count);
+    }
     instance->addListener(hosted.watch.get());
     hosted.choices.clear();
     if (hosted.descriptor.format == "LV2") {
@@ -459,76 +654,213 @@ void HostedPlugins::apply(te::Plugin &plugin, const model::Device &device) {
   Hosted &hosted = hosted_[device.id];
   if (hosted.plugin != &external) {
     hosted.plugin = &external;
-    external.setOnInitialised([this, id = device.id] { reapply(id); });
+    external.setOnInitialise(
+        [this, id = device.id] {
+          Hosted &hosted = hosted_.at(id);
+          hosted.reportsBefore = hosted.watch->reports.load();
+          hosted.watch->handing.store(true);
+        },
+        [this, id = device.id] { reapply(id); });
     external.setOnDelayChanged([this] { onDelayChanged_(); });
   }
   hosted.descriptor = device.plugin;
   hosted.wantedState = device.stateRef;
-  juce::AudioPluginInstance *instance = instanceOf(hosted);
-  if (instance == nullptr) {
-    return;
-  }
-  // What the plugin reports while LINA hands it values is no change of its
-  // own; a change it reported before stays pending.
-  const std::uint64_t before = hosted.watch->reports.load();
-  if (device.stateRef != hosted.appliedState) {
-    restoreState(hosted, *instance, device.stateRef);
-  }
-  std::map<std::string, double> applied;
+  hosted.wantedParameters.clear();
   for (const model::ParameterValue &value : device.parameters) {
-    const auto before = hosted.appliedParameters.find(value.id);
-    if (before == hosted.appliedParameters.end() ||
-        before->second != value.value) {
-      if (auto *parameter = findParameter(*instance, value.id)) {
-        parameter->setValue(static_cast<float>(value.value));
-      }
-    }
-    applied.emplace(value.id, value.value);
+    hosted.wantedParameters.emplace(value.id, value.value);
   }
-  hosted.appliedParameters = std::move(applied);
-  hosted.handedReports += hosted.watch->reports.load() - before;
+  if (juce::AudioPluginInstance *instance = instanceOf(hosted)) {
+    handOver(hosted, *instance);
+  }
 }
 
-void HostedPlugins::restoreState(Hosted &hosted,
-                                 juce::AudioPluginInstance &instance,
-                                 const std::string &reference) {
+void HostedPlugins::handOver(Hosted &hosted,
+                             juce::AudioPluginInstance &instance) {
+  // What the plugin reports while LINA hands it values is no change of its
+  // own; a change it reported before stays pending.
+  const std::uint64_t reportsBefore = hosted.watch->reports.load();
+  hosted.watch->handing.store(true);
+  const bool restored = hosted.wantedState != hosted.appliedState &&
+                        restoreState(hosted, instance);
+  if (restored) {
+    // The values LINA set apply over the state: all of them again.
+    hosted.appliedParameters.clear();
+    for (auto &[id, before] : hosted.automated) {
+      // An automated parameter is one the plugin has.
+      before = findParameter(instance, id)->getValue();
+    }
+  }
+  for (const auto &[id, value] : hosted.wantedParameters) {
+    const auto before = hosted.appliedParameters.find(id);
+    // One that follows an envelope takes its value when it no longer does.
+    if (!hosted.automated.contains(id) &&
+        (before == hosted.appliedParameters.end() || before->second != value)) {
+      if (auto *parameter = findParameter(instance, id)) {
+        parameter->setValue(static_cast<float>(value));
+      }
+    }
+  }
+  hosted.appliedParameters = hosted.wantedParameters;
+  resend(hosted, restored);
+  hosted.watch->handing.store(false);
+  hosted.handedReports += hosted.watch->reports.load() - reportsBefore;
+}
+
+bool HostedPlugins::restoreState(Hosted &hosted,
+                                 juce::AudioPluginInstance &instance) {
   // A reference whose state cannot be read is not taken as handed over: it
   // is tried again with the next change of the device or of the loader.
+  const std::string &reference = hosted.wantedState;
   hosted.stateProblem.reset();
   if (reference.empty()) {
     hosted.appliedState = reference;
-    return;
+    return false;
   }
   if (!loader_) {
     hosted.stateProblem = "no state can be read";
-    return;
+    return false;
   }
   auto bytes = loader_(reference);
   if (!bytes) {
     hosted.stateProblem = bytes.error();
-    return;
+    return false;
   }
   hosted.appliedState = reference;
-  if (hosted.knownState != *bytes) {
+  const bool other = hosted.knownState != *bytes;
+  if (other) {
     instance.setStateInformation(bytes->data(),
                                  static_cast<int>(bytes->size()));
-    // The values LINA set apply over the state: all of them again.
-    hosted.appliedParameters.clear();
   }
   hosted.knownState = std::move(*bytes);
+  return other;
+}
+
+std::vector<HostedAutomation::Release>
+HostedPlugins::pendingReleases(const Hosted &hosted, bool restored) {
+  std::vector<HostedAutomation::Release> pending;
+  const auto current = hosted.plugin->automation();
+  if (current == nullptr || current->released.load(std::memory_order_acquire)) {
+    return pending;
+  }
+  for (HostedAutomation::Release release : current->releases) {
+    const auto stored = hosted.appliedParameters.find(release.id);
+    if (stored != hosted.appliedParameters.end()) {
+      release.value = static_cast<float>(stored->second);
+    } else if (restored) {
+      continue;
+    }
+    pending.push_back(std::move(release));
+  }
+  return pending;
+}
+
+void HostedPlugins::resend(const Hosted &hosted, bool restored) {
+  auto pending = pendingReleases(hosted, restored);
+  const auto current = hosted.plugin->automation();
+  if (current == nullptr || (!restored && pending.empty())) {
+    return;
+  }
+  auto next = std::make_shared<HostedAutomation>(current->time);
+  next->parameters = current->parameters;
+  next->curves = current->curves;
+  next->sent.assign(current->curves.size(),
+                    std::numeric_limits<float>::quiet_NaN());
+  next->releases = std::move(pending);
+  next->watches = current->watches;
+  hosted.plugin->setAutomation(std::move(next));
 }
 
 void HostedPlugins::reapply(model::DeviceId device) {
   // Called only while the device is held: release() takes the call away.
   Hosted &hosted = hosted_.at(device);
+  if (const juce::AudioPluginInstance *instance = instanceOf(hosted)) {
+    for (const auto &[id, value] : hosted.appliedParameters) {
+      if (auto *parameter = findParameter(*instance, id)) {
+        parameter->setValue(static_cast<float>(value));
+      }
+    }
+  }
+  // JUCE's LV2 host hands the plugin its own state again to prepare it, and
+  // reports every value of it.
+  hosted.watch->handing.store(false);
+  hosted.handedReports += hosted.watch->reports.load() - hosted.reportsBefore;
+}
+
+void HostedPlugins::automate(model::DeviceId device,
+                             const DeviceAutomation &automation,
+                             const LiveControl &live) {
+  // Called only for a device the binding has applied (DeviceBinding).
+  Hosted &hosted = hosted_.at(device);
+  hosted.plugin->attachLive(live);
   const juce::AudioPluginInstance *instance = instanceOf(hosted);
   if (instance == nullptr) {
     return;
   }
-  for (const auto &[id, value] : hosted.appliedParameters) {
-    if (auto *parameter = findParameter(*instance, id)) {
-      parameter->setValue(static_cast<float>(value));
+  auto next = std::make_shared<HostedAutomation>(automation.time);
+  next->watches = hosted.watch->parameters;
+  std::map<std::string, float> automated;
+  for (const DeviceAutomation::Parameter &parameter : automation.parameters) {
+    const std::optional<int> index = findIndex(*instance, parameter.id);
+    if (!index) {
+      continue;
     }
+    const auto &target = *instance->getHostedParameter(*index);
+    const auto known = hosted.automated.find(parameter.id);
+    ParameterWatch &watch = next->watches->at(static_cast<std::size_t>(*index));
+    if (known == hosted.automated.end()) {
+      // Whoever moved it before, the envelope has it now.
+      watch.touched.store(false);
+      watch.sent.store(std::numeric_limits<float>::quiet_NaN());
+      watch.automated.store(true);
+    }
+    automated.emplace(parameter.id, known != hosted.automated.end()
+                                        ? known->second
+                                        : target.getValue());
+    next->parameters.push_back(*index);
+    next->curves.push_back(AutomationCurve::fromPoints(
+        parameter.points, automation.time, target.isDiscrete()));
+    next->sent.push_back(std::numeric_limits<float>::quiet_NaN());
+  }
+  // What a release before this one has still to do is done with it, unless
+  // the parameter is automated again.
+  next->releases = pendingReleases(hosted, false);
+  std::erase_if(next->releases,
+                [&automated](const HostedAutomation::Release &release) {
+                  return automated.contains(release.id);
+                });
+  for (const auto &[id, before] : hosted.automated) {
+    if (automated.contains(id)) {
+      continue;
+    }
+    // An automated parameter is one the plugin has.
+    const int index = findIndex(*instance, id).value_or(0);
+    ParameterWatch &watch = next->watches->at(static_cast<std::size_t>(index));
+    watch.automated.store(false);
+    if (watch.touched.load()) {
+      // The user's hand is on it: it stays where it is, and the document is
+      // about to store that (Engine::takeTouchedParameters()).
+      hosted.appliedParameters.insert_or_assign(
+          id, instance->getHostedParameter(index)->getValue());
+      continue;
+    }
+    const auto stored = hosted.appliedParameters.find(id);
+    next->releases.push_back({
+        .parameter = index,
+        .id = id,
+        .value = stored != hosted.appliedParameters.end()
+                     ? static_cast<float>(stored->second)
+                     : before,
+    });
+  }
+  hosted.automated = std::move(automated);
+  hosted.driven |= !hosted.automated.empty();
+  const std::vector<HostedAutomation::Release> releases = next->releases;
+  hosted.plugin->setAutomation(std::move(next));
+  // Also at once, for when no block runs; the audio thread does the same
+  // with its first block, after whatever it still set from the envelopes
+  // before.
+  for (const HostedAutomation::Release &release : releases) {
+    instance->getHostedParameter(release.parameter)->setValue(release.value);
   }
 }
 
@@ -538,7 +870,7 @@ void HostedPlugins::release(model::DeviceId device) {
   if (found == hosted_.end()) {
     return;
   }
-  found->second.plugin->setOnInitialised([] {});
+  found->second.plugin->setOnInitialise([] {}, [] {});
   found->second.plugin->setOnDelayChanged([] {});
   found->second.editor.reset();
   unwatch(found->second);
@@ -564,7 +896,43 @@ std::optional<std::string> HostedPlugins::pullState(model::DeviceId device) {
   found->second.pulledReports = found->second.watch->reports.load();
   std::string state = stateOf(*instance);
   found->second.knownState = state;
+  found->second.driven = !found->second.automated.empty();
+  found->second.editorSeen = found->second.editor != nullptr;
   return state;
+}
+
+std::vector<model::DeviceId> HostedPlugins::movedByAutomation() const {
+  std::vector<model::DeviceId> moved;
+  for (const auto &[device, hosted] : hosted_) {
+    const bool own = hosted.watch->reports.load() - hosted.handedReports >
+                     hosted.pulledReports;
+    // A plugin that never says anything may have been changed unnoticed.
+    const bool silent = hosted.editorSeen && !hosted.watch->spoke.load();
+    if (hosted.driven && !own && !silent) {
+      moved.push_back(device);
+    }
+  }
+  return moved;
+}
+
+std::vector<TouchedParameter> HostedPlugins::takeTouched() {
+  std::vector<TouchedParameter> touched;
+  for (auto &[device, hosted] : hosted_) {
+    const juce::AudioPluginInstance *instance = instanceOf(hosted);
+    if (instance == nullptr) {
+      continue;
+    }
+    for (int index = 0; index < instance->getParameters().size(); ++index) {
+      if (hosted.watch->parameters->at(static_cast<std::size_t>(index))
+              .untold.exchange(false)) {
+        touched.push_back({
+            .device = device,
+            .parameter = parameterId(*instance->getHostedParameter(index)),
+        });
+      }
+    }
+  }
+  return touched;
 }
 
 std::vector<DeviceStateChange> HostedPlugins::changedStates() const {
@@ -589,9 +957,7 @@ void HostedPlugins::setStateLoader(StateLoader loader) {
     juce::AudioPluginInstance *instance =
         hosted.stateProblem ? instanceOf(hosted) : nullptr;
     if (instance != nullptr) {
-      const std::uint64_t before = hosted.watch->reports.load();
-      restoreState(hosted, *instance, hosted.wantedState);
-      hosted.handedReports += hosted.watch->reports.load() - before;
+      handOver(hosted, *instance);
     }
   }
 }
@@ -609,11 +975,19 @@ HostedPlugins::parameters(model::DeviceId device) const {
     // Every parameter of a hosted plugin is one (JUCE asserts it).
     const auto &parameter = *instance->getHostedParameter(index);
     const float value = parameter.getValue();
+    double rest = value;
+    if (const auto automated = hosted->automated.find(parameterId(parameter));
+        automated != hosted->automated.end()) {
+      const auto stored = hosted->appliedParameters.find(automated->first);
+      rest = stored != hosted->appliedParameters.end() ? stored->second
+                                                       : automated->second;
+    }
     result.push_back({
         .id = parameterId(parameter),
         .name = parameter.getName(textLength).toStdString(),
         .label = parameter.getLabel().toStdString(),
         .value = value,
+        .restValue = rest,
         .defaultValue = parameter.getDefaultValue(),
         .text = parameter.getText(value, textLength).toStdString(),
         .steps = parameter.isDiscrete() ? parameter.getNumSteps() : 0,
@@ -702,6 +1076,9 @@ HostedPlugins::openEditor(model::DeviceId device, const std::string &title) {
   if (hosted.editor == nullptr) {
     return std::unexpected("the plugin's editor could not be opened");
   }
+  hosted.editorSeen = true;
+  // Stays set when the editor goes: what it wrote last may arrive later.
+  hosted.watch->bareEdits.store(hosted.descriptor.format == lv2Format);
   return {};
 }
 

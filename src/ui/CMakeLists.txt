@@ -12,8 +12,12 @@ lina_add_library(lina_ui
   SOURCES
     appearance.cpp
     arrangement_controller.cpp
+    arrangement_headers.cpp
+    arrangement_rows.cpp
     arrangement_tiles.cpp
     arrangement_view.cpp
+    automation_controller.cpp
+    automation_lanes.cpp
     clip_editor_controller.cpp
     command_palette.cpp
     command_registry.cpp
@@ -22,8 +26,10 @@ lina_add_library(lina_ui
     device_chain_controller.cpp
     device_parameters.cpp
     document_controller.cpp
+    export_controller.cpp
     preferences.cpp
     fault_text.cpp
+    lane_tiles.cpp
     level_meter.cpp
     mesh.cpp
     mixer_controller.cpp
@@ -48,8 +54,12 @@ lina_add_library(lina_ui
     workspace.cpp
     include/lina/ui/appearance.hpp
     include/lina/ui/arrangement_controller.hpp
+    include/lina/ui/arrangement_headers.hpp
+    include/lina/ui/arrangement_rows.hpp
     include/lina/ui/arrangement_tiles.hpp
     include/lina/ui/arrangement_view.hpp
+    include/lina/ui/automation_controller.hpp
+    include/lina/ui/automation_lanes.hpp
     include/lina/ui/clip_editor_controller.hpp
     include/lina/ui/command_palette.hpp
     include/lina/ui/command_registry.hpp
@@ -58,8 +68,10 @@ lina_add_library(lina_ui
     include/lina/ui/device_chain_controller.hpp
     include/lina/ui/device_parameters.hpp
     include/lina/ui/document_controller.hpp
+    include/lina/ui/export_controller.hpp
     include/lina/ui/preferences.hpp
     include/lina/ui/fault_text.hpp
+    include/lina/ui/lane_tiles.hpp
     include/lina/ui/level_meter.hpp
     include/lina/ui/mesh.hpp
     include/lina/ui/mixer_controller.hpp

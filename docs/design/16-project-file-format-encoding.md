@@ -35,6 +35,10 @@ My Song/
   `<name>.import.tmp` in `media/`). They are never read. An interrupted run can leave one behind;
   they are swept away once at open, after the lock is taken, and only names LINA itself creates
   are touched.
+- An export (doc 06) is not part of the project. It is written beside its target as
+  `<name>.lina-partial`. One that an interrupted run left behind is removed by the next export to
+  the same name, not at open. Exports into the folders above, or over the project's files, are
+  refused.
 
 ## Encoding of the document
 
@@ -208,7 +212,8 @@ order, any white space, and an integer literal where a decimal is expected (`"vo
 2. A media reference in the document holds the path, the file size, and the full content hash.
 3. A path has one of two shapes, told apart by its first character:
    - **inside the project folder**: relative to it and normalised, that is segments separated by
-     single slashes, none of them empty, `.` or `..` (`media/kick-3f9a1c2e.wav`);
+     single slashes, none of them empty, `.` or `..` (`media/kick-3f9a1c2e.wav`). It starts at the
+     project folder, not at `media/`;
    - **a file referenced where it is**: absolute, starting with `/`.
    Anything else is refused on load and on save, so no path in a document leads out of the
    project folder through relative segments (doc 10, untrusted projects).
@@ -323,7 +328,8 @@ order, any white space, and an integer literal where a decimal is expected (`"vo
 
 It is written through a temporary file and a rename, after each save of the document. Changing the
 view state alone does not make the project count as changed, so a zoom or a start marker set after
-the last save is not kept.
+the last save is not kept. Which automation lanes are shown is not in it (doc 06,
+"Automation", rule 1).
 
 There is no migration chain for it yet. A view state that is missing or cannot be read, one
 without `start_marker` included, is dropped in favour of the defaults; the start marker is then

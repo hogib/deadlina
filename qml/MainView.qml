@@ -158,6 +158,11 @@ Control {
         shell: root.shell
     }
 
+    ExportDialog {
+        objectName: "exportDialog"
+        shell: root.shell
+    }
+
     PromptDialog {
         shell: root.shell
     }

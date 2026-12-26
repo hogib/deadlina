@@ -247,6 +247,7 @@ TEST_CASE("a hosted plugin's parameters are listed for a generic panel") {
                                                   .name = "Gain",
                                                   .label = "",
                                                   .value = 0.25,
+                                                  .restValue = 0.25,
                                                   .defaultValue = 0.5,
                                                   .text = "0.50",
                                                   .steps = 0,
@@ -270,6 +271,8 @@ TEST_CASE("a device whose plugin is missing passes audio through, keeps "
   const TrackId track = fixture.addTrack(TrackKind::Midi);
   const DeviceId tone = fixture.addDevice(track, fixture.tone());
   const DeviceId gain = fixture.addDevice(track, fixture.vst3Gain(0.25));
+  CHECK(fixture.engine.takeTouchedParameters().empty());
+  CHECK(fixture.engine.devicesMovedByAutomation().empty());
   // A plugin no scan finds, and one of LINA's own test plugins.
   Device unknown = fixture.vst3Gain(1.0);
   unknown.plugin.identifier = "0000002a";
@@ -347,7 +350,19 @@ TEST_CASE("a plugin that is known but cannot be made is reported") {
   REQUIRE(problems.size() == 1);
   CHECK(problems.front().device == device);
   CHECK(problems.front().kind == DeviceProblemKind::NotLoaded);
+  CHECK(fixture.engine.takeTouchedParameters().empty());
   CHECK(!problems.front().message.empty());
+  // Its automation has nothing to move and stops nothing.
+  fixture.edit(AddEnvelope{
+      .track = track,
+      .envelope =
+          {
+              .id = {},
+              .target =
+                  DeviceParameterTarget{.device = device, .parameter = "1"},
+              .points = {{.time = {0}, .value = 0.0}},
+          },
+  });
   CHECK(fixture.rendersFlat(toneLevel));
   CHECK(fixture.engine.deviceParameters(device).empty());
   CHECK(fixture.engine.pullDeviceState(device) == std::nullopt);
@@ -505,10 +520,9 @@ TEST_CASE("a plugin's editor opens in a window of its own, titled by the "
   auto const log = std::make_shared<FakeEditorHost::Log>();
   auto &hosted = internal::TracktionAccess::hostedPlugins(fixture.engine);
   hosted.setEditorHost(std::make_unique<FakeEditorHost>(log));
-  const TrackId track = fixture.addLv2ToneTrack();
+  const TrackId track = fixture.addTrack(TrackKind::Midi);
+  const DeviceId lv2 = fixture.addDevice(track, fixture.tone());
   const DeviceId vst3 = fixture.addDevice(track, fixture.vst3Gain(0.5));
-  const DeviceId lv2 =
-      fixture.addDevice(track, fixture.device("LV2", "LINA test gain"));
 
   CHECK(fixture.engine.deviceHasEditor(vst3));
   REQUIRE(fixture.engine.openEditor(vst3, "track - gain").has_value());

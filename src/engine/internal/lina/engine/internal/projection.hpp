@@ -82,14 +82,25 @@
 // empties them while the track is armed or a take of it is under way. MIDI
 // devices are numbered by name in the LiveControl.
 //
+// Automation (automation.hpp). Envelopes of volume and pan become the strip's
+// gains over time, those of sends the gains of a level plugin before each
+// send, and those of device parameters go to the device's binding. Editing a
+// point, or suspending an envelope, changes none of the engine's edit. The
+// first envelope on a send of a track, and the end of the last, change the
+// track's chain, since the level plugins come and go. An envelope without
+// points does nothing. A render follows every envelope, also those suspended
+// by hand (setSuspended()).
+//
 // Not projected, and ignored when a change set names them: scenes,
-// automation envelopes, controller data in MIDI clips, names and colours,
+// controller data in MIDI clips, names and colours,
 // the loop range and the start marker, launch quantisation.
 #ifndef LINA_ENGINE_INTERNAL_PROJECTION_HPP
 #define LINA_ENGINE_INTERNAL_PROJECTION_HPP
 
+#include "lina/engine/devices.hpp"
 #include "lina/engine/internal/audio_plan.hpp"
 #include "lina/engine/internal/audio_player.hpp"
+#include "lina/engine/internal/automation.hpp"
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/engine_plugins.hpp"
 #include "lina/engine/internal/live_control.hpp"
@@ -131,6 +142,34 @@ public:
   struct Send {
     model::TrackId target;
     juce::ReferenceCountedObjectPtr<tracktion::AuxSendPlugin> plugin;
+    /// On a track with an automated send: the send's level, just before it,
+    /// while the engine's send stays at unity. Null otherwise.
+    StripGainPlugin::Ptr level;
+  };
+
+  /// Where a gain stage gets its volume or pan from: the envelope to follow
+  /// now, or without one a steady value.
+  struct LevelSource {
+    double steady{0.0};
+    const model::Envelope *envelope{nullptr};
+  };
+
+  /// What a gain stage was last told to follow. A steady value has one
+  /// point. Compared before the curves are worked out, so that an edit of one
+  /// envelope costs no work on the others.
+  struct FollowedGain {
+    TimeMap time;
+    std::vector<model::AutomationPoint> volume;
+    std::vector<model::AutomationPoint> pan;
+  };
+
+  /// The document's levels and envelopes of one track of any kind, kept for
+  /// when the sample rate, a render or a suspension changes what they give.
+  struct Levels {
+    model::MixerStrip mixer;
+    bool audible{true};
+    std::vector<model::Envelope> automation;
+    std::map<const StripGainPlugin *, FollowedGain> followed;
   };
 
   /// What stands for one audio, MIDI or return track.
@@ -158,6 +197,7 @@ public:
     int bus{-1};
     /// Audio and MIDI tracks only, in return order.
     std::vector<Send> sends;
+    Levels levels;
     /// Audio and MIDI tracks that have been armed: their rings.
     std::shared_ptr<TakeRecorder> recorder;
     bool armed{false};
@@ -170,6 +210,8 @@ public:
     /// The device as the document last had it, for making its plugin anew
     /// when a placeholder's plugin becomes known (rebind()).
     model::Device stored;
+    /// What the binding was last told to follow; empty for nothing.
+    std::optional<DeviceAutomation> followed;
   };
 
   /// What was found when an audio file was looked at.
@@ -220,11 +262,13 @@ public:
   void attach(tracktion::Edit &edit) { edit_ = &edit; }
 
   /// Empties the edit and builds it from `project`. A relative path of a
-  /// media reference is resolved against `mediaFolder`, which must be an
+  /// media reference is resolved against `mediaBase`, which must be an
   /// absolute path (std::invalid_argument otherwise). When anything throws,
   /// the edit is empty and the projection not built.
   void build(const model::Project &project,
-             const std::filesystem::path &mediaFolder);
+             const std::filesystem::path &mediaBase);
+  /// Where relative paths start from now on, as for build().
+  void setMediaBase(const std::filesystem::path &mediaBase);
 
   /// Brings the edit in step with `project`, the document after the edit
   /// that `changes` describes. Throws std::logic_error before build(). For
@@ -252,6 +296,16 @@ public:
   /// "Missing plugins", 2). A device whose plugin the registry no longer
   /// knows keeps the plugin it has. True when anything was made.
   bool rebind();
+
+  /// The envelopes suspended by hand from now on: their parameters keep the
+  /// values set by hand (doc 06, "Automation", rule 4). Kept until the next
+  /// call or build(); an identity that is no envelope does nothing.
+  void setSuspended(std::set<model::EnvelopeId> suspended);
+  /// The envelopes played as if each were the one value given, as long as
+  /// they are not suspended too. Kept as above.
+  void setHeld(const std::vector<HeldEnvelope> &held);
+  /// While set, every envelope is followed, suspended, held or not.
+  void setRendering(bool rendering);
 
   /// To be called when playback starts anew, with the playback graph down:
   /// the first block played chases the notes sounding across it.
@@ -342,6 +396,24 @@ private:
   static void setBypassed(tracktion::Plugin &plugin, bool bypassed);
   void removeDevice(model::DeviceId device);
   void syncMixer(const model::Project &project);
+  /// Takes over the envelopes of the tracks named, or of all.
+  void syncAutomation(const model::Project &project,
+                      const std::set<model::TrackId> &only, bool all);
+  /// Hands every gain stage and device what it follows now.
+  void followAll();
+  void followTrack(TrackEntry &entry);
+  /// Gives `plugin` its steady gains, and the envelopes to follow over them.
+  void follow(Levels &levels, StripGainPlugin &plugin, StereoGain steady,
+              const LevelSource &volume, const LevelSource &pan);
+  void followStrip(Levels &levels, StripGainPlugin &plugin);
+  void followDevices(const std::vector<const model::Envelope *> &automation);
+  /// The envelope to play a target by now, or null.
+  [[nodiscard]] const model::Envelope *
+  active(const std::vector<model::Envelope> &automation,
+         const model::AutomationTarget &target) const;
+  /// What to play `envelope` by: itself, the value it is held at, or null.
+  [[nodiscard]] const model::Envelope *
+  played(const model::Envelope &envelope) const;
   void syncInputs(const model::Project &project,
                   const std::set<model::TrackId> &only, bool all);
   void syncInput(const model::Track &track, TrackEntry &entry);
@@ -394,7 +466,7 @@ private:
   bool built_{false};
   double sampleRate_{48'000.0};
   model::Tempo tempo_;
-  std::filesystem::path mediaFolder_;
+  std::filesystem::path mediaBase_;
 
   std::map<model::TrackId, TrackEntry> tracks_;
   std::map<model::DeviceId, DeviceEntry> devices_;
@@ -402,6 +474,12 @@ private:
   std::map<model::ClipId, SlotClipEntry> slotClips_;
   StripGainPlugin::Ptr masterStrip_;
   model::TrackId masterId_;
+  Levels masterLevels_;
+  std::set<model::EnvelopeId> suspended_;
+  /// Each with one point: the value it is held at.
+  std::map<model::EnvelopeId, model::Envelope> held_;
+  bool rendering_{false};
+  std::uint64_t nextGain_{1};
   std::map<std::string, FileState> files_;
   /// True when the set of files that audio clips play may have changed.
   bool filesChanged_{false};

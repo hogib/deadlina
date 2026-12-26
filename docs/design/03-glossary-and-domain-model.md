@@ -84,6 +84,8 @@ Project
 - **Start marker.** The position in the arrangement that play starts from.
 - **Automation.** A parameter's value recorded or drawn as a function of time.
 - **Envelope.** The curve that stores automation for one parameter.
+- **Automation lane.** A strip under a track in the arrangement that shows one parameter's envelope
+  and in which its points are edited.
 
 ### Devices and mixing
 

@@ -179,8 +179,8 @@ public:
   /// Makes the engine play `project`: empties the edit and builds it anew
   /// from the document (docs/design/13-architecture.md, "The projection").
   /// The engine keeps no reference to `project`. A media reference with a
-  /// relative path is looked for in `mediaFolder`, which must be an absolute
-  /// path (std::invalid_argument otherwise).
+  /// relative path ("media/kick.wav") starts from `mediaBase`, the project's
+  /// folder, which must be an absolute path (std::invalid_argument otherwise).
   ///
   /// What is played of a document: the tempo, audio, MIDI and return tracks
   /// and the master with volume, pan, mute, solo and sends, devices whose
@@ -190,8 +190,8 @@ public:
   /// following the tempo as they ask (stretched, repitched, transposed),
   /// with short fades at their edges and crossfades at loop joins that step
   /// (docs/design/06 and 07); an audio clip in a slot is cued to it by the
-  /// track's session scheduler. Automation and controller data are not
-  /// played yet.
+  /// track's session scheduler. Automated parameters follow their envelopes
+  /// (setAutomationSuspended()). Controller data is not played yet.
   ///
   /// With a device open, the playback graph is brought up to date before
   /// this returns, as after applyChanges().
@@ -201,7 +201,12 @@ public:
   /// that is broken, this throws std::invalid_argument. Whatever is thrown,
   /// the engine then has no project and an empty edit.
   void setProject(const model::Project &project,
-                  const std::filesystem::path &mediaFolder);
+                  const std::filesystem::path &mediaBase);
+
+  /// Where relative media paths start from now on, as for setProject(): the
+  /// project was saved into a folder. Files found already are not looked for
+  /// again.
+  void setMediaBase(const std::filesystem::path &mediaBase);
 
   /// Brings the edit in step with an edit of the document. `changes` is
   /// what Document::apply, commit, undo or redo returned, and `project` the
@@ -431,6 +436,49 @@ public:
   renderToWavFile(const RenderRequest &request,
                   const std::filesystem::path &file);
 
+  /// A render taken piece by piece, for as long a stretch as is wanted: an
+  /// export (docs/design/06, "Export"). It plays what renderOffline() plays
+  /// from the same start frame, but for one thing: where devices delay the
+  /// edit, what they delay it by is left out, so that the first frame is
+  /// the start frame's sound (docs/design/09, "Delay compensation", rule
+  /// 2).
+  ///
+  /// While the object lives the engine is in the render, as during
+  /// renderOffline(), also between the calls: the caller's device is
+  /// detached or closed and comes back when the object goes. Opening and
+  /// closing devices, playing, process() and other renders throw
+  /// std::logic_error meanwhile. Edits are followed, and heard in what is
+  /// rendered after them.
+  ///
+  /// Used and destroyed on the message thread, before the engine.
+  class Render final {
+    class State;
+
+  public:
+    /// Made by startRender().
+    explicit Render(std::unique_ptr<State> state);
+    ~Render();
+    Render(const Render &) = delete;
+    Render &operator=(const Render &) = delete;
+    Render(Render &&) = delete;
+    Render &operator=(Render &&) = delete;
+
+    /// The next `frameCount` frames, from 1 to maxRenderFrameCount. Run in
+    /// blocks of the format's block size and a shorter one for the rest, so
+    /// two renders are alike when they are asked for the same pieces.
+    /// Throws std::runtime_error when the engine stopped underneath it.
+    [[nodiscard]] AudioBuffer next(std::int64_t frameCount);
+
+  private:
+    friend class Engine;
+    std::unique_ptr<State> state_;
+  };
+
+  /// Begins a render at `startFrame`, counted at `format.sampleRate`.
+  /// Throws std::invalid_argument unless it is at least 0.
+  [[nodiscard]] std::unique_ptr<Render> startRender(const StreamFormat &format,
+                                                    std::int64_t startFrame);
+
   // --- The session (docs/design/05-session-workflow.md) ---
   //
   // Requests to launch and stop slot clips. Each is posted to the audio
@@ -494,6 +542,27 @@ public:
   /// on the manual device, when process() is called.
   [[nodiscard]] std::vector<TrackSession> sessionState() const;
 
+  // --- Automation (docs/design/06, "Automation") ---
+  //
+  // Volume, pan, sends and the parameters of devices follow the document's
+  // envelopes while playing and in renders, on the exact frame of every
+  // point, aligned with the audio where devices before them delay it
+  // (docs/design/09, "Delay compensation", rule 2). While the transport is
+  // stopped they stand at the values of its place. Editing points rebuilds no
+  // playback graph.
+
+  /// The envelopes that are not followed from now on, because the user moved
+  /// their controls by hand: their parameters are at the values the document
+  /// stores for them. Replaces the envelopes given before; setProject()
+  /// forgets them. Not part of the document, and a render follows every
+  /// envelope whatever is given here.
+  void setAutomationSuspended(const std::vector<model::EnvelopeId> &envelopes);
+
+  /// The envelopes whose parameters stand still from now on, each at the
+  /// value given, because the session has taken their track over. As above
+  /// in all else; an envelope suspended by hand is suspended all the same.
+  void setAutomationHeld(const std::vector<HeldEnvelope> &envelopes);
+
   // --- Hosted plugins (docs/design/15-plugin-hosting.md) ---
   //
   // A device whose plugin is in the catalog (setPluginCatalog()) is played
@@ -552,6 +621,19 @@ public:
   /// they were handed over stays. In order of identity. The caller pulls
   /// their state and stores what differs (doc 15, "Plugin state", 2).
   [[nodiscard]] std::vector<DeviceStateChange> devicesWithChangedState() const;
+
+  /// The hosted devices whose state has changed since it was last pulled
+  /// for no other reason known than that LINA's automation moved their
+  /// parameters: a save leaves their stored state as it is. Not among them
+  /// is a device whose plugin reported a change of its own, nor one whose
+  /// editor was open though its plugin has never reported anything.
+  [[nodiscard]] std::vector<model::DeviceId> devicesMovedByAutomation() const;
+
+  /// The parameters the user took hold of in plugins' own editors since the
+  /// last call. An automated one stops following its envelope at once and
+  /// keeps its value; the caller overrides its automation
+  /// (setAutomationSuspended()) and stores the value by a command.
+  [[nodiscard]] std::vector<TouchedParameter> takeTouchedParameters();
 
   /// The parameters of a device's plugin as they are now, in the plugin's
   /// order: what a generic parameter panel shows.

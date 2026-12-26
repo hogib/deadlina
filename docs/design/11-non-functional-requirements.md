@@ -48,7 +48,9 @@ Targets need something to be measured on.
 7. **(R1)** Sample rates from 44.1 kHz to 192 kHz; buffer sizes from 32 to 4096 samples.
 8. **(R1)** Processing uses several processor cores when tracks can be computed independently.
 9. **(R1)** Clip launches, loop points, automation and notes are placed to the exact sample
-   (docs 04, 05 and 08), whatever the buffer size.
+   (docs 04, 05, 06 and 08), whatever the buffer size.
+   - Between its points, a volume, pan or send follows its envelope on every sample, and a
+     parameter of a device takes a new value every 64 samples.
 
 ## Working with the Linux audio system
 
@@ -89,6 +91,9 @@ Targets need something to be measured on.
    Every frame stays within the 16.7 ms of 60 frames per second, so the interface's own share of
    rules 1 to 3 is met. At 4 pixels a track, the large project's 256 tracks do not all fit in the
    window's height.
+7. As measured in the same way, for the large project with a volume lane of 1,000 points shown under
+   each of its MIDI tracks (doc 06, "Automation"): medians from 0.14 to 0.63 ms a frame and 3.97 ms
+   at worst, over scrolling, zooming, playing, dragging a point and showing the whole length.
 
 ## Starting and loading
 
@@ -104,6 +109,8 @@ Targets need something to be measured on.
    any audio or display problem.
 2. **(R1)** Guarantees on saving, crash recovery and plugin failure are in docs 09 and 10.
 3. **(R1)** Exporting the same project twice gives identical files (doc 06).
+4. **(R1)** An export that fails or is cancelled leaves the file it was to replace as it was, and an
+   export cannot replace the project's own files (doc 06, "Export", rules 7 and 8).
 
 ## Accessibility and display
 

@@ -222,26 +222,27 @@ ShellTestCase {
         shell.run("view.both");
         const grid = findChild(view, "sessionGrid");
         tryVerify(() => grid.height > shell.session.headerHeight);
-        const headers = findChild(view, "trackHeaders");
-        tryVerify(() => headers.itemAtIndex(1) !== null);
+        tryVerify(() => findChild(view, "trackHeader1") !== null);
+        const audio = findChild(view, "trackHeader0");
+        const midi = findChild(view, "trackHeader1");
         mouseClick(grid, shell.session.sceneWidth + shell.session.columnWidth * 1.5, 8);
-        verify(headers.itemAtIndex(1).selected);
-        verify(!headers.itemAtIndex(0).selected);
+        verify(midi.selected);
+        verify(!audio.selected);
         verify(strip(view, 1).selected);
         compare(shell.devices.trackName, "MIDI 1");
 
-        mouseClick(headers.itemAtIndex(0), 40, 8);
-        verify(headers.itemAtIndex(0).selected);
+        mouseClick(audio, 40, 8);
+        verify(audio.selected);
         verify(strip(view, 0).selected);
         compare(shell.devices.trackName, "Audio 1");
         verify(!shell.workspace.clipVisible);
         // A MIDI track says that it cannot be heard.
-        compare(findChild(headers.itemAtIndex(1), "trackProblem").text, "No instrument");
-        verify(findChild(headers.itemAtIndex(1), "trackProblem").visible);
-        verify(!findChild(headers.itemAtIndex(0), "trackProblem").visible);
+        compare(findChild(midi, "trackProblem").text, "No instrument");
+        verify(findChild(midi, "trackProblem").visible);
+        verify(!findChild(audio, "trackProblem").visible);
 
         // A double-click on a header opens its devices.
-        mouseDoubleClickSequence(headers.itemAtIndex(1), 40, 8);
+        mouseDoubleClickSequence(midi, 40, 8);
         const chain = findChild(view, "deviceChain");
         tryVerify(() => chain.visible);
         tryVerify(() => chain.activeFocus);

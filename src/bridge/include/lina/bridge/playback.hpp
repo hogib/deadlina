@@ -2,6 +2,7 @@
 #ifndef LINA_BRIDGE_PLAYBACK_HPP
 #define LINA_BRIDGE_PLAYBACK_HPP
 
+#include "lina/engine/audio_buffer.hpp"
 #include "lina/engine/built_in_devices.hpp"
 #include "lina/engine/devices.hpp"
 #include "lina/engine/levels.hpp"
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -87,6 +89,21 @@ struct CompensatedDelay {
                          const CompensatedDelay &) = default;
 };
 
+/// The arrangement being rendered for an export (docs/design/06, "Export"),
+/// piece by piece. Playback is in the export while this lives.
+class ExportSource {
+public:
+  ExportSource() = default;
+  ExportSource(const ExportSource &) = delete;
+  ExportSource &operator=(const ExportSource &) = delete;
+  ExportSource(ExportSource &&) = delete;
+  ExportSource &operator=(ExportSource &&) = delete;
+  virtual ~ExportSource() = default;
+
+  /// The next `frames` frames, at least one, in stereo.
+  [[nodiscard]] virtual engine::AudioBuffer next(std::int64_t frames) = 0;
+};
+
 /// What the interface needs of the playback engine. The application gives
 /// the interface an EnginePlayback; interface tests give it a fake.
 ///
@@ -103,9 +120,12 @@ public:
   virtual ~Playback() = default;
 
   /// Plays `project` from now on, built anew. Relative media paths are
-  /// looked for in `mediaFolder`, an absolute path.
+  /// looked for from `mediaBase`, the project's folder: an absolute path.
   virtual void setProject(const model::Project &project,
-                          const std::filesystem::path &mediaFolder) = 0;
+                          const std::filesystem::path &mediaBase) = 0;
+  /// The project was saved into a folder: relative media paths start there
+  /// from now on.
+  virtual void setMediaBase(const std::filesystem::path &mediaBase) = 0;
 
   /// Follows one edit: `changes` is what the document returned, `project`
   /// the document after it. Every change set is passed on, in order.
@@ -159,6 +179,31 @@ public:
   [[nodiscard]] virtual SessionView
   session(const model::Project &project) const = 0;
 
+  // --- Export (docs/design/06, "Export") ---
+
+  /// Begins to render the arrangement from `from` at `sampleRate` frames a
+  /// second; playback stops. The session, the metronome and what comes in
+  /// have no part in it, every envelope is followed, and all of it is as it
+  /// was once the object is gone. The transport shows as stopped meanwhile
+  /// and cannot be started (std::logic_error). Needs no output. The object
+  /// must go before the playback does.
+  [[nodiscard]] virtual std::unique_ptr<ExportSource>
+  startExport(const model::Project &project, model::TickPosition from,
+              std::int64_t sampleRate) = 0;
+
+  // --- Automation (docs/design/06, "Automation") ---
+
+  /// The envelopes that are not followed from now on, because their
+  /// parameters were set by hand (rule 4): these and no others.
+  /// setProject() forgets them.
+  virtual void
+  setAutomationSuspended(const std::vector<model::EnvelopeId> &envelopes) = 0;
+  /// The envelopes whose parameters stand still from now on, each at the
+  /// value given, because the session has taken their track over: these and
+  /// no others. setProject() forgets them.
+  virtual void
+  setAutomationHeld(const std::vector<engine::HeldEnvelope> &envelopes) = 0;
+
   // --- Hosted plugins (docs/design/15-plugin-hosting.md) ---
   //
   // See engine::Engine for the rules. Nothing here writes to the document:
@@ -191,6 +236,14 @@ public:
   /// pulled, with how many changes it has reported.
   [[nodiscard]] virtual std::vector<engine::DeviceStateChange>
   devicesWithChangedState() const = 0;
+  /// The devices whose state differs from what was last pulled only because
+  /// their automation moved them, as far as is known: a save leaves them.
+  [[nodiscard]] virtual std::vector<model::DeviceId>
+  devicesMovedByAutomation() const = 0;
+  /// The parameters the user took hold of in plugins' own editors since the
+  /// last call. They have stopped following their automation.
+  [[nodiscard]] virtual std::vector<engine::TouchedParameter>
+  takeTouchedParameters() = 0;
 
   /// What a generic parameter panel shows of a device.
   [[nodiscard]] virtual std::vector<engine::DeviceParameter>

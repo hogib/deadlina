@@ -23,7 +23,11 @@
 // reads a typed gain, held to its range, where the gain reads none. Built with
 // LINA_TEST_VST3_REFUSE defined, the factory makes the effect once, for the
 // host to list it, and refuses every time after, so that the host cannot make
-// it to run it.
+// it to run it. Built with LINA_TEST_VST3_LATE defined, it is "LINA test VST3
+// late": what comes in is multiplied by 2 v (1 - m), m the normalised "Mode",
+// and put out 100 frames later, a delay it reports; it has an event input too,
+// and a note-on adds its velocity (0 to 1) to what comes in on its frame. Its
+// event output gives every event on at once.
 #include "pluginterfaces/base/funknown.h"
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/base/ipluginbase.h"
@@ -31,6 +35,7 @@
 #include "pluginterfaces/vst/ivstaudioprocessor.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "pluginterfaces/vst/ivstevents.h"
 #include "pluginterfaces/vst/ivstparameterchanges.h"
 #include "pluginterfaces/vst/vsttypes.h"
 
@@ -62,8 +67,7 @@ constexpr Vst::ParamID modeId = 2;
 constexpr int32 modeSteps = 2;
 constexpr double defaultGain = 0.5;
 
-// The class identifier of the effect.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
+// Class identifiers.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays)
 constexpr TUID controllerId =
     INLINE_UID(0x4c494e41, 0x54455354, 0x43545243, 0x4c4c5552);
@@ -77,12 +81,24 @@ constexpr double gainScale = 4.0;
 // It lists two more classes: a controller class of its own, which it does
 // not make, and a third that it cannot describe.
 constexpr int32 classCount = 3;
+#elifdef LINA_TEST_VST3_LATE
+constexpr TUID effectId =
+    INLINE_UID(0x4c494e41, 0x54455354, 0x56535433, 0x4c415445);
+constexpr const char *effectName = "LINA test VST3 late";
+constexpr double gainScale = 2.0;
+constexpr int32 classCount = 1;
 #else
 constexpr TUID effectId =
     INLINE_UID(0x4c494e41, 0x54455354, 0x56535433, 0x4741494e);
 constexpr const char *effectName = "LINA test VST3 gain";
 constexpr double gainScale = 2.0;
 constexpr int32 classCount = 1;
+#endif
+
+#ifdef LINA_TEST_VST3_LATE
+constexpr std::size_t delayFrames = 100;
+#else
+constexpr std::size_t delayFrames = 0;
 #endif
 
 /// Copies ASCII text into a VST3 UTF-16 string of `Size` units.
@@ -247,18 +263,20 @@ public:
     return kResultOk;
   }
   int32 PLUGIN_API getBusCount(Vst::MediaType type,
-                               Vst::BusDirection /*direction*/) override {
-    return type == Vst::kAudio ? 1 : 0;
+                               Vst::BusDirection direction) override {
+    const bool one = type == Vst::kAudio || delayFrames > 0;
+    return one && (direction == Vst::kInput || direction == Vst::kOutput) ? 1
+                                                                          : 0;
   }
   tresult PLUGIN_API getBusInfo(Vst::MediaType type,
                                 Vst::BusDirection direction, int32 index,
                                 Vst::BusInfo &bus) override {
-    if (type != Vst::kAudio || index != 0) {
+    if (index >= getBusCount(type, direction)) {
       return kInvalidArgument;
     }
-    bus.mediaType = Vst::kAudio;
+    bus.mediaType = type;
     bus.direction = direction;
-    bus.channelCount = 2;
+    bus.channelCount = type == Vst::kAudio ? 2 : 16;
     copyText(std::span(bus.name),
              direction == Vst::kInput ? "Input" : "Output");
     bus.busType = Vst::kMain;
@@ -320,7 +338,9 @@ public:
   tresult PLUGIN_API canProcessSampleSize(int32 size) override {
     return size == Vst::kSample32 ? kResultTrue : kResultFalse;
   }
-  uint32 PLUGIN_API getLatencySamples() override { return 0; }
+  uint32 PLUGIN_API getLatencySamples() override {
+    return static_cast<uint32>(delayFrames);
+  }
   tresult PLUGIN_API setupProcessing(Vst::ProcessSetup & /*setup*/) override {
     return kResultOk;
   }
@@ -332,8 +352,10 @@ public:
     if (data.numInputs < 1 || data.numOutputs < 1 || data.numSamples <= 0) {
       return kResultOk;
     }
-    const auto gain =
-        static_cast<float>(gainScale * gain_.load(std::memory_order_relaxed));
+    const double open =
+        delayFrames == 0 ? 1.0 : 1.0 - mode_.load(std::memory_order_relaxed);
+    const auto gain = static_cast<float>(
+        gainScale * gain_.load(std::memory_order_relaxed) * open);
     const auto frames = static_cast<std::size_t>(data.numSamples);
     const auto &in = *data.inputs;
     const auto &out = *data.outputs;
@@ -341,10 +363,29 @@ public:
                                static_cast<std::size_t>(in.numChannels));
     const std::span outChannels(out.channelBuffers32,
                                 static_cast<std::size_t>(out.numChannels));
-    for (const auto [source, target] :
-         std::views::zip(inChannels, outChannels)) {
-      std::ranges::transform(std::span(source, frames), target,
-                             [gain](float sample) { return sample * gain; });
+    if constexpr (delayFrames == 0) {
+      for (const auto [source, target] :
+           std::views::zip(inChannels, outChannels)) {
+        std::ranges::transform(std::span(source, frames), target,
+                               [gain](float sample) { return sample * gain; });
+      }
+    } else {
+      std::size_t position = position_;
+      for (const auto [source, target, line] :
+           std::views::zip(inChannels, outChannels, delayed_)) {
+        position = position_;
+        int32 frame = 0;
+        std::ranges::transform(
+            std::span(source, frames), target, [&](float sample) {
+              const float out = line.at(position);
+              line.at(position) =
+                  (sample * gain) + notesOn(data.inputEvents, frame++);
+              position = (position + 1) % line.size();
+              return out;
+            });
+      }
+      position_ = position;
+      giveOn(data.inputEvents, data.outputEvents);
     }
     return kResultOk;
   }
@@ -472,21 +513,47 @@ private:
     return kResultOk;
   }
 
+  /// The sum of the velocities of the notes that begin on `frame`.
+  static float notesOn(Vst::IEventList *events, int32 frame) {
+    float sum = 0.0F;
+    const int32 count = events == nullptr ? 0 : events->getEventCount();
+    for (int32 index = 0; index < count; ++index) {
+      Vst::Event event{};
+      if (events->getEvent(index, event) == kResultOk &&
+          event.type == Vst::Event::kNoteOnEvent &&
+          event.sampleOffset == frame) {
+        sum += event.noteOn.velocity;
+      }
+    }
+    return sum;
+  }
+
+  static void giveOn(Vst::IEventList *from, Vst::IEventList *to) {
+    const int32 count =
+        from == nullptr || to == nullptr ? 0 : from->getEventCount();
+    for (int32 index = 0; index < count; ++index) {
+      Vst::Event event{};
+      if (from->getEvent(index, event) == kResultOk) {
+        to->addEvent(event);
+      }
+    }
+  }
+
   void takeParameterChanges(Vst::IParameterChanges *changes) {
     if (changes == nullptr) {
       return;
     }
     for (int32 index = 0; index < changes->getParameterCount(); ++index) {
       Vst::IParamValueQueue *queue = changes->getParameterData(index);
-      if (queue == nullptr || queue->getParameterId() != gainId ||
-          queue->getPointCount() <= 0) {
+      if (queue == nullptr || queue->getPointCount() <= 0) {
         continue;
       }
       int32 offset = 0;
       Vst::ParamValue value = 0.0;
       if (queue->getPoint(queue->getPointCount() - 1, offset, value) ==
           kResultOk) {
-        gain_.store(std::clamp(value, 0.0, 1.0), std::memory_order_relaxed);
+        (queue->getParameterId() == gainId ? gain_ : mode_)
+            .store(std::clamp(value, 0.0, 1.0), std::memory_order_relaxed);
       }
     }
   }
@@ -494,6 +561,10 @@ private:
   std::atomic<uint32> references_{1};
   std::atomic<double> gain_{defaultGain};
   std::atomic<double> mode_{0.0};
+  /// The late variant's delay lines, one per channel, and where they are.
+  std::array<std::array<float, std::max<std::size_t>(delayFrames, 1)>, 2>
+      delayed_{};
+  std::size_t position_ = 0;
 };
 
 /// The module's factory, of which there is one for the life of the module.

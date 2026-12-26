@@ -214,7 +214,9 @@ private:
   gridFor(Qt::KeyboardModifiers modifiers) const;
   [[nodiscard]] model::TickDuration step() const;
   [[nodiscard]] std::vector<model::Note> selectedNotes() const;
-  void startDrag(Drag &drag, Qt::KeyboardModifiers modifiers);
+  /// False, and the drag is over, when it needs a step of the document while
+  /// another gesture has one open.
+  bool startDrag(Drag &drag, Qt::KeyboardModifiers modifiers);
   void dragTo(const Drag &drag, QPointF point, Qt::KeyboardModifiers modifiers);
   void bandTo(const Drag &drag);
   [[nodiscard]] QRectF bandOf(const Drag &drag) const;

@@ -68,6 +68,25 @@ struct DeviceStateChange {
                          const DeviceStateChange &) = default;
 };
 
+/// An envelope that is not followed, and the value its parameter keeps
+/// instead, in the document's unit.
+struct HeldEnvelope {
+  model::EnvelopeId envelope;
+  double value{0.0};
+
+  friend bool operator==(const HeldEnvelope &, const HeldEnvelope &) = default;
+};
+
+/// A parameter the user took hold of in the plugin's own editor.
+struct TouchedParameter {
+  model::DeviceId device;
+  /// As DeviceParameter::id.
+  std::string parameter;
+
+  friend bool operator==(const TouchedParameter &,
+                         const TouchedParameter &) = default;
+};
+
 /// One parameter of a hosted plugin or a built-in device as it is now: what a
 /// generic parameter panel shows (doc 15, "Editor windows", 4). Values are
 /// normalised to 0..1, as the document stores them (doc 09, open question 5).
@@ -82,6 +101,9 @@ struct DeviceParameter {
   /// The unit, as the plugin gives it ("dB", "%"); may be empty.
   std::string label;
   double value{0.0};
+  /// The value without LINA's automation: the same as `value`, or for a
+  /// parameter that follows an envelope what it goes back to afterwards.
+  double restValue{0.0};
   double defaultValue{0.0};
   /// The value as the plugin writes it, with its unit.
   std::string text;

@@ -10,7 +10,9 @@
 
 #include <QKeySequence>
 
+#include <algorithm>
 #include <functional>
+#include <set>
 #include <utility>
 
 namespace lina::ui {
@@ -38,7 +40,28 @@ void Shell::connectMixer() {
                                 .track->id);
         }
       });
+  // A track that a session clip has taken over does not follow its
+  // arrangement's automation (doc 06, "Automation").
+  connect(&session_, &SessionController::stateChanged, this,
+          [this] { automation_.setHeldTracks(session_.suspendedTracks()); });
+  connect(arrangement_.lanes(), &AutomationLanes::selectionChanged, this,
+          [this] {
+            if (const auto track = arrangement_.lanes()->selectedTrack();
+                track.assigned()) {
+              selection_.select(track);
+            }
+          });
   connect(&selection_, &TrackSelection::changed, this, &Shell::refreshCommands);
+  // A device's plugin is asked for the text of a value, and the engine moves
+  // the value a block after the playhead or the envelope has: twice is
+  // enough to show where it came to rest.
+  constexpr int polls = 2;
+  connect(&transport_, &TransportController::positionChanged, this,
+          [this] { drivenPolls_ = polls; });
+  connect(&automation_, &AutomationController::changed, this,
+          [this] { drivenPolls_ = polls; });
+  connect(&automation_, &AutomationController::overridesChanged, this,
+          [this] { parameters_.refresh(); });
   connect(&controls_, &ControlEditor::draggingChanged, this,
           &Shell::refreshCommands);
   connect(&mixer_, &MixerController::oversChanged, this,
@@ -113,7 +136,9 @@ void Shell::addDevice(int row) {
 // --- What the engine reports ---
 
 void Shell::pollEngine(double seconds) {
-  parameters_.poll();
+  parameters_.poll(drivenPolls_ > 0 ? automation_.drivenDevices()
+                                    : std::set<model::DeviceId>{});
+  drivenPolls_ = std::max(drivenPolls_ - 1, 0);
   devices_.poll();
   if (!mixer_.everyFrame()) {
     mixer_.poll(seconds);

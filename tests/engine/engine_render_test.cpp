@@ -7,6 +7,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "lina/engine/internal/tracktion_access.hpp"
 #include "lina/engine/testing/engine_fixture.hpp"
 #include "reference_signal.hpp"
 #include "two_note_song.hpp"
@@ -277,6 +278,8 @@ TEST_CASE("a render to a WAV file writes the same samples as 32-bit float",
 TEST_CASE("an edit that makes no sound renders as silence",
           "[engine][render]") {
   EngineFixture fixture("render-silence");
+  // No project yet, so no envelope either.
+  fixture.engine.setAutomationSuspended({lina::model::EnvelopeId{1}});
   const auto empty = fixture.engine.renderOffline({
       .format = {.sampleRate = 44100.0, .blockSize = 256},
       .startFrame = 0,
@@ -390,4 +393,70 @@ TEST_CASE("a render request out of range is refused", "[engine][render]") {
   CHECK_FALSE(std::filesystem::exists(file));
   CHECK_FALSE(fixture.engine.hasManualDevice());
   CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("a render in pieces is the render in one", "[engine][render]") {
+  EngineFixture fixture("render-pieces");
+  addTwoNoteSong(fixture.engine);
+  const auto whole = fixture.engine.renderOffline(songFrom(12'345, 60'000));
+  const auto render = fixture.engine.startRender(
+      {.sampleRate = songSampleRate, .blockSize = 512}, 12'345);
+  std::vector<float> pieces;
+  for (std::int64_t done = 0; done < 60'000;) {
+    const auto count = std::min<std::int64_t>(512, 60'000 - done);
+    const auto audio = render->next(count);
+    pieces.insert(pieces.end(), audio.channels.at(1).begin(),
+                  audio.channels.at(1).end());
+    done += count;
+  }
+  CHECK(pieces == whole.channels.at(1));
+  CHECK_THROWS_AS(render->next(0), std::invalid_argument);
+}
+
+TEST_CASE("during a render in pieces the engine does nothing else",
+          "[engine][render]") {
+  EngineFixture fixture("render-pieces-guard");
+  Engine &engine = fixture.engine;
+  addTwoNoteSong(engine);
+  const StreamFormat format{.sampleRate = songSampleRate, .blockSize = 512};
+  const StreamFormat own{.sampleRate = songSampleRate, .blockSize = 100};
+  CHECK_THROWS_AS(engine.startRender(format, -1), std::invalid_argument);
+  engine.openManualDevice(own);
+  engine.play(24'000);
+  const auto before = engine.process(1'000);
+  {
+    const auto render = engine.startRender(format, 0);
+    std::ignore = render->next(2'000);
+    CHECK_THROWS_AS(engine.startRender(format, 0), std::logic_error);
+    CHECK_THROWS_AS(engine.renderOffline(wholeSong()), std::logic_error);
+    CHECK_THROWS_AS(engine.play(0), std::logic_error);
+    CHECK_THROWS_AS(engine.stop(), std::logic_error);
+    CHECK_THROWS_AS(engine.process(10), std::logic_error);
+    CHECK_THROWS_AS(engine.openManualDevice(own), std::logic_error);
+    CHECK_THROWS_AS(engine.closeManualDevice(), std::logic_error);
+    CHECK_THROWS_AS(engine.closeSystemDevice(), std::logic_error);
+    // What throws leaves the render as it was.
+    CHECK(render->next(512).frameCount() == 512);
+  }
+  // The caller's device is back, stopped, and plays as before.
+  CHECK(engine.hasManualDevice());
+  CHECK_FALSE(engine.isPlaying());
+  engine.play(24'000);
+  CHECK(engine.process(1'000).channels == before.channels);
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("a render in pieces says when the engine stopped underneath it",
+          "[engine][render]") {
+  EngineFixture fixture("render-pieces-stopped");
+  addTwoNoteSong(fixture.engine);
+  const auto render = fixture.engine.startRender(
+      {.sampleRate = songSampleRate, .blockSize = 512}, 0);
+  CHECK(render->next(512).frameCount() == 512);
+  CHECK_THROWS_AS(render->next(Engine::maxRenderFrameCount + 1),
+                  std::invalid_argument);
+  internal::TracktionAccess::edit(fixture.engine)
+      .getTransport()
+      .stop(false, false);
+  CHECK_THROWS_AS(render->next(512), std::runtime_error);
 }

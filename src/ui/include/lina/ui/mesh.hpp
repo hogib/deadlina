@@ -64,6 +64,8 @@ public:
   void triangle(const QRectF &area, Rgba colour);
   /// A triangle pointing down, its base the top of `area`.
   void triangleDown(const QRectF &area, Rgba colour);
+  /// A straight stroke `width` wide; nothing for one without length.
+  void line(QPointF from, QPointF to, double width, Rgba colour);
   /// Two strokes `width` wide from corner to corner of `area`: a refusal.
   void cross(const QRectF &area, double width, Rgba colour);
   /// A diamond touching the middle of each side of `area`.

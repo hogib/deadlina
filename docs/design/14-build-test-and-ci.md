@@ -40,10 +40,15 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
     does. `lina_model`, `lina_format` and `lina_dsp` never include JUCE and are unaffected.
   - Risk: Clang deprecates this mode after C++20 and may remove it. The remaining ways out would
     be a JUCE version that fixes the header, or a patch, which the project rules forbid.
-- **UBSan workaround (adopted).** In the `asan` preset the third-party library is built with UBSan's
-  function-type check off. JUCE's bundled LV2 libraries call a function through a pointer of a
-  slightly different type when an engine starts, and that check aborts on it. All other UBSan checks
-  and ASan stay on for third-party code, and LINA's own code keeps every check.
+- **UBSan workaround (adopted).** In the `asan` preset the third-party library is built with
+  UBSan's function-type check off. JUCE's bundled LV2 libraries call a function through a pointer
+  of a slightly different type when an engine starts, and that check aborts on it. All other UBSan
+  checks and ASan stay on for third-party code, but for the exemption below, and LINA's own code
+  keeps every check.
+- **UBSan exemption for the FLAC encoder (adopted).** In the `asan` preset the
+  pointer-arithmetic check (`pointer-overflow`) is off for one source file,
+  `juce_audio_formats.cpp`. JUCE's bundled FLAC encoder, which exports use, works out an address
+  from a null pointer that it never uses. ASan still checks every access the file makes.
 - Build options set for JUCE: web browser and curl off, JACK off for now, VST3 and LV2 hosting
   on, LADSPA off, its MP3 decoder on (an import format, doc 07; FLAC and Ogg Vorbis are on by
   default), and `JUCE_DISABLE_CAUTIOUS_PARAMETER_ID_CHECKING=1` (approved): JUCE's
@@ -109,6 +114,9 @@ Status: **draft**. Stack-dependent. This doc turns the testing and maintainabili
     contacts a display server, and fail if X's "Authorization required" appears in their output.
   - JUCE crashes on a VST3 plugin without a controller; the scan child absorbs the crash and the
     plugin is listed as failed.
+  - Tracktion looks for MIDI devices by a timer, first 5 ms after it starts, and stops the
+    transport for what it finds. LINA sets the interval to 0, which ends the search (doc 13,
+    "Engine bring-up", 2).
 - Starting an engine with LV2 hosting on makes JUCE read every LV2 bundle installed on the
   machine. Engine tests point `HOME` at a scratch folder so the user's own plugins stay out; the
   system-wide LV2 folders cannot be redirected, so tests must not depend on what is found there.
@@ -176,7 +184,9 @@ reconsidered if its quality turns out not to be good enough.
 | Session timing | Launch boundaries, scene launch, stop, record rounding, at the exact sample | Catch2 | Engine driven block by block |
 | Recording | Monitoring, the count-in and the metronome, takes into slots and into the arrangement placed by the record delay, live MIDI, the writer's files and lost frames, takes cut short; taking a recording into the document (`lina_media`) and `clearRange` (`lina_model`) | Catch2 | Engine driven block by block, its manual device fed known input signals and MIDI; the fake sound system's input channels and reported input delay for a system device; the MIDI probe, which also writes down controller and pitch wheel messages |
 | Interface | Controllers and models in C++; QML components and custom items with synthesized input; the application started offscreen without audio | Catch2 and Qt Quick Test, offscreen | Qt; `QT_QUICK_BACKEND=rhi` must be set or the offscreen platform silently picks the software renderer, and `QSG_RHI_BACKEND=null` too, because the offscreen platform has no OpenGL without a display server (the null backend still runs the real scene-graph renderer) |
-| Plugin hosting | Scanning in child processes, caching, hosting, state, placeholders, editors behind a seam | Catch2 | LINA's own test plugins: one LV2 binary with gain, tone (instrument), crash, hang and refuse bundles, and VST3 gain, crash, refuse and twin variants (the twin's class ID has the gain plugin's JUCE hash), built only from the LV2 headers and VST3 SDK bundled in JUCE |
+| Plugin hosting | Scanning in child processes, caching, hosting, state, placeholders, editors behind a seam | Catch2 | LINA's own test plugins: one LV2 binary with gain, tone (instrument), crash, hang and refuse bundles, and VST3 gain, crash, refuse, twin and late variants (the twin's class ID has the gain plugin's JUCE hash; the late one delays by 100 frames and reports it), built only from the LV2 headers and VST3 SDK bundled in JUCE |
+| Automation | Curves against formulas; every kind of parameter on its exact frames in several block sizes, behind delays, through edits, overrides, holds, count-ins and bypass; lanes and controls | Catch2 and Qt Quick Test | As the tiers for the engine, plugin hosting and the interface |
+| Export | Every format read back, dither, the same bytes twice, a disk that fails at every step, targets that are refused, cancelling, closing | Catch2 and Qt Quick Test | Nothing for the file; the fake playback for the dialog; one test runs the application without audio |
 | Benches | The targets of doc 11 on the reference machine | Own harness | Not part of the gating suite at first |
 
 - Tests never open a real audio device, read the wall clock, sleep, use the network or use
@@ -192,12 +202,15 @@ reconsidered if its quality turns out not to be good enough.
     real (100 ms).
   - The recording writer's thread wakes every 20 ms while a track is armed. Tests empty the
     rings themselves (`Engine::flushRecordings()`), so no result depends on when it wakes.
+  - An exported file is made safe on the disk by a real thread. Tests wait for it in the event loop;
+    the dialog's test allows 60 s, for a busy disk.
 - A fuzz target for the project file reader is built when `LINA_BUILD_FUZZERS` is on (Clang
   only). It is not part of the gating suite; its seed corpus is replayed by an ordinary test.
 - Longer runs outside the gating suite: `LINA_PROJECTION_SOAK=<n>` multiplies the projection
   oracle's sequences; `lina_projection_bench` measures edits on a reference-size project and
-  `lina_projection_large_bench` on doc 11's large project, counting the playback graphs each
-  edit builds. Timing targets are checked by the benches only, never by the gating suite.
+  `lina_projection_large_bench` on doc 11's large project, automation included, counting the
+  playback graphs each edit builds. Timing targets are checked by the benches only, never by the
+  gating suite.
 - `lina_device_bench` measures what each of LINA's own devices costs: one device on one thread, at
   48 kHz in blocks of 256 frames, at rest, with every parameter changed once a block, with every
   parameter changed every 16 frames, and bypassed. It prints the median, its share of one core
@@ -209,10 +222,12 @@ reconsidered if its quality turns out not to be good enough.
   with a playback that does nothing. Each frame is one input step, sent as the application
   receives it, and one `grabWindow()`; five frames warm up, then 60 to 300 are timed. Polishing,
   synchronising and the scene-graph renderer all run; the GPU's work and the engine's are missing.
+  Automation lanes have scenarios of their own, with 1,000 points on every MIDI track.
   The figures are in doc 11 ("Interface responsiveness", 6) and doc 13 ("The views as built", 9).
 - `LINA_UPDATE_AUDIO_REFS=1` rewrites the reference audio and fails the test on purpose.
   `tests/audio-refs/tone.flac` was made with `flac --best` from a 0.25 second 1 kHz tone at
-  48 kHz, 16 bit; JUCE's bundled FLAC encoder trips UBSan and is not used in tests.
+  48 kHz, 16 bit. The export tests write FLAC with JUCE's bundled encoder ("Dependencies", UBSan
+  exemption).
   `tone-44k.mp3` and `tone-44k.ogg` are 0.25 seconds of a 1 kHz sine at 44.1 kHz, stereo, made
   with ffmpeg and encoded with LAME and libvorbis; the exact commands are in
   `tests/media/import_test.cpp`. `follow-tempo.wav` and `projection-mix.wav` are written by the
@@ -301,7 +316,9 @@ tail and noise. The measures and limits are adopted.
 5. The figures must be the same on every machine. Tests never depend on what is installed:
    system plugin folders are exercised through `HOME/.lv2` with LINA's own test plugins, and code
    does not probe the real file system for its choices. Waits on worker threads use a single
-   count of unfinished work, so the branches they take do not depend on timing.
+   count of unfinished work, so the branches they take do not depend on timing. The coverage
+   counters are atomic (`-fprofile-update=atomic`): an increment lost between two audio threads
+   would make a branch that never ran look covered.
 
 ## Continuous integration
 

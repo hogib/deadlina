@@ -542,6 +542,8 @@ struct Engine::Impl {
   /// Starts playback on the open device, whose format is `format`.
   void start(const StreamFormat &format, std::int64_t startFrame,
              const internal::CountInRun &countIn = {});
+  /// Throws std::logic_error while a Render is under way.
+  void requireNoRender(const char *caller) const;
   /// The format of the open device, of either kind. `caller` is named in
   /// the std::logic_error thrown when there is none.
   [[nodiscard]] StreamFormat requireDevice(const char *caller) const;
@@ -618,6 +620,8 @@ struct Engine::Impl {
   std::int64_t deviceOutputLatency = 0;
   /// The manual device's input channels.
   int manualInputs = 0;
+  /// A Render is under way.
+  bool rendering = false;
   /// The time signature of the project last given.
   model::TimeSignature signature;
   /// Tracks asked to record a slot while the transport was stopped, and
@@ -649,6 +653,7 @@ public:
     impl.session.setRendering(true);
     impl.live.setRendering(true);
     impl.runner.setRendering(true);
+    impl.projection.setRendering(true);
     impl.closeHosted();
     impl.openHosted(format, 0);
   }
@@ -671,6 +676,7 @@ private:
       std::ignore = impl_->projection.takeLevels();
       try {
         impl_->closeHosted();
+        impl_->projection.setRendering(false);
         if (previous_) {
           impl_->openHosted(*previous_, latency_, inputLatency_);
         }
@@ -714,6 +720,11 @@ void Engine::Impl::openHosted(const StreamFormat &format,
   host.initialise(parameters);
   host.prepareToPlay(format.sampleRate, format.blockSize);
   manager.dispatchPendingUpdates();
+  // The engine looks for MIDI devices by a timer that it starts when it
+  // starts, and stops the transport for what it finds. LINA opens none
+  // through it, and a render that returns to the event loop between its
+  // pieces would go on in silence. Without an interval, the timer stops.
+  manager.setMidiDeviceScanIntervalSeconds(0);
   // The engine mutes its output when a block takes longer to compute than to
   // play. That reads the wall clock, and a manual device has no deadline. A
   // system device that cannot keep up drops out instead (doc 11, "Audio").
@@ -993,6 +1004,13 @@ Engine::Impl::request(model::TrackId track, internal::LaneAction action,
   };
 }
 
+void Engine::Impl::requireNoRender(const char *caller) const {
+  if (rendering) {
+    throw std::logic_error(std::string(caller) +
+                           " cannot be called during a render");
+  }
+}
+
 StreamFormat Engine::Impl::requireDevice(const char *caller) const {
   if (!hosted) {
     throw std::logic_error(std::string(caller) + " needs a device");
@@ -1011,17 +1029,22 @@ Engine::~Engine() {
 }
 
 void Engine::setProject(const model::Project &project,
-                        const std::filesystem::path &mediaFolder) {
+                        const std::filesystem::path &mediaBase) {
   requireMessageThread("Engine::setProject");
   impl_->signature = project.timeSignature;
   impl_->builtIns.setTempo(project.tempo.beatsPerMinute());
   try {
-    impl_->projection.build(project, mediaFolder);
+    impl_->projection.build(project, mediaBase);
   } catch (...) {
     impl_->syncAfterEdit();
     throw;
   }
   impl_->syncAfterEdit();
+}
+
+void Engine::setMediaBase(const std::filesystem::path &mediaBase) {
+  requireMessageThread("Engine::setMediaBase");
+  impl_->projection.setMediaBase(mediaBase);
 }
 
 void Engine::applyChanges(const model::Project &project,
@@ -1056,6 +1079,7 @@ std::vector<model::ClipId> Engine::truncatedClips() const {
 void Engine::openManualDevice(const StreamFormat &format,
                               const ManualDeviceOptions &options) {
   requireMessageThread("Engine::openManualDevice");
+  impl_->requireNoRender("Engine::openManualDevice");
   validate(format);
   if (options.inputChannels < 0 ||
       std::cmp_greater(options.inputChannels,
@@ -1070,6 +1094,7 @@ void Engine::openManualDevice(const StreamFormat &format,
 
 void Engine::closeManualDevice() {
   requireMessageThread("Engine::closeManualDevice");
+  impl_->requireNoRender("Engine::closeManualDevice");
   if (impl_->hasManual()) {
     impl_->closeAll();
   }
@@ -1109,12 +1134,14 @@ std::vector<SystemDeviceInfo> Engine::listSystemDevices() {
 std::expected<SystemDevice, std::string>
 Engine::openSystemDevice(const SystemDeviceRequest &request) {
   requireMessageThread("Engine::openSystemDevice");
+  impl_->requireNoRender("Engine::openSystemDevice");
   validate(request.format);
   return impl_->openSystem(request);
 }
 
 void Engine::closeSystemDevice() {
   requireMessageThread("Engine::closeSystemDevice");
+  impl_->requireNoRender("Engine::closeSystemDevice");
   impl_->closeSystem();
 }
 
@@ -1128,6 +1155,7 @@ std::optional<std::string> Engine::systemDeviceFailure() const {
 
 void Engine::play(std::int64_t startFrame) {
   requireMessageThread("Engine::play");
+  impl_->requireNoRender("Engine::play");
   const auto format = impl_->requireDevice("Engine::play");
   if (startFrame < 0) {
     throw std::invalid_argument("Engine::play: negative start frame");
@@ -1137,6 +1165,7 @@ void Engine::play(std::int64_t startFrame) {
 
 void Engine::stop() {
   requireMessageThread("Engine::stop");
+  impl_->requireNoRender("Engine::stop");
   // Stopped during the count-in: the slots still wait for the next start.
   if (playhead().countIn > 0) {
     impl_->recordNext.merge(impl_->countingIn);
@@ -1175,6 +1204,7 @@ std::int64_t Engine::compensatedDelay() const {
 
 AudioBuffer Engine::process(std::int64_t frameCount) {
   requireMessageThread("Engine::process");
+  impl_->requireNoRender("Engine::process");
   if (!impl_->hasManual()) {
     throw std::logic_error("Engine::process needs the manual device");
   }
@@ -1187,6 +1217,7 @@ AudioBuffer Engine::process(std::int64_t frameCount) {
 
 AudioBuffer Engine::process(std::int64_t frameCount, const ManualInput &input) {
   requireMessageThread("Engine::process");
+  impl_->requireNoRender("Engine::process");
   if (!impl_->hasManual()) {
     throw std::logic_error("Engine::process needs the manual device");
   }
@@ -1231,16 +1262,94 @@ AudioBuffer Engine::process(std::int64_t frameCount, const ManualInput &input) {
 
 AudioBuffer Engine::renderOffline(const RenderRequest &request) {
   requireMessageThread("Engine::renderOffline");
+  impl_->requireNoRender("Engine::renderOffline");
   validate(request);
   const Impl::RenderDevice device(*impl_, request.format);
   impl_->start(request.format, request.startFrame);
   return runDevice(impl_->runner, request.format, request.frameCount);
 }
 
+class Engine::Render::State {
+public:
+  State(Impl &impl, const StreamFormat &format, std::int64_t startFrame)
+      : impl_(&impl), device_(impl, format), format_(format), under_(impl),
+        delay_(startedDelay(impl, format, startFrame)) {}
+
+  AudioBuffer next(std::int64_t frameCount) {
+    // Better no file than one with a hole in it.
+    if (!impl_->edit->getTransport().isPlaying()) {
+      throw std::runtime_error("the engine stopped during the render");
+    }
+    while (delay_ > 0) {
+      const auto skipped = std::min<std::int64_t>(delay_, format_.blockSize);
+      std::ignore = runDevice(impl_->runner, format_, skipped);
+      delay_ -= skipped;
+    }
+    return runDevice(impl_->runner, format_, frameCount);
+  }
+
+private:
+  /// Starts the engine and returns what its graph, which is built by that,
+  /// delays everything by.
+  static std::int64_t startedDelay(Impl &impl, const StreamFormat &format,
+                                   std::int64_t startFrame) {
+    impl.start(format, startFrame);
+    return impl.edit->getTransport()
+        .getCurrentPlaybackContext()
+        ->getLatencySamples();
+  }
+
+  class Under {
+  public:
+    explicit Under(Impl &impl) : impl_(&impl) { impl.rendering = true; }
+    ~Under() { impl_->rendering = false; }
+    Under(const Under &) = delete;
+    Under &operator=(const Under &) = delete;
+    Under(Under &&) = delete;
+    Under &operator=(Under &&) = delete;
+
+  private:
+    Impl *impl_;
+  };
+
+  Impl *impl_;
+  Impl::RenderDevice device_;
+  StreamFormat format_;
+  Under under_;
+  /// Frames still to be left out.
+  std::int64_t delay_;
+};
+
+Engine::Render::Render(std::unique_ptr<State> state)
+    : state_(std::move(state)) {}
+
+Engine::Render::~Render() = default;
+
+AudioBuffer Engine::Render::next(std::int64_t frameCount) {
+  requireMessageThread("Engine::Render::next");
+  if (frameCount < 1 || frameCount > maxRenderFrameCount) {
+    throw std::invalid_argument("Engine::Render::next: frame count");
+  }
+  return state_->next(frameCount);
+}
+
+std::unique_ptr<Engine::Render> Engine::startRender(const StreamFormat &format,
+                                                    std::int64_t startFrame) {
+  requireMessageThread("Engine::startRender");
+  impl_->requireNoRender("Engine::startRender");
+  validate(format);
+  if (startFrame < 0) {
+    throw std::invalid_argument("Engine::startRender: negative start frame");
+  }
+  return std::make_unique<Render>(
+      std::make_unique<Render::State>(*impl_, format, startFrame));
+}
+
 std::expected<void, std::string>
 Engine::renderToWavFile(const RenderRequest &request,
                         const std::filesystem::path &file) {
   requireMessageThread("Engine::renderToWavFile");
+  impl_->requireNoRender("Engine::renderToWavFile");
   validate(request);
 
   const auto target = std::filesystem::absolute(file);
@@ -1541,6 +1650,17 @@ std::vector<TrackSession> Engine::sessionState() const {
   return tracks;
 }
 
+void Engine::setAutomationSuspended(
+    const std::vector<model::EnvelopeId> &envelopes) {
+  requireMessageThread("Engine::setAutomationSuspended");
+  impl_->projection.setSuspended({envelopes.begin(), envelopes.end()});
+}
+
+void Engine::setAutomationHeld(const std::vector<HeldEnvelope> &envelopes) {
+  requireMessageThread("Engine::setAutomationHeld");
+  impl_->projection.setHeld(envelopes);
+}
+
 void Engine::setPluginCatalog(const PluginCatalog &catalog) {
   requireMessageThread("Engine::setPluginCatalog");
   impl_->plugins.setCatalog(catalog);
@@ -1583,6 +1703,16 @@ std::optional<std::string> Engine::pullDeviceState(model::DeviceId device) {
 std::vector<DeviceStateChange> Engine::devicesWithChangedState() const {
   requireMessageThread("Engine::devicesWithChangedState");
   return impl_->plugins.changedStates();
+}
+
+std::vector<model::DeviceId> Engine::devicesMovedByAutomation() const {
+  requireMessageThread("Engine::devicesMovedByAutomation");
+  return impl_->plugins.movedByAutomation();
+}
+
+std::vector<TouchedParameter> Engine::takeTouchedParameters() {
+  requireMessageThread("Engine::takeTouchedParameters");
+  return impl_->plugins.takeTouched();
 }
 
 std::vector<DeviceParameter>

@@ -94,9 +94,11 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
    for a patch parameter, its property URI (doc 16). The engine translates to and from JUCE's
    names (`sym:`, `des:`).
 2. Parameter changes made from LINA (automation lanes, the generic panel, mapped controls) are
-   commands and are undoable.
+   commands and are undoable. A parameter that follows its envelope makes no undo step.
 3. Changes made inside a plugin's own editor are captured as part of the plugin's state (below)
-   and are undoable as one step per gesture (adopted).
+   and are undoable as one step per gesture (adopted). The value of a moved parameter that has
+   automation or a stored value is stored in the same step, because stored values apply over the
+   state.
 4. A value typed for a hosted plugin in the generic panel is checked, because JUCE answers any text
    with some value:
    - for a stepped parameter, the text must be the name of one of its values, or the same whole
@@ -108,20 +110,41 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
 5. A stepped parameter moves only between the plugin's own values, which need not be evenly
    spaced. The arrow keys and a drag go from one to the next. A typed name matches in any letter
    case, and an exact match wins.
+6. **Following an envelope.** LINA sets an automated parameter just before the frames it holds for,
+   and splits the plugin's block there: at every point, and every 64 frames while an envelope
+   moves. Each part gets its own MIDI, on its frames. Points close together make parts as short as
+   one frame. The MIDI of a split block has room for 1,024 messages; more of them, system exclusive
+   messages and larger output of the plugin's can still allocate on the audio thread.
+7. **When automation lets go**, by an override or because the envelope is removed, the parameter
+   goes back to the document's current value or, without one, to the value it had before it was
+   automated. A parameter the user has moved in the plugin's editor keeps its value.
+   `DeviceParameter` gives both the value played (`value`) and the one without automation
+   (`restValue`).
+8. **A move in the plugin's own editor** overrides the parameter's automation (doc 06, "Automation",
+   rule 4). The audio thread stops setting the parameter at once, before the main thread knows.
+   - A change inside a gesture is the user's. VST3 editors must report gestures; a VST3 change
+     without one is taken for the plugin's echo of the automation and ignored.
+   - LV2 editors may write without a gesture. Once an LV2 plugin's editor has been opened, a value
+     that differs from what LINA sent last counts as the user's.
+   - Limits: an LV2 editor that writes back an older automated value is taken for the user, and a
+     value it writes while LINA hands values over is missed.
+9. Plugins are not told that an export runs offline.
 
 ## Plugin state
 
 1. The document stores, per device: the plugin's format, identifier, name, vendor and version,
    and its opaque state (docs 09 and 10; encoding in doc 16).
 2. State is pulled from the running plugin and written into the document by a command when the
-   plugin reports that its state changed, and before the device is duplicated or copied. Saving
-   and recovery copies use what the document already holds. As built (adopted): the
-   app checks every 100 ms; a device whose plugin has reported changes and then been quiet for
-   0.5 s becomes one undoable step, "Change <device name>", so a burst of reports is one step.
-   While the user is in a gesture of their own the pull waits for it to end. Pending changes are
-   also taken before every edit, undo and redo, which covers duplicating and copying. Values LINA
-   itself hands to a plugin are not counted as the plugin's changes, and never cancel one that is
-   pending. If the state cannot be stored, the document is left as it is and a notice shows.
+   plugin reports that its state changed, and before the device is duplicated or copied. Saving and
+   recovery copies use what the document already holds. As built (adopted): the app checks every
+   100 ms; a device whose plugin has reported changes and then been quiet for 0.5 s becomes one
+   undoable step, "Change <device name>", so a burst of reports is one step. While the user is in a
+   gesture of their own the pull waits for it to end. Pending changes are also taken before every
+   edit, undo and redo, which covers duplicating and copying. Values LINA itself hands to a plugin
+   are not counted as the plugin's changes, and never cancel one that is pending. If the state
+   cannot be stored, the document is left as it is and a notice shows. In a project without a
+   folder, or one opened read-only, only the values of item 3 of "Parameters and automation" are
+   taken.
 3. Consequence: saving an unchanged project does not ask plugins for their state again, so the
    saved bytes do not change (doc 10). The fit check found that Tracktion's own saving re-fetches
    state on every save; LINA does not use that path.
@@ -131,8 +154,15 @@ with JUCE and Tracktion Engine. Items are *proposed* unless marked adopted.
    stored state could not be restored is skipped, so its stored state is kept and still reported
    missing (doc 09 rule 9). Save As pulls into the target folder; if it fails, nothing of it
    remains: no extra undo step, and state is still read from the old folder.
+   - As built, a device that has stored state and that, as far as is known, only LINA's automation
+     has moved since is skipped too, so that playing an automated project and saving it adds no
+     step. A plugin whose editor has been open and that has never reported anything is still asked.
 5. A stored state that could not be read is tried again when the folder state is read from
    changes. An untitled project reads no stored state.
+6. The state of an automated plugin holds whatever value the automation gave it last. The value a
+   parameter has without automation is therefore stored in the document: with the first point made
+   in its lane, or with the first state pulled while it is automated. Stored values apply over the
+   state.
 
 ## Missing plugins
 
@@ -185,6 +215,11 @@ are not.
    hosted plugins: the name of a choice in any letter case, or a number with or without its unit
    ("-6", "30 l", "150 %"). A value outside the range is refused, except that a level below the
    one that stands for silence is silence.
+10. **Automation.** The device's own engine plugin moves its parameters, at every point and every
+    64 frames while an envelope moves, without splitting the block (doc 13, "The projection as
+    built", 13 and 14). An envelope on a parameter that this version does not know, or does not let
+    automation move, is kept in the document and plays nothing; it does not make the device
+    missing.
 
 ## Open questions
 

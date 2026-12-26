@@ -65,6 +65,10 @@ public:
 
   // Appends all of `bytes`. After a failure part of them may be in the file.
   virtual std::expected<void, Error> write(std::string_view bytes) = 0;
+  // Replaces bytes written before, from `offset` on; all of `bytes` must lie
+  // within what was written. Appending goes on where it was.
+  virtual std::expected<void, Error> overwrite(std::uint64_t offset,
+                                               std::string_view bytes) = 0;
   // Flushes everything written so far to the disk.
   virtual std::expected<void, Error> sync() = 0;
 };

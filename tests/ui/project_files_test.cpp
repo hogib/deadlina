@@ -10,9 +10,11 @@
 #include "lina/model/command.hpp"
 #include "lina/ui/document_controller.hpp"
 #include "lina/ui/fault_text.hpp"
+#include "lina/ui/testing/fake_overviews.hpp"
 #include "lina/ui/testing/fake_playback.hpp"
 #include "lina/ui/testing/headless.hpp"
 #include "lina/ui/testing/scripted_file_system.hpp"
+#include "lina/ui/waveform.hpp"
 #include "support/builders.hpp"
 
 #include <QSignalSpy>
@@ -143,7 +145,56 @@ TEST_CASE("an open project comes back as it was saved", "[ui][files]") {
   CHECK(view.count() == 1);
   CHECK(lina.playback.projectsSet == 2);
   CHECK(lina.playback.project == lina.controller.project());
-  CHECK(lina.playback.mediaFolder == folder / "media");
+  CHECK(lina.playback.mediaBase == folder);
+}
+
+TEST_CASE("an imported file is where playback and the waveforms look for it",
+          "[ui][files]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-media-found");
+  const auto root = savedProject(scratch);
+  std::ofstream(scratch / "kick.wav") << "the kick";
+  {
+    Instance lina;
+    lina.controller.openFolder(root);
+    format::PosixFileSystem files;
+    const auto imported =
+        format::ProjectFolder(files, root).importMedia(scratch / "kick.wav");
+    REQUIRE(imported.has_value());
+    // The import went into the folder's media/.
+    CHECK(std::filesystem::exists(root / imported->path));
+    CHECK(std::filesystem::path(imported->path).parent_path() == "media");
+    model::MediaReference reference = model::testing::makeMedia(imported->path);
+    reference.contentHash = imported->contentHash;
+    REQUIRE(lina.controller.perform("import", model::AddMedia{reference}));
+    REQUIRE(lina.controller.save());
+  }
+
+  Instance later;
+  later.controller.openFolder(root);
+  REQUIRE(later.controller.project().media.size() == 1);
+  const model::MediaReference &media = later.controller.project().media.at(0);
+  CHECK(std::filesystem::exists(later.playback.mediaBase / media.path));
+  lina::ui::testing::FakeOverviews overviews;
+  lina::ui::WaveformStore waveforms(later.controller, overviews);
+  CHECK(waveforms.find(media.id) == nullptr);
+  REQUIRE(overviews.waiting.size() == 1);
+  CHECK(std::filesystem::exists(overviews.waiting.front().file));
+}
+
+TEST_CASE("a file imported right after the first save is found too",
+          "[ui][files]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-media-new");
+  std::ofstream(scratch / "kick.wav") << "the kick";
+  Instance lina;
+  CHECK(lina.playback.mediaBase == lina.controller.mediaBase());
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+  CHECK(lina.playback.projectsSet == 1);
+  format::PosixFileSystem files;
+  const auto imported = format::ProjectFolder(files, scratch / "Song")
+                            .importMedia(scratch / "kick.wav");
+  REQUIRE(imported.has_value());
+  CHECK(std::filesystem::exists(lina.playback.mediaBase / imported->path));
+  CHECK(lina.playback.mediaBase == lina.controller.mediaBase());
 }
 
 TEST_CASE("a project open elsewhere is reported, not opened", "[ui][files]") {
@@ -907,4 +958,95 @@ TEST_CASE("a plugin given no stored state is not pulled when it changes",
   lina.controller.flushPluginChanges();
 
   CHECK(lina.playback.pulled.empty());
+}
+
+TEST_CASE("a save leaves a device that only its automation has moved, and "
+          "redo with it",
+          "[ui][files][plugins]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-automated");
+  Instance lina;
+  const model::DeviceId echo = addRunningDevice(lina, "echo state");
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+  const auto states = [&] {
+    return std::ranges::distance(
+        std::filesystem::directory_iterator(scratch / "Song" / "state"));
+  };
+  CHECK(states() == 1);
+  REQUIRE(lina.controller.perform("Add Audio Track", audioTrack("Bass")));
+  lina.controller.undo();
+  REQUIRE(lina.controller.canRedo());
+
+  lina.playback.states[echo] = "moved by the automation";
+  lina.playback.movedByAutomation = {echo};
+  CHECK(lina.controller.save());
+  CHECK(lina.controller.canRedo());
+  CHECK(lina.controller.undoText() == "Undo Plugin state");
+  CHECK_FALSE(lina.controller.modified());
+  CHECK(states() == 1);
+
+  // A new device has no stored state yet, however it is moved.
+  const model::DeviceId added = addRunningDevice(lina, "added state");
+  lina.playback.movedByAutomation = {echo, added};
+  CHECK(lina.controller.save());
+  CHECK(states() == 2);
+
+  // What the plugin says itself is a step of its own, and saved.
+  lina.playback.states[echo] = "edited";
+  lina.playback.movedByAutomation.clear();
+  lina.playback.changedStates = {{.device = echo, .reports = 1}};
+  CHECK(lina.controller.save());
+  CHECK(lina.controller.undoText() == "Undo Change Echo");
+  CHECK_FALSE(lina.controller.modified());
+}
+
+TEST_CASE("with the state of an automated plugin goes the value its parameter "
+          "rests at",
+          "[ui][files][plugins]") {
+  const auto scratch = lina::ui::testing::enterHeadless("ui-files-rest");
+  Instance lina;
+  const model::DeviceId echo = addRunningDevice(lina, "echo state");
+  model::Envelope envelope;
+  envelope.target =
+      model::DeviceParameterTarget{.device = echo, .parameter = "mix"};
+  envelope.points = {{.time = {0}, .value = 1.0}};
+  REQUIRE(lina.controller.perform(
+      "Add", model::AddEnvelope{
+                 .track = lina.controller.project().tracks.at(0).id,
+                 .envelope = envelope,
+             }));
+  lina::engine::DeviceParameter mix;
+  mix.id = "mix";
+  mix.value = 1.0;
+  mix.restValue = 0.25;
+  lina::engine::DeviceParameter other;
+  other.id = "other";
+  lina.playback.parameters[echo] = {other, mix};
+  // One the document stores already keeps its value.
+  REQUIRE(lina.controller.perform("Set", model::SetDeviceProperty{
+                                             .device = echo,
+                                             .property =
+                                                 model::ParameterSettingValue{
+                                                     {
+                                                         .id = "other",
+                                                         .value = 0.5,
+                                                     },
+                                                 },
+                                         }));
+  envelope.target =
+      model::DeviceParameterTarget{.device = echo, .parameter = "other"};
+  REQUIRE(lina.controller.perform(
+      "Add", model::AddEnvelope{
+                 .track = lina.controller.project().tracks.at(0).id,
+                 .envelope = envelope,
+             }));
+  REQUIRE(lina.controller.saveAsFolder(scratch / "Song"));
+
+  Instance second;
+  lina.controller.requestNew();
+  second.controller.openFolder(scratch / "Song");
+  CHECK(second.controller.project().tracks.at(0).devices.at(0).parameters ==
+        std::vector{
+            model::ParameterValue{.id = "mix", .value = 0.25},
+            model::ParameterValue{.id = "other", .value = 0.5},
+        });
 }

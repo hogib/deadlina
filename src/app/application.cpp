@@ -85,9 +85,13 @@ Application::Application(const Options &options,
   // here (docs/design/15-plugin-hosting.md, "Plugin state", 2).
   pluginPoll_.setInterval(pluginPollInterval);
   QObject::connect(&pluginPoll_, &QTimer::timeout, &pluginPoll_, [this] {
-    shell_.document()->pollPluginStates(steadyNow());
-    shell_.pollEngine(
-        std::chrono::duration<double>(pluginPollInterval).count());
+    // An edit would end an export, and what the engine reports then is the
+    // export's doing.
+    if (!shell_.exporter()->running()) {
+      shell_.document()->pollPluginStates(steadyNow());
+      shell_.pollEngine(
+          std::chrono::duration<double>(pluginPollInterval).count());
+    }
   });
   pluginPoll_.start();
   // Shown last, when everything it shows is in place.
@@ -117,6 +121,8 @@ void Application::usePlugins(engine::PluginCatalog catalog) {
 }
 
 void Application::closeAudioOutput() {
+  // An export holds the engine's output.
+  shell_.exporter()->close();
   playback_.closeOutput();
   shell_.transport()->refreshOutput();
 }

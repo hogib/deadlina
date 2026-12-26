@@ -199,7 +199,7 @@ const Waveform *WaveformStore::find(model::MediaId media) {
   entries_.emplace(media.value, Entry{.ticket = ticket, .waveform = nullptr});
   const std::filesystem::path path(reference->path);
   const std::filesystem::path file =
-      path.is_absolute() ? path : document_->mediaFolder() / path;
+      path.is_absolute() ? path : document_->mediaBase() / path;
   source_->request(
       file, reference->contentHash, document_->folder().value_or(""),
       [self = QPointer(this), media,

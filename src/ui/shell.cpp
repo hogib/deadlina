@@ -6,6 +6,7 @@
 #include <QKeySequence>
 
 #include <algorithm>
+#include <chrono>
 
 namespace lina::ui {
 
@@ -31,10 +32,15 @@ Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
                         ? std::make_unique<MediaOverviewSource>(files)
                         : nullptr),
       waveforms_(document_, overviews == nullptr ? *ownOverviews_ : *overviews),
-      arrangement_(document_, transport_, appearance_),
+      automation_(document_, transport_, playback),
+      exporter_(
+          document_, automation_, playback, files,
+          [] { return std::chrono::steady_clock::now().time_since_epoch(); }),
+      arrangement_(document_, transport_, automation_, appearance_),
       session_(document_, transport_, playback, appearance_),
       editor_(document_, appearance_), selection_(document_),
-      parameters_(document_, playback), controls_(document_, parameters_),
+      parameters_(document_, playback),
+      controls_(document_, parameters_, automation_),
       mixer_(document_, playback),
       devices_(document_, selection_, parameters_, playback),
       builtIns_(playback) {
@@ -45,6 +51,7 @@ Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
   registerCommands();
   registerMixerCommands();
   registerDeviceCommands();
+  registerAutomationCommands();
   markRepeating();
 
   for (const auto signal : {
@@ -82,12 +89,21 @@ Shell::Shell(bridge::Playback &playback, format::FileSystem &files,
        }) {
     connect(&arrangement_, signal, this, &Shell::refreshCommands);
   }
+  for (const auto signal : {
+           &AutomationLanes::lanesChanged,
+           &AutomationLanes::selectionChanged,
+       }) {
+    connect(arrangement_.lanes(), signal, this, &Shell::refreshCommands);
+  }
+  connect(&automation_, &AutomationController::overridesChanged, this,
+          &Shell::refreshCommands);
   connect(&appearance_, &Appearance::scaleChanged, this,
           &Shell::refreshCommands);
   connect(&appearance_, &Appearance::modeChanged, this,
           &Shell::refreshCommands);
-  connect(document_.prompt(), &Prompt::changed, this,
-          [this] { commands_.setSuspended(document_.prompt()->active()); });
+  connect(document_.prompt(), &Prompt::changed, this, &Shell::suspendCommands);
+  connect(&exporter_, &ExportController::stateChanged, this,
+          &Shell::suspendCommands);
 
   // The view that has the keys is saved with the project, and comes back
   // with it.
@@ -122,6 +138,28 @@ QString Shell::windowTitle() const {
 }
 
 bool Shell::run(const QString &id) { return commands_.trigger(id); }
+
+void Shell::suspendCommands() {
+  commands_.setSuspended(document_.prompt()->active() || exporter_.isOpen());
+}
+
+void Shell::requestClose() {
+  if (!exporter_.running()) {
+    document_.requestQuit();
+    return;
+  }
+  if (document_.prompt()->active()) {
+    return;
+  }
+  document_.prompt()->ask(
+      tr("Stop the export?"), tr("The arrangement is still being exported."),
+      {tr("Go On Exporting"), tr("Stop and Close")}, 0, [this](int choice) {
+        if (choice == 1) {
+          exporter_.close();
+          document_.requestQuit();
+        }
+      });
+}
 
 bool Shell::sessionHasKeys() const {
   return workspace_.focusedPane() == Workspace::Pane::Session;
@@ -301,6 +339,14 @@ void Shell::registerCommands() {
                         "goes on working there."),
       .shortcuts = keys({ctrl | shift | Qt::Key_S}),
       .action = [this] { document_.requestSaveAs(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("project.export"),
+      .name = tr("Export Audio…"),
+      .description = tr("Writes the arrangement or the loop range to a WAV or "
+                        "FLAC file."),
+      .shortcuts = keys({ctrl | Qt::Key_E}),
+      .action = [this] { exporter_.show(); },
   });
   commands_.add({
       .id = QStringLiteral("app.quit"),
@@ -766,6 +812,25 @@ void Shell::registerCommands() {
   });
 }
 
+void Shell::registerAutomationCommands() {
+  commands_.add({
+      .id = QStringLiteral("automation.lanes"),
+      .name = tr("Show Automation Lanes"),
+      .description = tr("Shows the automation of every track in lanes under "
+                        "it, or hides them all."),
+      .shortcuts = keys({Qt::ControlModifier | Qt::Key_L}),
+      .action = [this] { arrangement_.lanes()->toggleAll(); },
+  });
+  commands_.add({
+      .id = QStringLiteral("automation.reenableAll"),
+      .name = tr("Re-enable Automation"),
+      .description = tr("Lets every control that was moved by hand follow "
+                        "its automation again."),
+      .shortcuts = {},
+      .action = [this] { automation_.reenableAll(); },
+  });
+}
+
 void Shell::markRepeating() {
   for (const char *id : {
            "edit.moveEarlier",
@@ -781,6 +846,17 @@ void Shell::markRepeating() {
   }
 }
 
+void Shell::refreshAutomationCommands() {
+  commands_.setEnabled(QStringLiteral("automation.lanes"),
+                       !document_.project().tracks.empty());
+  commands_.setName(QStringLiteral("automation.lanes"),
+                    arrangement_.lanes()->anyShown()
+                        ? tr("Hide Automation Lanes")
+                        : tr("Show Automation Lanes"));
+  commands_.setEnabled(QStringLiteral("automation.reenableAll"),
+                       automation_.overriddenCount() > 0);
+}
+
 void Shell::refreshCommands() {
   commands_.setName(QStringLiteral("edit.undo"), document_.undoText());
   commands_.setName(QStringLiteral("edit.redo"), document_.redoText());
@@ -792,7 +868,7 @@ void Shell::refreshCommands() {
   const bool session = sessionHasKeys();
   const bool editor = editorHasKeys();
   const bool devices = devicesHaveKeys();
-  bool selected = arrangement_.selectedCount() > 0;
+  bool selected = arrangement_.hasSelection();
   if (session) {
     selected = !session_.selectedClips().empty();
   } else if (editor) {
@@ -858,6 +934,7 @@ void Shell::refreshCommands() {
                        session_.sceneSelected());
   commands_.setEnabled(QStringLiteral("session.newMidiClip"),
                        session_.selectedCount() > 0);
+  refreshAutomationCommands();
   commands_.setName(QStringLiteral("view.followPlayhead"),
                     arrangement_.followPlayhead()
                         ? tr("Stop Following Playhead")

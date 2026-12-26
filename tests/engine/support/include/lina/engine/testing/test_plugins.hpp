@@ -2,7 +2,9 @@
 #ifndef LINA_ENGINE_TESTING_TEST_PLUGINS_HPP
 #define LINA_ENGINE_TESTING_TEST_PLUGINS_HPP
 
+#include "lina/engine/internal/automation.hpp"
 #include "lina/engine/internal/device_registry.hpp"
+#include "lina/engine/internal/hand_off.hpp"
 #include "lina/model/track.hpp"
 
 #include <tracktion_engine/tracktion_engine.h>
@@ -11,6 +13,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace lina::engine::testing {
@@ -83,9 +87,11 @@ private:
 
 /// Test effect: every channel comes out delayed by a whole number of sample
 /// frames and multiplied by a gain, y[n] = gain * x[n - delay], with silence
-/// before the first delayed frame. Unless told to (`reported`) it reports no
+/// before the first delayed frame. Made by delayGainDevice() it reports no
 /// latency, so the engine does not compensate for the delay and the shift is
-/// audible.
+/// audible; made by lateGainDevice() it reports the delay. An automated gain is
+/// followed frame by frame, on the frame of the arrangement that the audio it
+/// takes in belongs to.
 ///
 /// The delay and the gain values are read from the plugin's state when the
 /// plugin is made ready to play; set them before playing or rendering. The gain
@@ -108,13 +114,15 @@ public:
   static juce::ValueTree create(int delayFrames, float gain,
                                 bool reported = false);
 
-  /// The delay, when it is reported.
-  double getLatencySeconds() override;
-
   /// Writes the gain to the plugin's state and to the running plugin.
   /// Message thread.
   void setGain(float gain);
+  /// The gain's envelope from the next block on (values as gains), or null.
+  void setGainCurve(std::shared_ptr<const internal::AutomationCurve> curve) {
+    curve_.publish(std::move(curve));
+  }
 
+  double getLatencySeconds() override;
   juce::String getName() const override { return getPluginName(); }
   juce::String getPluginType() override { return xmlTypeName; }
   juce::String getSelectableDescription() override { return getName(); }
@@ -129,8 +137,10 @@ private:
   /// The last `delay` input frames of each channel, used as a ring.
   std::array<std::vector<float>, maxChannels> history_;
   std::size_t position_ = 0;
-  double reportedSeconds_ = 0.0;
   std::atomic<float> gain_{1.0F};
+  internal::HandOff<const internal::AutomationCurve> curve_;
+  double sampleRate_ = 0.0;
+  std::int64_t reportedDelay_ = 0;
 };
 
 /// Test plugin that writes down the note, controller and pitch wheel messages
@@ -224,6 +234,8 @@ inline constexpr int maxDeviceDelayFrames = 65'536;
 model::Device toneDevice();
 model::Device delayGainDevice(int delayFrames, float gain);
 /// The effect with its delay reported, which the engine compensates.
+model::Device lateGainDevice(int delayFrames, float gain);
+/// The same at unity gain.
 model::Device latentDevice(int delayFrames);
 model::Device midiProbeDevice();
 

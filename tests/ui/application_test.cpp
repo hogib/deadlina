@@ -10,14 +10,19 @@
 
 #include "lina/app/application.hpp"
 #include "lina/app/plugin_scan_runner.hpp"
+#include "lina/bridge/engine_playback.hpp"
+#include "lina/engine/engine.hpp"
+#include "lina/engine/message_thread.hpp"
 #include "lina/engine/testing/fake_sound_system.hpp"
 #include "lina/engine/testing/test_environment.hpp"
+#include "lina/media/audio_export.hpp"
 #include "lina/model/command.hpp"
 #include "lina/ui/document_controller.hpp"
 #include "lina/ui/object_ids.hpp"
 #include "lina/ui/parameter_control.hpp"
 #include "lina/ui/testing/fake_playback.hpp"
 #include "lina/ui/testing/headless.hpp"
+#include "support/builders.hpp"
 
 #include <QKeyEvent>
 #include <QQmlContext>
@@ -27,10 +32,14 @@
 #include <QTest>
 #include <QTimer>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -183,6 +192,66 @@ TEST_CASE("the application opens a project named on the command line",
     Application lina(options, scratch / "engine");
     CHECK(lina.shell().tracks()->count() == 1);
     CHECK(lina.window()->title() == "Song – LINA");
+  }
+  CHECK(assertions.count() == 0);
+}
+
+TEST_CASE("saving takes nothing that automation did to a built-in device for "
+          "an edit",
+          "[app][automation]") {
+  const auto scratch = lina::ui::testing::enterHeadless("app-own-automated");
+  const lina::engine::testing::AssertionCounter assertions;
+  const lina::ui::testing::GuiApplication qt;
+  {
+    const lina::engine::MessageThread messageThread;
+    lina::engine::Engine engine({.storageFolder = scratch / "engine"});
+    lina::bridge::EnginePlayback playback(engine);
+    lina::format::PosixFileSystem files;
+    lina::ui::DocumentController document(playback, files, "LINA test");
+    const auto run = [&document](const lina::model::Command &command) {
+      REQUIRE(document.perform("edit", command));
+    };
+    run(lina::model::AddTrack{
+        .kind = lina::model::TrackKind::Audio,
+        .name = "Voice",
+        .index = 0,
+    });
+    const lina::model::TrackId track = document.project().tracks.front().id;
+    const lina::engine::BuiltInDevice offered = playback.builtInDevices().at(0);
+    lina::model::Device tool;
+    tool.role = offered.role;
+    tool.plugin = offered.descriptor;
+    run(lina::model::AddDevice{.track = track, .device = tool, .index = 0});
+    const lina::model::DeviceId device =
+        document.project().tracks.front().devices.front().id;
+    // Without a stored value, which a lane would have brought along.
+    lina::model::Envelope envelope;
+    envelope.target = lina::model::DeviceParameterTarget{
+        .device = device,
+        .parameter = "gain",
+    };
+    envelope.points = {{.time = {0}, .value = 0.25}};
+    run(lina::model::AddEnvelope{.track = track, .envelope = envelope});
+    REQUIRE(document.saveAsFolder(scratch / "Song"));
+    const lina::model::Project saved = document.project();
+    const QString last = document.undoText();
+
+    std::chrono::nanoseconds now{0};
+    playback.openSilentOutput({.sampleRate = 48'000.0, .blockSize = 512},
+                              [&now] { return now; });
+    playback.play(document.project(), {});
+    playback.advance(4'096);
+    REQUIRE(playback.deviceParameters(device).front().value == 0.25);
+    for (int poll = 0; poll < 3; ++poll) {
+      now += std::chrono::seconds(5);
+      document.pollPluginStates(now);
+    }
+    CHECK(!document.modified());
+    REQUIRE(document.save());
+    CHECK(document.project() == saved);
+    CHECK(document.undoText() == last);
+    CHECK(!document.modified());
+    playback.stop();
   }
   CHECK(assertions.count() == 0);
 }
@@ -528,5 +597,98 @@ TEST_CASE("a plugin scan is followed, stopped and started again from the "
   }
   qInstallMessageHandler(nullptr);
   CHECK(warnings().empty());
+  CHECK(assertions.count() == 0);
+}
+
+TEST_CASE("the application exports what the arrangement plays, twice the "
+          "same",
+          "[app][export]") {
+  const auto scratch = lina::ui::testing::enterHeadless("app-export");
+  const lina::engine::testing::AssertionCounter assertions;
+  const lina::ui::testing::GuiApplication qt;
+  constexpr std::size_t clipFrames = 96'000;
+  constexpr std::size_t tailFrames = 48'000;
+  // A file of 32-bit floating point, made by the export's own writer.
+  std::vector<float> tone(clipFrames);
+  for (std::size_t frame = 0; frame < clipFrames; ++frame) {
+    tone.at(frame) =
+        static_cast<float>(0.5 * std::sin(static_cast<double>(frame) / 30.0));
+  }
+  lina::format::PosixFileSystem files;
+  auto source = lina::media::ExportFile::create(
+      files, scratch / "tone.wav", {.bitDepth = 32, .sampleRate = 48'000});
+  REQUIRE(source.has_value());
+  REQUIRE((*source)->write(tone, tone).has_value());
+  REQUIRE((*source)->finish().has_value());
+  // The samples are the last thing in the file.
+  const auto samplesOf = [](const std::filesystem::path &file,
+                            std::size_t frames) {
+    std::ifstream stream(file, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(stream),
+                            std::istreambuf_iterator<char>()};
+    std::vector<float> samples(2 * frames);
+    const std::size_t size = samples.size() * sizeof(float);
+    REQUIRE(bytes.size() > size);
+    std::memcpy(samples.data(), &bytes.at(bytes.size() - size), size);
+    return samples;
+  };
+  {
+    Application lina(withoutAudio(), scratch / "engine");
+    auto &shell = lina.shell();
+    namespace model = lina::model;
+    const auto run = [&shell](const model::Command &command) {
+      REQUIRE(shell.document()->perform("edit", command));
+    };
+    run(model::AddMedia{
+        model::testing::makeMedia((scratch / "tone.wav").string()),
+    });
+    run(model::AddTrack{
+        .kind = model::TrackKind::Audio,
+        .name = "tone",
+        .index = 0,
+    });
+    const model::Project &project = shell.document()->project();
+    run(model::AddClip{
+        .container = project.tracks.front().id,
+        .clip = model::testing::makeAudioClip(project.media.front().id, {},
+                                              model::testing::beats(4)),
+    });
+    auto *exporter = shell.exporter();
+    exporter->setBitDepth(32);
+    exporter->setTailSeconds(1);
+    for (const char *name : {"one.wav", "two.wav"}) {
+      REQUIRE(shell.run("project.export"));
+      exporter->start(QUrl::fromLocalFile(
+          QString::fromStdString((scratch / name).string())));
+      REQUIRE(lina::ui::testing::spinUntil(
+          [exporter] { return !exporter->running(); }));
+      CAPTURE(exporter->message().toStdString());
+      CHECK(exporter->state() == lina::ui::ExportController::State::Done);
+      exporter->close();
+    }
+    const auto exported =
+        samplesOf(scratch / "one.wav", clipFrames + tailFrames);
+    CHECK(exported == samplesOf(scratch / "two.wav", clipFrames + tailFrames));
+    // The clip's edges are faded; between them it is the file, unchanged.
+    constexpr std::size_t edge = 1'000;
+    float worst = 0.0F;
+    for (std::size_t frame = edge; frame < clipFrames - edge; ++frame) {
+      worst =
+          std::max(worst, std::abs(exported.at(2 * frame) - tone.at(frame)));
+    }
+    // Tolerance: single precision.
+    CHECK(worst < 1e-6F);
+    CHECK(std::all_of(exported.begin() + (2 * (clipFrames + edge)),
+                      exported.end(),
+                      [](float sample) { return sample == 0.0F; }));
+
+    // Shutting down in the middle of one ends it and leaves no file.
+    REQUIRE(shell.run("project.export"));
+    exporter->start(QUrl::fromLocalFile(
+        QString::fromStdString((scratch / "three.wav").string())));
+    REQUIRE(exporter->running());
+  }
+  CHECK(!std::filesystem::exists(scratch / "three.wav"));
+  CHECK(!std::filesystem::exists(scratch / "three.wav.lina-partial"));
   CHECK(assertions.count() == 0);
 }

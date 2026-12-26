@@ -94,7 +94,10 @@ void DeviceParameters::forget(model::DeviceId device) {
   }
 }
 
-void DeviceParameters::poll() {
+void DeviceParameters::poll(const std::set<model::DeviceId> &driven) {
+  for (const model::DeviceId device : driven) {
+    forget(device);
+  }
   std::map<model::DeviceId, std::uint64_t> now;
   for (const engine::DeviceStateChange &change :
        playback_->devicesWithChangedState()) {

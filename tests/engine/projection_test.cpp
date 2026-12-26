@@ -326,20 +326,8 @@ TEST_CASE("what the projection does not play is ignored without a trace",
   fixture.edit(RenameScene{.scene = scene, .name = "D"});
   fixture.edit(MoveScene{.scene = scene, .index = 0});
   fixture.edit(MoveScene{.scene = scene, .index = 1});
-  // Automation and controller data.
-  Envelope volume;
-  volume.target = MixerTarget{MixerParameter::Volume};
-  volume.points = {{.time = beat(0), .value = -6.0}};
-  const EnvelopeId envelope = fixture.add<ObjectKind::Envelope>(
-      AddEnvelope{.track = midi, .envelope = volume});
-  fixture.edit(SetEnvelopePoints{
-      .envelope = envelope,
-      .points =
-          {
-              {.time = beat(0), .value = -12.0},
-              {.time = beat(4), .value = 0.0},
-          },
-  });
+  // Controller data. (Automation is projected:
+  // projection_automation_test.cpp.)
   fixture.edit(SetControllerData{
       .clip = clip,
       .data =
@@ -379,7 +367,6 @@ TEST_CASE("what the projection does not play is ignored without a trace",
   CHECK(sequencer.publishedSession() == session);
 
   // Taking the ignored things away again is ignored as well.
-  fixture.edit(RemoveEnvelope{envelope});
   fixture.edit(RemoveClip{slotClip});
   fixture.edit(RemoveScene{scene});
   CHECK(describeEdit(fixture.engine) == before);

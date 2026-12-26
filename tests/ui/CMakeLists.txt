@@ -42,11 +42,15 @@ target_compile_definitions(lina_ui_test_support PRIVATE
 lina_add_catch_test(lina_ui_tests
   SOURCES
     arrangement_test.cpp
+    automation_controller_test.cpp
+    automation_lanes_test.cpp
     clip_editor_test.cpp
     commands_test.cpp
+    control_automation_test.cpp
     devices_test.cpp
     document_controller_test.cpp
     drag_interrupt_test.cpp
+    export_controller_test.cpp
     mixer_test.cpp
     models_test.cpp
     preferences_test.cpp
@@ -76,7 +80,7 @@ target_link_libraries(lina_ui_frame_bench PRIVATE
 # The whole application, in process: Qt, JUCE, the bridge, the engine and the window.
 lina_add_catch_test(lina_app_tests
   SOURCES application_test.cpp
-  LIBRARIES lina::app lina::ui_test_support lina::engine_testing
+  LIBRARIES lina::app lina::ui_test_support lina::engine_testing lina::model_test_support
   PROPERTIES
     ENVIRONMENT_MODIFICATION "${lina_ui_tsan_suppressions}"
     FAIL_REGULAR_EXPRESSION "${lina_ui_test_failures}"

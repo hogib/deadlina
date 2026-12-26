@@ -4,6 +4,8 @@
 #include "lina/model/command.hpp"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
 #include <QKeyEvent>
 #include <QQmlEngine>
 #include <QQuickWindow>
@@ -99,6 +101,23 @@ void Harness::addMidiClip(Shell *shell, int track, int at, int length) {
           .container = tracks.at(static_cast<std::size_t>(track)).id,
           .clip = std::move(clip),
       });
+}
+
+void Harness::setVolume(Shell *shell, int track, double decibels) {
+  auto &document = *shell->document();
+  document.perform(
+      QStringLiteral("Volume"),
+      model::SetTrackProperty{
+          .track =
+              document.project().tracks.at(static_cast<std::size_t>(track)).id,
+          .property = model::VolumeValue{decibels},
+      });
+}
+
+QUrl Harness::scratchFile(const QString &name) {
+  const QString path = QDir::temp().filePath(name);
+  QFile::remove(path);
+  return QUrl::fromLocalFile(path);
 }
 
 QList<double> Harness::clipStarts(Shell *shell, int track) {

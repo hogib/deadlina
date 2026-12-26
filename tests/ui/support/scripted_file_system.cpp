@@ -1,7 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "lina/ui/testing/scripted_file_system.hpp"
 
+#include <memory>
+#include <string_view>
+#include <utility>
+
 namespace lina::ui::testing {
+
+namespace {
+
+/// A file whose writing fails while the test says so.
+class ScriptedFile final : public format::OutputFile {
+public:
+  ScriptedFile(std::unique_ptr<format::OutputFile> file,
+               std::shared_ptr<const bool> fails)
+      : file_(std::move(file)), fails_(std::move(fails)) {}
+
+  std::expected<void, format::Error> write(std::string_view bytes) override {
+    if (*fails_) {
+      return std::unexpected(format::Error{
+          .code = format::ErrorCode::Io,
+          .where = {},
+          .message = "no space left on device",
+      });
+    }
+    return file_->write(bytes);
+  }
+  std::expected<void, format::Error>
+  overwrite(std::uint64_t offset, std::string_view bytes) override {
+    return file_->overwrite(offset, bytes);
+  }
+  std::expected<void, format::Error> sync() override { return file_->sync(); }
+
+private:
+  std::unique_ptr<format::OutputFile> file_;
+  std::shared_ptr<const bool> fails_;
+};
+
+} // namespace
 
 std::expected<std::unique_ptr<format::InputFile>, format::Error>
 ScriptedFileSystem::openForReading(const std::filesystem::path &file,
@@ -19,7 +55,11 @@ ScriptedFileSystem::createFile(const std::filesystem::path &file,
         .message = "no space left on device",
     });
   }
-  return real_.createFile(file, permissions);
+  auto created = real_.createFile(file, permissions);
+  if (!created) {
+    return created;
+  }
+  return std::make_unique<ScriptedFile>(std::move(*created), failWriting_);
 }
 
 std::expected<void, format::Error>

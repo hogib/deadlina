@@ -119,6 +119,14 @@ public:
   devicesWithChangedState() const override {
     return {};
   }
+  [[nodiscard]] std::vector<model::DeviceId>
+  devicesMovedByAutomation() const override {
+    return {};
+  }
+  [[nodiscard]] std::vector<lina::engine::TouchedParameter>
+  takeTouchedParameters() override {
+    return {};
+  }
   [[nodiscard]] std::vector<lina::engine::DeviceParameter>
   deviceParameters(model::DeviceId /*device*/) const override {
     return {};
@@ -152,6 +160,16 @@ public:
   }
   void setMetronome(bool /*on*/) override {}
   void setCountIn(int /*bars*/) override {}
+  [[nodiscard]] std::unique_ptr<lina::bridge::ExportSource>
+  startExport(const model::Project & /*project*/, model::TickPosition /*from*/,
+              std::int64_t /*sampleRate*/) override {
+    return nullptr;
+  }
+  void setAutomationSuspended(
+      const std::vector<model::EnvelopeId> & /*envelopes*/) override {}
+  void setAutomationHeld(
+      const std::vector<lina::engine::HeldEnvelope> & /*envelopes*/) override {}
+  void setMediaBase(const std::filesystem::path & /*mediaBase*/) override {}
 
   bool playing{false};
   model::TickPosition position;
@@ -480,6 +498,86 @@ void arrangementScenarios(Bench &bench, const std::string &project) {
   }
 }
 
+/// The arrangement with a volume lane of 1,000 points under every MIDI
+/// track (docs/design/06, "Automation").
+void laneScenarios(Bench &bench, const std::string &project) {
+  ui::Shell &shell = bench.shell();
+  auto &arrangement = *shell.arrangement();
+  auto *timeline = bench.find<ui::ArrangementView>("timeline");
+  shell.workspace()->setViews(ui::Workspace::Views::ArrangementOnly);
+  std::vector<model::Command> commands;
+  for (const model::Track &track : shell.document()->project().tracks) {
+    if (track.kind != model::TrackKind::Midi) {
+      continue;
+    }
+    model::Envelope envelope;
+    envelope.target = model::MixerTarget{model::MixerParameter::Volume};
+    for (std::int64_t index = 0; index < 1'000; ++index) {
+      envelope.points.push_back({
+          .time = {index * model::ticksPerQuarter * 5 / 8},
+          .value = -12.0 + (10.0 * std::sin(static_cast<double>(index))),
+      });
+    }
+    commands.emplace_back(
+        model::AddEnvelope{.track = track.id, .envelope = envelope});
+  }
+  REQUIRE(shell.document()->perform("bench", commands));
+  arrangement.restoreView(1.0, {});
+  arrangement.scrollBy(0.0, -1e9);
+  shell.run("automation.lanes");
+  bench.frame();
+  bench.measure(project + ": lanes, scroll down and up", 200, [&](int step) {
+    bench.wheel(*timeline, {500.0, 300.0}, {0, step % 100 < 50 ? -120 : 120},
+                Qt::NoModifier);
+  });
+  bench.measure(project + ": lanes, scroll sideways", 200, [&](int step) {
+    bench.wheel(*timeline, {500.0, 300.0}, {0, step % 100 < 50 ? -120 : 120},
+                Qt::ShiftModifier);
+  });
+  bench.measure(project + ": lanes, zoom in and out", 100, [&](int step) {
+    bench.wheel(*timeline, {700.0, 300.0}, {0, step % 20 < 10 ? 120 : -120},
+                Qt::ControlModifier);
+  });
+  shell.transport()->play();
+  bench.measure(project + ": lanes, playing", 200, [&](int step) {
+    bench.playback().position = {std::int64_t{step} * 400};
+    shell.transport()->poll();
+  });
+  shell.transport()->stop();
+  // A point dragged: each pointer move is an edit of the whole envelope.
+  arrangement.restoreView(1.0, {});
+  arrangement.scrollBy(0.0, -1e9);
+  bench.frame();
+  const auto &envelope =
+      shell.document()->project().tracks.front().automation.front();
+  const auto &parameter = arrangement.lanes()
+                              ->lanes(arrangement.hitAt({0.0, 0.0}).track)
+                              .front()
+                              .parameter;
+  const model::AutomationPoint grabbed = envelope.points.at(40);
+  const QPointF at(
+      arrangement.scale().x(grabbed.time),
+      arrangement.rulerHeight() + arrangement.rows().laneTop(0, 0) +
+          ui::LaneScale(parameter, arrangement.laneHeight()).y(grabbed.value));
+  bench.mouse(QEvent::MouseButtonPress, *timeline, at, Qt::LeftButton);
+  bench.measure(project + ": lanes, dragging a point", 100, [&](int step) {
+    bench.mouse(QEvent::MouseMove, *timeline,
+                at + QPointF(40.0 + (30.0 * std::sin(step * 0.3)), 5.0),
+                Qt::LeftButton);
+  });
+  REQUIRE(arrangement.lanes()->dragging());
+  bench.mouse(QEvent::MouseButtonRelease, *timeline, at, Qt::NoButton);
+  while (arrangement.scale().width(beat(620) - beat(0)) > 1'700.0) {
+    arrangement.zoomOut();
+  }
+  bench.measure(project + ": lanes, whole length, scroll down and up", 100,
+                [&](int step) {
+                  bench.wheel(*timeline, {500.0, 300.0},
+                              {0, step % 20 < 10 ? -120 : 120}, Qt::NoModifier);
+                });
+  shell.run("automation.lanes");
+}
+
 void sessionScenarios(Bench &bench, const std::string &project) {
   ui::Shell &shell = bench.shell();
   shell.workspace()->setViews(ui::Workspace::Views::SessionOnly);
@@ -538,6 +636,7 @@ TEST_CASE("frames of the heavy views, large project", "[large]") {
   const lina::ui::testing::DeferredDeletes deferred;
   Bench bench(largeShape());
   arrangementScenarios(bench, "large");
+  laneScenarios(bench, "large");
   sessionScenarios(bench, "large");
 
   // The note editor with the clip of 10,000 notes.
@@ -625,6 +724,7 @@ TEST_CASE("frames of the heavy views, reference project", "[reference]") {
   const lina::ui::testing::DeferredDeletes deferred;
   Bench bench(referenceShape());
   arrangementScenarios(bench, "reference");
+  laneScenarios(bench, "reference");
   sessionScenarios(bench, "reference");
   ui::Shell &shell = bench.shell();
   // Both views together while playing: the case of doc 11, rule 1.

@@ -43,6 +43,10 @@ public:
              [[maybe_unused]] const model::Device &device) const override {}
 };
 
+float gainOfValue(double value) {
+  return static_cast<float>((4.0 * value) - 2.0);
+}
+
 class DelayGainBinding final : public internal::DeviceBinding {
 public:
   [[nodiscard]] juce::ValueTree
@@ -58,7 +62,7 @@ public:
         delayFrames = static_cast<int>(
             std::lround(parameter.value * maxDeviceDelayFrames));
       } else if (parameter.id == gainParameter) {
-        gain = static_cast<float>((4.0 * parameter.value) - 2.0);
+        gain = gainOfValue(parameter.value);
       } else if (parameter.id == reportedParameter) {
         reported = parameter.value >= 0.5;
       }
@@ -68,6 +72,24 @@ public:
     plugin.state.setProperty(juce::Identifier(reportedProperty), reported,
                              nullptr);
     dynamic_cast<DelayGainEffect &>(plugin).setGain(gain);
+  }
+  void
+  automate(te::Plugin &plugin, [[maybe_unused]] model::DeviceId device,
+           const internal::DeviceAutomation &automation,
+           [[maybe_unused]] const internal::LiveControl &live) const override {
+    std::shared_ptr<const internal::AutomationCurve> curve;
+    for (const auto &parameter : automation.parameters) {
+      if (parameter.id == gainParameter) {
+        std::vector<model::AutomationPoint> points = parameter.points;
+        for (model::AutomationPoint &point : points) {
+          point.value = gainOfValue(point.value);
+        }
+        curve = std::make_shared<const internal::AutomationCurve>(
+            internal::AutomationCurve::fromPoints(points, automation.time,
+                                                  false));
+      }
+    }
+    dynamic_cast<DelayGainEffect &>(plugin).setGainCurve(std::move(curve));
   }
 };
 
@@ -113,10 +135,14 @@ model::Device delayGainDevice(int delayFrames, float gain) {
   return device;
 }
 
-model::Device latentDevice(int delayFrames) {
-  model::Device device = delayGainDevice(delayFrames, 1.0F);
+model::Device lateGainDevice(int delayFrames, float gain) {
+  model::Device device = delayGainDevice(delayFrames, gain);
   device.parameters.push_back({.id = reportedParameter, .value = 1.0});
   return device;
+}
+
+model::Device latentDevice(int delayFrames) {
+  return lateGainDevice(delayFrames, 1.0F);
 }
 
 model::Device midiProbeDevice() {
@@ -242,17 +268,21 @@ juce::ValueTree DelayGainEffect::create(int delayFrames, float gain,
                              juce::Identifier(reportedProperty), reported);
 }
 
-double DelayGainEffect::getLatencySeconds() { return reportedSeconds_; }
+double DelayGainEffect::getLatencySeconds() {
+  return sampleRate_ > 0.0 ? static_cast<double>(reportedDelay_) / sampleRate_
+                           : 0.0;
+}
 
 void DelayGainEffect::initialise(const te::PluginInitialisationInfo &info) {
+  sampleRate_ = info.sampleRate;
   const int delayFrames =
       std::max(0, static_cast<int>(state.getProperty(
                       juce::Identifier(delayFramesProperty))));
-  gain_ = static_cast<float>(state.getProperty(juce::Identifier(gainProperty)));
-  reportedSeconds_ =
+  reportedDelay_ =
       static_cast<bool>(state.getProperty(juce::Identifier(reportedProperty)))
-          ? delayFrames / info.sampleRate
-          : 0.0;
+          ? delayFrames
+          : 0;
+  gain_ = static_cast<float>(state.getProperty(juce::Identifier(gainProperty)));
   for (auto &channel : history_) {
     channel.assign(static_cast<std::size_t>(delayFrames), 0.0F);
   }
@@ -283,7 +313,12 @@ void DelayGainEffect::applyToBuffer(const te::PluginRenderContext &context)
       std::min(static_cast<std::size_t>(buffer.getNumChannels()), maxChannels);
   const auto frameCount = static_cast<std::size_t>(context.bufferNumSamples);
   std::size_t position = position_;
-  const float gain = gain_.load();
+  const float steady = gain_.load();
+  const internal::AutomationCurve *curve = curve_.take();
+  // The engine's edit time for a plugin allows for the plugin's own delay as
+  // well; the gain is put on what comes in.
+  const std::int64_t start =
+      te::toSamples(context.editTime.getStart(), sampleRate_) + reportedDelay_;
   for (std::size_t channel = 0; channel < channelCount; ++channel) {
     // at() checks the index and never fails here: `channel` is below
     // maxChannels and `position` below the length of the history.
@@ -292,16 +327,23 @@ void DelayGainEffect::applyToBuffer(const te::PluginRenderContext &context)
                                                    context.bufferStartSample),
                             frameCount);
     position = position_;
+    std::int64_t frame = start;
     for (float &sample : samples) {
+      const float gain = curve == nullptr
+                             ? steady
+                             : static_cast<float>(curve->at(
+                                   context.isPlaying ? frame++ : start));
+      sample *= gain;
       float delayed = sample;
       if (!history.empty()) {
         delayed = history.at(position);
         history.at(position) = sample;
         position = (position + 1) % history.size();
       }
-      sample = gain * delayed;
+      sample = delayed;
     }
   }
+  curve_.release();
   position_ = position;
 }
 

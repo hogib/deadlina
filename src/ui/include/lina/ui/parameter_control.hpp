@@ -39,6 +39,10 @@ class ParameterControl : public QObject {
   Q_PROPERTY(double origin READ origin NOTIFY changed FINAL)
   Q_PROPERTY(QString name READ name NOTIFY changed FINAL)
   Q_PROPERTY(QString text READ text NOTIFY changed FINAL)
+  /// The value follows its automation, or has one and was changed by hand
+  /// since (doc 06, "Automation", rule 4). Never both.
+  Q_PROPERTY(bool automated READ automated NOTIFY changed FINAL)
+  Q_PROPERTY(bool overridden READ overridden NOTIFY changed FINAL)
   /// One sentence for the help area.
   Q_PROPERTY(QString explanation READ explanation NOTIFY changed FINAL)
 
@@ -66,6 +70,12 @@ public:
   [[nodiscard]] double origin() const { return shown().origin; }
   [[nodiscard]] QString name() const { return shown().name; }
   [[nodiscard]] QString text() const { return shown().text; }
+  [[nodiscard]] bool automated() const {
+    return shown().automation == AutomationController::State::Automated;
+  }
+  [[nodiscard]] bool overridden() const {
+    return shown().automation == AutomationController::State::Overridden;
+  }
   [[nodiscard]] QString explanation() const;
 
   /// See ControlEditor.
@@ -75,6 +85,7 @@ public:
   Q_INVOKABLE void cancelDrag();
   Q_INVOKABLE void reset();
   Q_INVOKABLE bool setText(const QString &text);
+  Q_INVOKABLE void reenable();
   /// A key pressed while the control has the keys: the arrows step (finely
   /// with Shift), Page Up and Page Down go ten steps, Delete and Backspace
   /// reset. False for any other key.

@@ -48,6 +48,9 @@ endif()
 add_library(lina_coverage INTERFACE)
 add_library(lina::coverage ALIAS lina_coverage)
 if(LINA_COVERAGE)
-  target_compile_options(lina_coverage INTERFACE -fprofile-instr-generate -fcoverage-mapping)
+  # Atomic counters: tests run several audio threads, and an increment lost between two of them
+  # makes a branch that never ran look covered, in one run and not in the next.
+  target_compile_options(lina_coverage INTERFACE -fprofile-instr-generate -fcoverage-mapping
+    -fprofile-update=atomic)
   target_link_options(lina_coverage INTERFACE -fprofile-instr-generate)
 endif()

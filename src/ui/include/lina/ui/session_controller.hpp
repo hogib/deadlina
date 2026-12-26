@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <vector>
 
 namespace lina::ui {
@@ -143,6 +144,7 @@ public:
   /// What a slot shows now; Empty for one the engine has not reported.
   [[nodiscard]] bridge::SlotView slotState(int track, int scene) const;
   [[nodiscard]] bool suspended(int track) const;
+  [[nodiscard]] std::set<model::TrackId> suspendedTracks() const;
   [[nodiscard]] bool anySuspended() const { return state_.anySuspended; }
   /// Reads the engine's session state; once per frame while playing and
   /// after every request.
@@ -272,6 +274,9 @@ private:
   void scrollToColumn(int column);
   void request();
   void dragTo(Drag &drag, QPointF point);
+  /// False, and the drag is over, when another gesture has a step of the
+  /// document open.
+  bool startDrag(Drag &drag);
   void bandTo(const Drag &drag, Qt::KeyboardModifiers modifiers);
   [[nodiscard]] QRectF bandOf(const Drag &drag) const;
   void endClick(const Drag &drag, Qt::KeyboardModifiers modifiers);

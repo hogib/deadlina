@@ -7,7 +7,8 @@
 // describe some of them:
 //
 //   urn:lina:test:gain   stereo effect: out = in * gain, gain a control port
-//                        from 0 to 2, default 1 (symbol "gain").
+//                        from 0 to 2, default 1 (symbol "gain"). Says it
+//                        has an editor, which cannot be made.
 //   urn:lina:test:tone   instrument: writes `level` (a control port from 0 to
 //                        1, default 0.5) to both outputs on every frame and
 //                        ignores the notes on its MIDI input.
@@ -17,6 +18,7 @@
 //
 // Written against the LV2 headers bundled with JUCE.
 #include "lv2/core/lv2.h"
+#include "lv2/ui/ui.h"
 
 #include <algorithm>
 #include <array>
@@ -168,8 +170,32 @@ const std::array<LV2_Descriptor, 5> descriptors{
     },
 };
 
+LV2UI_Handle noEditor(const LV2UI_Descriptor * /*descriptor*/,
+                      const char * /*plugin*/, const char * /*bundle*/,
+                      LV2UI_Write_Function /*write*/,
+                      LV2UI_Controller /*controller*/,
+                      LV2UI_Widget * /*widget*/,
+                      const LV2_Feature *const * /*features*/) {
+  return nullptr;
+}
+
+void cleanupNothing(LV2UI_Handle /*handle*/) {}
+
+const LV2UI_Descriptor gainEditor{
+    .URI = "urn:lina:test:gain-editor",
+    .instantiate = noEditor,
+    .cleanup = cleanupNothing,
+    .port_event = nullptr,
+    .extension_data = nullptr,
+};
+
 } // namespace
 
 LV2_SYMBOL_EXPORT const LV2_Descriptor *lv2_descriptor(std::uint32_t index) {
   return index < descriptors.size() ? &descriptors.at(index) : nullptr;
+}
+
+LV2_SYMBOL_EXPORT const LV2UI_Descriptor *
+lv2ui_descriptor(std::uint32_t index) {
+  return index == 0 ? &gainEditor : nullptr;
 }

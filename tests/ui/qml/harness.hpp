@@ -8,6 +8,7 @@
 
 #include <QObject>
 #include <QQuickItem>
+#include <QUrl>
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include <memory>
@@ -52,6 +53,11 @@ public:
   /// quarter notes, with one note of pitch 60 a quarter long at its start.
   Q_INVOKABLE void addMidiClip(lina::ui::Shell *shell, int track, int at,
                                int length);
+  /// Sets a track's volume, as its fader does.
+  Q_INVOKABLE static void setVolume(lina::ui::Shell *shell, int track,
+                                    double decibels);
+  /// A file in the folder tests write to; nothing is there.
+  Q_INVOKABLE [[nodiscard]] static QUrl scratchFile(const QString &name);
   /// The starts of the arrangement clips of the track at `track`, in quarter
   /// notes.
   Q_INVOKABLE [[nodiscard]] QList<double> clipStarts(lina::ui::Shell *shell,

@@ -11,6 +11,13 @@
 // The values and the content made from them and the state are handed over as
 // one, so no block plays the new ones of the one with the old other.
 //
+// Automated parameters (automation.hpp) move on their frames. What each
+// parameter should be is worked out anew at the start of every block, from
+// its envelope or else from the document, and compared with what the device
+// was given last. So a move a full block had no room for, and the stored
+// value of a parameter that no longer follows an envelope, are made up for
+// at the start of the next block. Automation makes no content anew.
+//
 // Rule 2 of doc 17: a device that stores a parameter, a choice, or state that
 // this version of LINA does not know was saved by a later one. It then does
 // not play at all: it passes its input on, as a missing plugin does, and is
@@ -26,6 +33,7 @@
 #include "lina/dsp/device_runner.hpp"
 #include "lina/engine/built_in_devices.hpp"
 #include "lina/engine/devices.hpp"
+#include "lina/engine/internal/automation.hpp"
 #include "lina/engine/internal/device_registry.hpp"
 #include "lina/engine/internal/hand_off.hpp"
 #include "lina/engine/internal/live_control.hpp"
@@ -50,6 +58,14 @@ namespace lina::engine::internal {
 /// What a MIDI message asks of an instrument, if anything.
 [[nodiscard]] std::optional<dsp::EventBody>
 deviceEvent(const juce::MidiMessage &message) [[clang::nonblocking]];
+
+/// The parameters of a built-in device that follow an envelope, by their
+/// places in its description, and their curves, one for each. Immutable.
+struct BuiltInAutomation {
+  TimeMap time;
+  std::vector<std::size_t> parameters;
+  std::vector<AutomationCurve> curves;
+};
 
 class BuiltInPlugin final : public tracktion::Plugin {
 public:
@@ -110,6 +126,13 @@ public:
     return faults_.load(std::memory_order_relaxed) != faultsBefore_;
   }
 
+  /// The parameters that follow an envelope from the next block on; the
+  /// others are at the stored values. Null for none.
+  void setAutomation(std::shared_ptr<const BuiltInAutomation> automation);
+  /// What a parameter is now, normalised: what the audio thread last gave
+  /// the device while it follows an envelope, else the stored value.
+  [[nodiscard]] double value(std::size_t parameter) const;
+
   /// The document's bypass switch. The device passes its input on, without a
   /// click and as late as it plays, while either it is bypassed or it cannot
   /// play what the document stores. dsp::DeviceRunner alone does that, so a
@@ -132,16 +155,6 @@ public:
   [[nodiscard]] std::shared_ptr<const dsp::Content> content() const {
     return content_;
   }
-
-  // --- Audio thread ---
-
-  /// Moves a parameter on a frame of the block the plugin is processed for
-  /// next: for automation, from whatever runs before the plugin in its
-  /// chain. The value stands until the next one from here or from an edit of
-  /// the document's value. False when the plugin does not play or has no
-  /// more room.
-  bool automate(std::size_t parameter, std::size_t frame, double value)
-      [[clang::nonblocking]];
 
   // --- The engine's plugin interface ---
 
@@ -183,8 +196,10 @@ private:
 
     dsp::DeviceRunner runner;
     double sampleRate;
-    /// The document's values handed over last.
-    std::vector<double> handed;
+    /// The value each parameter was given last.
+    std::vector<double> given;
+    /// What each is to be at the start of the block.
+    std::vector<double> wanted;
     /// What is played from, and while its content changes, what was before.
     /// Both are held (HandOff::hold()).
     Snapshot *current{nullptr};
@@ -199,8 +214,20 @@ private:
   void makeContent(double sampleRate);
   void publish();
 
+  /// Whether a parameter follows an envelope of `automation`.
+  static bool follows(const BuiltInAutomation *automation,
+                      std::size_t parameter);
   /// Goes over to the newest snapshot, or leaves it for a later block.
   static void adopt(Running &running, Snapshot &newest) [[clang::nonblocking]];
+  /// Has the parameters be what the document stores or, where `automation`
+  /// (null for none) has a curve, what that says, frame by frame.
+  void moveParameters(Running &running, const BuiltInAutomation *automation,
+                      const tracktion::PluginRenderContext &context)
+      [[clang::nonblocking]];
+  /// Gives the device a value on a frame of the block, if it is another one
+  /// than it has. One that finds no room is not taken for given.
+  void automate(Running &running, std::size_t parameter, std::size_t frame,
+                double value) [[clang::nonblocking]];
   static void handNotes(Running &running,
                         const tracktion::PluginRenderContext &context)
       [[clang::nonblocking]];
@@ -226,6 +253,9 @@ private:
   std::atomic<std::uint64_t> faults_{0};
   std::uint64_t faultsBefore_{0};
   HandOff<Snapshot> snapshots_;
+  HandOff<const BuiltInAutomation> automation_;
+  /// The value each parameter was given last, for the main thread.
+  std::vector<std::atomic<double>> played_;
   HandOff<Running> running_;
 };
 
@@ -264,9 +294,8 @@ public:
   [[nodiscard]] std::optional<DeviceProblem>
   problem(model::DeviceId device) const;
 
-  /// The plugin of a built-in device, for what drives it on the audio
-  /// thread (BuiltInPlugin::automate()); null for any other device. It is
-  /// gone once the device leaves the project.
+  /// The plugin of a built-in device; null for any other device. It is gone
+  /// once the device leaves the project.
   [[nodiscard]] BuiltInPlugin *plugin(model::DeviceId device) const;
 
 private:
@@ -287,6 +316,9 @@ private:
     createState(const model::Device &device) const override;
     void apply(tracktion::Plugin &plugin,
                const model::Device &device) const override;
+    void automate(tracktion::Plugin &plugin, model::DeviceId device,
+                  const DeviceAutomation &automation,
+                  const LiveControl &live) const override;
     void release(tracktion::Plugin &plugin,
                  model::DeviceId device) const override;
 

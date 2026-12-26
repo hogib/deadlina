@@ -73,7 +73,7 @@ TEST_CASE("a new controller holds an empty, untitled, saved project",
   // The engine has the project from the start.
   CHECK(fixture.playback.projectsSet == 1);
   CHECK(fixture.playback.project == controller.project());
-  CHECK(fixture.playback.mediaFolder.is_absolute());
+  CHECK(fixture.playback.mediaBase.is_absolute());
 }
 
 TEST_CASE("each change set reaches the engine and then the models, in order",

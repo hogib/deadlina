@@ -102,7 +102,23 @@ private:
 
   static std::string gains(const internal::StripGainPlugin &plugin) {
     const auto gain = plugin.gains();
-    return std::format("left {} right {}", gain.left, gain.right);
+    std::string text = std::format("left {} right {}", gain.left, gain.right);
+    if (const auto automation = plugin.automation()) {
+      text +=
+          std::format(" at {} Hz, tempo {}, volume{} pan{}",
+                      automation->time().sampleRate(),
+                      automation->time().tempo().hundredths(),
+                      curve(automation->volume()), curve(automation->pan()));
+    }
+    return text;
+  }
+
+  static std::string curve(const internal::AutomationCurve &curve) {
+    std::string text;
+    for (const auto &point : curve.points()) {
+      text += std::format(" {}:{}", point.frame, point.value);
+    }
+    return text;
   }
 
   void track(te::AudioTrack &track) {
@@ -205,7 +221,20 @@ private:
              busTarget(send->plugin->getBusNumber()));
         return;
       }
+      const auto level =
+          std::ranges::find_if(entry->sends, [&](const Projection::Send &item) {
+            return item.level.get() == &plugin;
+          });
+      if (level != entry->sends.end()) {
+        line("  level of the send to {}: {}", level->target.value,
+             gains(*level->level));
+        return;
+      }
     }
+    device(plugin);
+  }
+
+  void device(te::Plugin &plugin) {
     const auto &devices = projection_->devices();
     const auto device = std::ranges::find_if(devices, [&](const auto &item) {
       return item.second.plugin.get() == &plugin;
@@ -231,6 +260,15 @@ private:
     properties += builtIn(plugin);
     line("  device {} enabled {}{}{}", device->first.value, plugin.isEnabled(),
          device->second.binding == nullptr ? " placeholder" : "", properties);
+    if (device->second.followed) {
+      for (const auto &parameter : device->second.followed->parameters) {
+        std::string points;
+        for (const model::AutomationPoint &point : parameter.points) {
+          points += std::format(" {}:{}", point.time.ticks, point.value);
+        }
+        line("    follows {}:{}", parameter.id, points);
+      }
+    }
   }
 
   /// The return track whose input listens on a bus, as text.

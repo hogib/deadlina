@@ -52,6 +52,16 @@ public:
     return written;
   }
 
+  std::expected<void, Error> overwrite(std::uint64_t offset,
+                                       std::string_view bytes) override {
+    if (auto fault = owner_->enter("write", path_)) {
+      return std::unexpected(std::move(*fault));
+    }
+    auto written = real_->overwrite(offset, bytes);
+    owner_->leave();
+    return written;
+  }
+
   std::expected<void, Error> sync() override {
     if (auto fault = owner_->enter("fsync", path_)) {
       return std::unexpected(std::move(*fault));

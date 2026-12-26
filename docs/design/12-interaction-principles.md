@@ -20,6 +20,10 @@ suggestion not yet adopted. All statements are `[own design]`.
 
 - **(R1)** Every edit can be made while playing, and playing never has to stop for the interface.
 - **(R1)** No routine action opens a dialog that blocks the rest of the window.
+  - Exception: the export dialog blocks the window while it is open, and no command runs
+    (doc 06, "Export"). An export needs the project to hold still, and it stops playback anyway. The
+    window keeps drawing and shows progress, and the export can be cancelled. Closing the window
+    while it runs asks first.
 
 ### 3. Everything can be undone
 
@@ -27,11 +31,13 @@ suggestion not yet adopted. All statements are `[own design]`.
   Changes made inside a third-party plugin's own window are captured once the plugin goes quiet
   and become one undo step per gesture, named after the device (doc 15). An explicit save that
   finds a plugin's state changed without the plugin saying so adds one undo step, "Plugin
-  state".
+  state". A state that only LINA's automation has changed adds none.
 - **(R1)** One gesture is one undo step. Dragging a fader or a clip is a single step, however far
   it moved.
 - **(R1)** Undo does not touch things that are not part of the project's content: selection,
   zoom, scroll position, the start marker, transport position, which clips are playing.
+  - An override of automation goes with the undo step of the change that caused it (doc 06,
+    "Automation", rule 4).
 - **(R1)** Undo and redo name what they will do ("Undo move clip").
 - **(R1)** Because edits are undoable, LINA does not ask "are you sure?" for them. Confirmation
   is reserved for what cannot be undone, such as deleting files from disk.
@@ -54,12 +60,13 @@ suggestion not yet adopted. All statements are `[own design]`.
   | Shift+Space | Continue from the playhead |
   | Ctrl+K | Show the command list |
   | Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S, Ctrl+Q | New, open, save, save as, quit |
+  | Ctrl+E | Export audio |
   | Ctrl+Z; Ctrl+Shift+Z or Ctrl+Y | Undo; redo |
   | Escape | Cancel the drag |
   | Delete or Backspace | Delete the selection; in the device chain, remove the current device |
   | Ctrl+D | Duplicate the selection; in the device chain, the current device |
-  | Ctrl+A | Select all |
-  | Left, Right | Move the selected clips or notes earlier or later by one snap step; in the session, select the slot to the left or right; in the device chain, select the previous or next device |
+  | Ctrl+A | Select all; in the arrangement, every automation point shown while points are selected |
+  | Left, Right | Move the selected clips, automation points or notes earlier or later by one snap step; in the session, select the slot to the left or right; in the device chain, select the previous or next device |
   | Up, Down | Transpose the selected notes by a semitone; in the session, select the slot above or below |
   | Shift+Up, Shift+Down | Transpose the selected notes by an octave |
   | Enter or Return | In the session, launch the selected scene or clip (doc 05, "Scenes", rule 5) |
@@ -68,6 +75,7 @@ suggestion not yet adopted. All statements are `[own design]`.
   | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4 | Go to the session, the arrangement, the clip editor, the device chain |
   | Ctrl+M | Show or hide the mixer |
   | Ctrl+B | Show or hide the device browser |
+  | Ctrl+L | Show or hide the automation lanes of all tracks |
   | Ctrl+T, Ctrl+Shift+T | Add an audio track, a MIDI track |
   | Ctrl+Shift+Delete | Delete the selected track |
   | Alt+Left, Alt+Right | Select the previous, next track; the return tracks and the master come last |
@@ -77,7 +85,10 @@ suggestion not yet adopted. All statements are `[own design]`.
   | Ctrl+= or Ctrl++, Ctrl+-, Ctrl+0 | Make everything larger, smaller, the usual size |
 
   The stop button names what it will do, since a second stop returns to the start marker. With
-  snapping off, clips move by one beat and notes by a 1/16 note.
+  snapping off, clips and automation points move by one beat and notes by a 1/16 note.
+
+  "Re-enable Automation", which lets every overridden parameter follow its automation again, has no
+  shortcut.
 
   The commands for devices are available only while the device chain is shown.
 
@@ -105,7 +116,8 @@ suggestion not yet adopted. All statements are `[own design]`.
   modifier, bypassing snap with a modifier, and cancelling a drag with Escape work identically
   in the session, the arrangement, the note editor and automation lanes.
 - **(R1)** Double-click opens or creates; it never deletes.
-- **(R1)** The gestures, in the session, the arrangement and the note editor:
+- **(R1)** The gestures, in the session, the arrangement with its automation lanes, and the note
+  editor:
   - A click selects one item and lets go of the rest. Shift+click adds an item to the selection;
     Ctrl+click adds it, or takes it out when it is selected.
   - A drag from an empty place draws a rubber band, which selects what it touches. With Shift or
@@ -119,9 +131,10 @@ suggestion not yet adopted. All statements are `[own design]`.
     done so far stays, as one undo step.
   - A press starts no drag when its object is deleted or deselected before the pointer moves.
   - A rubber band goes on through all of these, and never selects what is gone.
+  - A drag that would change the project does not start while another gesture is changing it.
   - Double-clicking a clip opens it in the clip editor. Double-clicking an empty place creates an
-    empty MIDI clip in a slot or lane of a MIDI track (docs 05 and 06), and a note in the note
-    editor (doc 08).
+    empty MIDI clip in a slot or lane of a MIDI track (docs 05 and 06), a point in an automation
+    lane (doc 06), and a note in the note editor (doc 08).
   - The wheel scrolls up and down, and with Shift sideways. In the arrangement and the note
     editor, with Ctrl it zooms the time axis around the pointer.
 
@@ -140,7 +153,8 @@ suggestion not yet adopted. All statements are `[own design]`.
 - **(R1)** Files can be dragged in from the desktop's file manager. Not built yet.
 - **(R1)** Everything that can be done by dragging can also be done by a command, for keyboard
   users (principle 4). As built, these have no command yet: moving clips to another track, slot or
-  view, trimming clips, changing the length or velocity of notes, and setting the start marker.
+  view, trimming clips, changing the length or velocity of notes, adding automation points and
+  changing their values, and setting the start marker.
 
 ### 8. Controls take values directly
 
@@ -154,6 +168,11 @@ suggestion not yet adopted. All statements are `[own design]`.
     arrow keys go from one choice to the next.
   - LINA's own devices write levels and pans as the mixer does, and take every value they show
     when it is typed (doc 17, "Rules every device follows", rule 13).
+  - A control whose parameter is automated shows the value that is played and moves with it. A round
+    mark with an "A" says so. A change starts from the value shown and overrides the automation
+    (doc 06, "Automation", rule 4). The mark then gives way to a button with the "A" struck out,
+    which lets the parameter follow its automation again. Holding a control without moving it
+    overrides nothing, and cancelling a drag undoes the override it caused.
 - **(R1)** Values are shown in the units musicians use (dB, bars and beats, semitones, Hz,
   milliseconds), never as bare internal numbers.
 
@@ -184,7 +203,7 @@ suggestion not yet adopted. All statements are `[own design]`.
 3. **(R1)** Both views show the same tracks in the same order. One track at most is selected, for
    the whole window: a track selected in one view is selected in the other and in the mixer.
    - Clicking a track's header or mixer strip selects the track and lets go of the selected clips.
-     Selecting a clip or a slot selects its track.
+     Selecting a clip, a slot or an automation point selects its track.
    - Return tracks and the master can be selected like any other track.
 4. **(R1)** When both are visible they are stacked, the session on top, with a divider the user
    can drag. The session keeps tracks as columns and the arrangement keeps them as rows.
@@ -207,7 +226,8 @@ suggestion not yet adopted. All statements are `[own design]`.
    hidden at first; showing it shows the session too.
 7. As built, the pane that has the keys is saved with the project's view state (doc 16), the
    detail strip counting as the arrangement. The divider's position, whether the strip, the mixer
-   and the browser show, and which detail the strip holds are not saved.
+   and the browser show, and which detail the strip holds are not saved. Neither is which automation
+   lanes show.
 
 ## Open questions
 

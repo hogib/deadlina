@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -63,7 +64,8 @@ private:
 
 /// The parameters of the devices the interface shows, read from their source
 /// once and again only when they may have changed: after an edit of the
-/// device, and when its plugin reports a change of its own (poll()).
+/// device, and when its plugin reports a change of its own or automation
+/// moves it (poll()).
 class DeviceParameters final : public QObject {
   Q_OBJECT
 
@@ -87,8 +89,9 @@ public:
                                                 const std::string &text) const;
 
   /// Reads again the devices whose plugin has reported changes since, as
-  /// from its own editor window. Called a few times a second.
-  void poll();
+  /// from its own editor window, and those in `driven`, whose automation
+  /// has moved them. Called a few times a second.
+  void poll(const std::set<model::DeviceId> &driven = {});
   /// Reads every device again: the plugins themselves may be others.
   void refresh();
 

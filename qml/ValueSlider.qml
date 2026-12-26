@@ -4,6 +4,9 @@
 // shown and changed by one of these (docs/design/12-interaction-principles.md,
 // principle 8). Drag it, with Shift finely; double-click to reset it; click
 // the value, or press Enter, to type one. With the keys the arrows step it.
+// A round mark says that the value follows its automation, a button with the
+// letter struck out that it was changed by hand and does not; the button lets
+// it follow again.
 // What it shows and does is ParameterControl's; Escape gives the keys back
 // to the pane.
 import QtQuick
@@ -126,6 +129,7 @@ Item {
         id: label
         anchors.left: parent.left
         anchors.right: parent.right
+        anchors.rightMargin: automation.width
         anchors.top: parent.top
         visible: root.stacked
         elide: Text.ElideRight
@@ -170,7 +174,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.leftMargin: root.look.unit / 2
-            anchors.rightMargin: value.width + root.look.unit
+            anchors.rightMargin: value.width + root.look.unit + automation.width
             anchors.verticalCenter: parent.verticalCenter
             visible: !root.vertical && !root.stacked
             elide: Text.ElideRight
@@ -219,6 +223,49 @@ Item {
             id: click
             interval: Application.styleHints.mouseDoubleClickInterval
             onTriggered: root.startEditing(true)
+        }
+    }
+
+    Item {
+        id: automation
+        width: automated.visible ? automated.width : reenable.visible ? reenable.width : 0
+        height: label.implicitHeight
+        x: root.vertical ? groove.x + groove.width - width - 2 : root.stacked ? root.width - width : value.x - width - root.look.unit / 2
+        y: root.vertical ? groove.y + root.look.unit / 2 : root.stacked ? 0 : groove.y + (groove.height - height) / 2
+
+        Rectangle {
+            id: automated
+            objectName: "automatedMark"
+            visible: control.automated
+            width: height
+            height: parent.height
+            radius: height / 2
+            color: root.look.accent
+
+            Label {
+                anchors.centerIn: parent
+                //: The mark of a value that follows its automation.
+                text: qsTr("A")
+                color: root.look.onAccent
+            }
+        }
+
+        HeaderButton {
+            id: reenable
+            objectName: "reenableControl"
+            visible: control.overridden
+            height: parent.height
+            shell: root.shell
+            text: qsTr("A")
+            font.strikeout: true
+            title: qsTr("Re-enable automation of %1").arg(root.helpName)
+            explanation: qsTr("%1 was changed by hand and keeps that value. Lets it follow its automation again.").arg(control.name)
+            onClicked: {
+                // It goes, and must not take the keys with it.
+                if (activeFocus)
+                    root.forceActiveFocus();
+                control.reenable();
+            }
         }
     }
 

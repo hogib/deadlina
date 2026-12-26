@@ -6,6 +6,7 @@
 lina_add_catch_test(lina_media_tests
   SOURCES
     analysis_test.cpp
+    audio_export_test.cpp
     beat_lag_test.cpp
     clip_import_test.cpp
     import_test.cpp

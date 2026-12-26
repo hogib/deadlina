@@ -5,6 +5,9 @@
 #include "lina/model/change_set.hpp"
 #include "lina/model/ids.hpp"
 #include "lina/model/project.hpp"
+#include "lina/ui/arrangement_headers.hpp"
+#include "lina/ui/arrangement_rows.hpp"
+#include "lina/ui/automation_lanes.hpp"
 #include "lina/ui/placement.hpp"
 #include "lina/ui/timeline.hpp"
 
@@ -22,6 +25,7 @@
 namespace lina::ui {
 
 class Appearance;
+class AutomationController;
 class DocumentController;
 class TransportController;
 
@@ -48,6 +52,8 @@ class TransportController;
 ///     MIDI lane it creates an empty one-bar MIDI clip there.
 ///   - Positions snap to the grid (Snap); Alt held bypasses it. Escape
 ///     (cancelDrag) puts everything back. A drag is one undo step.
+///   - Under a track its automation lanes can be shown, with gestures of
+///     their own on their points (automation_lanes.hpp).
 ///   - Selection, zoom and scroll are not part of the document, and undo
 ///     does not touch them.
 class ArrangementController final : public QObject {
@@ -63,6 +69,11 @@ class ArrangementController final : public QObject {
   Q_PROPERTY(QString snapText READ snapText NOTIFY snapChanged FINAL)
   Q_PROPERTY(int selectedCount READ selectedCount NOTIFY selectionChanged FINAL)
   Q_PROPERTY(bool dragging READ dragging NOTIFY draggingChanged FINAL)
+  Q_PROPERTY(lina::ui::AutomationLanes *lanes READ lanes CONSTANT FINAL)
+  Q_PROPERTY(lina::ui::ArrangementHeaders *trackHeaders READ trackHeaders
+                 CONSTANT FINAL)
+  Q_PROPERTY(
+      lina::ui::ArrangementHeaders *laneHeaders READ laneHeaders CONSTANT FINAL)
 
 public:
   /// Track heights in units of the appearance's grid. The smallest is an
@@ -83,6 +94,8 @@ public:
   struct Hit {
     enum class Zone : std::uint8_t { None, Body, Start, End };
     int row{-1};
+    /// The automation lane of the track, or -1 on the track's own row.
+    int lane{-1};
     model::TrackId track;
     model::ClipId clip;
     Zone zone{Zone::None};
@@ -90,6 +103,7 @@ public:
 
   ArrangementController(DocumentController &document,
                         TransportController &transport,
+                        AutomationController &automation,
                         const Appearance &appearance,
                         QObject *parent = nullptr);
 
@@ -103,7 +117,15 @@ public:
   [[nodiscard]] QSizeF viewport() const { return viewport_; }
   /// The size of the lanes the view shows.
   void setViewport(QSizeF size);
-  /// The row at a height of the lanes, or -1 past the last track.
+  [[nodiscard]] double laneHeight() const;
+  /// Where every row and automation lane is, in content coordinates.
+  [[nodiscard]] ArrangementRows rows() const;
+  [[nodiscard]] AutomationLanes *lanes() { return &lanes_; }
+  [[nodiscard]] const AutomationLanes *lanes() const { return &lanes_; }
+  [[nodiscard]] ArrangementHeaders *trackHeaders() { return &trackHeaders_; }
+  [[nodiscard]] ArrangementHeaders *laneHeaders() { return &laneHeaders_; }
+  /// The track at a height of the lanes, its automation lanes included, or
+  /// -1 past the last track.
   [[nodiscard]] int rowAt(double y) const;
   [[nodiscard]] double rowTop(int row) const;
   /// The rows in sight, first and one past the last.
@@ -135,6 +157,12 @@ public:
   [[nodiscard]] QString snapText() const;
   /// The grid gestures snap to now; empty when snapping is off.
   [[nodiscard]] std::optional<model::TickDuration> snapGrid() const;
+  /// The same for a gesture with `modifiers`: none while Alt is held.
+  [[nodiscard]] std::optional<model::TickDuration>
+  gridFor(Qt::KeyboardModifiers modifiers) const;
+  /// How far one step of nudge() goes: a snap step, or a beat with snapping
+  /// off.
+  [[nodiscard]] model::TickDuration stepLength() const;
   Q_INVOKABLE void snapFollowZoom();
   Q_INVOKABLE void snapOff();
   Q_INVOKABLE void snapFiner();
@@ -150,8 +178,15 @@ public:
     return static_cast<int>(selection_.size());
   }
   void select(std::vector<model::ClipId> clips);
+  /// Clips or automation points, whichever are selected.
+  [[nodiscard]] bool hasSelection() const {
+    return !selection_.empty() || lanes_.selectedCount() > 0;
+  }
+  /// Every clip; while automation points are selected, every point in the
+  /// lanes shown.
   Q_INVOKABLE void selectAll();
   Q_INVOKABLE void clearSelection();
+  void clearClipSelection() { select({}); }
 
   // --- Pointer ---
 
@@ -163,7 +198,9 @@ public:
   void release(QPointF point, Qt::KeyboardModifiers modifiers);
   /// A press on the ruler sets the start marker there.
   void rulerPress(double x, Qt::KeyboardModifiers modifiers);
-  [[nodiscard]] bool dragging() const { return drag_.has_value(); }
+  [[nodiscard]] bool dragging() const {
+    return drag_.has_value() || lanes_.dragging();
+  }
   Q_INVOKABLE void cancelDrag();
   /// While clips are dragged and the pointer is over the session: a copy of
   /// the grabbed clip goes into `slot` there instead, replacing what it
@@ -181,6 +218,7 @@ public:
   [[nodiscard]] std::optional<QRectF> rubberBand() const;
 
   // --- Commands ---
+  // On the selected clips, or on the selected automation points.
 
   Q_INVOKABLE void deleteSelection();
   /// Copies the selected clips to just after the last of them.
@@ -242,7 +280,9 @@ private:
   /// or no longer selected: there is nothing left to drag.
   void checkPress();
   void clampScroll();
-  void startDrag(Drag &drag, Qt::KeyboardModifiers modifiers);
+  /// False, and the drag is over, when it needs a step of the document while
+  /// another gesture has one open.
+  bool startDrag(Drag &drag, Qt::KeyboardModifiers modifiers);
   void dragTo(Drag &drag, QPointF point, Qt::KeyboardModifiers modifiers);
   void moveTo(Drag &drag, QPointF point, Qt::KeyboardModifiers modifiers);
   void trimTo(const Drag &drag, QPointF point, Qt::KeyboardModifiers modifiers);
@@ -251,8 +291,8 @@ private:
   void endClick(const Drag &drag, QPointF point,
                 Qt::KeyboardModifiers modifiers);
   void setStartMarker(double x, Qt::KeyboardModifiers modifiers);
-  [[nodiscard]] std::optional<model::TickDuration>
-  gridFor(Qt::KeyboardModifiers modifiers) const;
+  /// With Shift or Ctrl the selection stays.
+  void clearSelectionUnless(Qt::KeyboardModifiers modifiers);
   /// The selection as targets where the clips are now.
   [[nodiscard]] std::vector<ClipTarget> selectedTargets() const;
 
@@ -268,6 +308,10 @@ private:
   Snap snap_;
   std::vector<model::ClipId> selection_;
   std::optional<Drag> drag_;
+  AutomationLanes lanes_;
+  // After what they show, so that they follow a change after it.
+  ArrangementHeaders trackHeaders_;
+  ArrangementHeaders laneHeaders_;
 };
 
 } // namespace lina::ui

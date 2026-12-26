@@ -3,6 +3,7 @@
 
 #include "lina/format/document_io.hpp"
 #include "lina/format/project_folder.hpp"
+#include "lina/ui/automation_controller.hpp"
 #include "lina/ui/fault_text.hpp"
 
 #include <QDateTime>
@@ -11,6 +12,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <exception>
 #include <expected>
@@ -75,7 +77,7 @@ std::vector<model::DeviceId> allDevices(const model::Project &project) {
 /// Where relative media paths are looked for while a project has no
 /// folder. An untitled project cannot hold any, since media are copied
 /// into the folder; the engine wants an absolute path all the same.
-std::filesystem::path untitledMediaFolder() {
+std::filesystem::path untitledMediaBase() {
   return QDir::tempPath().toStdString();
 }
 
@@ -96,6 +98,26 @@ bool keepsFilesInFolder(const model::Project &project) {
          stateful(project.master);
 }
 
+bool hasEnvelope(const model::Track &track,
+                 const model::AutomationTarget &target) {
+  return std::ranges::contains(track.automation, target,
+                               &model::Envelope::target);
+}
+
+model::Command storing(model::DeviceId device, const std::string &parameter,
+                       double value) {
+  return model::SetDeviceProperty{
+      .device = device,
+      .property =
+          model::ParameterSettingValue{
+              {
+                  .id = parameter,
+                  .value = value,
+              },
+          },
+  };
+}
+
 QString writtenAt(format::FileTime time) {
   const auto milliseconds =
       std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -113,7 +135,7 @@ DocumentController::DocumentController(bridge::Playback &playback,
     : QObject(parent), playback_(&playback), files_(&files),
       writtenBy_(std::move(writtenBy)) {
   readStateFrom(std::nullopt);
-  playback_->setProject(document_.project(), untitledMediaFolder());
+  playback_->setProject(document_.project(), untitledMediaBase());
 }
 
 DocumentController::~DocumentController() = default;
@@ -128,11 +150,12 @@ bool DocumentController::perform(const QString &name,
   // What plugins changed on their own is taken first, as steps of its own,
   // so that an edit of a device (removing it, copying it) never loses it.
   flushPluginChanges();
-  return performNow(name, commands);
+  return performNow(name, commands, ChangeKind::Edit);
 }
 
 bool DocumentController::performNow(const QString &name,
-                                    std::span<const model::Command> commands) {
+                                    std::span<const model::Command> commands,
+                                    ChangeKind kind) {
   const bool modifiedBefore = modified();
   auto changes = document_.perform(name.toStdString(), commands);
   if (!changes) {
@@ -141,7 +164,7 @@ bool DocumentController::performNow(const QString &name,
   }
   if (!changes->empty()) {
     pushStep();
-    dispatch(*changes);
+    dispatch(*changes, {.kind = kind, .step = undoSteps_.back()});
   }
   announceHistory(modifiedBefore);
   return true;
@@ -156,15 +179,16 @@ bool DocumentController::beginGesture(const QString &name) {
   if (!inGesture()) {
     flushPluginChanges();
   }
-  return openStep(name);
+  return openStep(name, ChangeKind::Edit);
 }
 
-bool DocumentController::openStep(const QString &name) {
+bool DocumentController::openStep(const QString &name, ChangeKind kind) {
   if (!document_.begin(name.toStdString())) {
     return false;
   }
   gestureChanges_ = {};
   gestureName_ = name;
+  gestureKind_ = kind;
   gestureCommands_.clear();
   // Undo and redo wait until the gesture ends.
   Q_EMIT historyChanged();
@@ -182,7 +206,8 @@ bool DocumentController::applyInGesture(const model::Command &command) {
   const bool modifiedBefore = modified();
   gestureChanges_.merge(*changes);
   if (!changes->empty()) {
-    dispatch(*changes);
+    // The step's number once the gesture has ended.
+    dispatch(*changes, {.kind = gestureKind_, .step = nextStep_});
   }
   if (modified() != modifiedBefore) {
     Q_EMIT modifiedChanged();
@@ -217,7 +242,7 @@ void DocumentController::cancelGesture() {
       document_.rollback().value_or(model::ChangeSet{});
   gestureChanges_ = {};
   if (!changes.empty()) {
-    dispatch(changes);
+    dispatch(changes, {.kind = ChangeKind::Rollback, .step = nextStep_});
   }
   announceHistory(modifiedBefore);
   Q_EMIT gestureEnded();
@@ -258,7 +283,8 @@ bool DocumentController::replaceGesture(const GestureComposer &compose) {
   changes.merge(applied);
   gestureChanges_ = std::move(applied);
   if (!changes.empty()) {
-    dispatch(changes);
+    dispatch(changes,
+             {.kind = gestureKind_, .step = nextStep_, .fromStart = true});
   }
   if (modified() != modifiedBefore) {
     Q_EMIT modifiedChanged();
@@ -266,9 +292,47 @@ bool DocumentController::replaceGesture(const GestureComposer &compose) {
   return accepted;
 }
 
-std::filesystem::path DocumentController::mediaFolder() const {
-  return folder_ ? format::ProjectFolder(*files_, folder_->root).mediaFolder()
-                 : untitledMediaFolder();
+std::filesystem::path DocumentController::mediaBase() const {
+  return folder_ ? folder_->root : untitledMediaBase();
+}
+
+bool DocumentController::keeps(const std::filesystem::path &file) const {
+  std::error_code error;
+  const std::filesystem::path wanted =
+      std::filesystem::weakly_canonical(file, error);
+  // The same file under another spelling or through a link of either kind,
+  // or the same name where there is no file yet.
+  const auto same = [&](const std::filesystem::path &other) {
+    return std::filesystem::equivalent(file, other, error) ||
+           wanted == std::filesystem::weakly_canonical(other, error);
+  };
+  const std::filesystem::path base = mediaBase();
+  if (std::ranges::any_of(project().media,
+                          [&](const model::MediaReference &used) {
+                            return same(base / used.path);
+                          })) {
+    return true;
+  }
+  if (!folder_) {
+    return false;
+  }
+  const format::ProjectFolder folder(*files_, folder_->root);
+  if (same(folder.documentPath()) || same(folder.viewPath()) ||
+      same(folder.lockPath())) {
+    return true;
+  }
+  return std::ranges::any_of(
+      std::array{
+          folder.mediaFolder(),
+          folder.stateFolder(),
+          folder.backupFolder(),
+          folder.recoveryFolder(),
+          folder.cacheFolder(),
+      },
+      [&](const std::filesystem::path &own) {
+        return std::ranges::starts_with(
+            wanted, std::filesystem::weakly_canonical(own, error));
+      });
 }
 
 void DocumentController::undo() {
@@ -283,7 +347,7 @@ void DocumentController::undo() {
   }
   redoSteps_.push_back(undoSteps_.back());
   undoSteps_.pop_back();
-  dispatch(*changes);
+  dispatch(*changes, {.kind = ChangeKind::Undo, .step = redoSteps_.back()});
   announceHistory(modifiedBefore);
 }
 
@@ -300,7 +364,7 @@ void DocumentController::redo() {
   }
   undoSteps_.push_back(redoSteps_.back());
   redoSteps_.pop_back();
-  dispatch(*changes);
+  dispatch(*changes, {.kind = ChangeKind::Redo, .step = undoSteps_.back()});
   announceHistory(modifiedBefore);
 }
 
@@ -324,7 +388,8 @@ QString DocumentController::redoText() const {
               : tr("Redo");
 }
 
-void DocumentController::dispatch(const model::ChangeSet &changes) {
+void DocumentController::dispatch(const model::ChangeSet &changes,
+                                  const ChangeSource &source) {
   try {
     playback_->applyChanges(document_.project(), changes);
   } catch (const std::exception &error) {
@@ -335,7 +400,7 @@ void DocumentController::dispatch(const model::ChangeSet &changes) {
                .arg(QString::fromUtf8(error.what())),
            true);
   }
-  Q_EMIT projectChanged(changes);
+  Q_EMIT projectChanged(changes, source);
 }
 
 void DocumentController::pushStep() {
@@ -630,13 +695,14 @@ void DocumentController::install(model::Document document,
   folder_ = std::move(folder);
   undoSteps_.clear();
   redoSteps_.clear();
+  touched_.clear();
   savedStep_ = fromRecovery ? neverSaved : 0;
   if (!folder_) {
     viewState_ = {};
   }
   try {
     readStateFrom(folder_);
-    playback_->setProject(document_.project(), mediaFolder());
+    playback_->setProject(document_.project(), mediaBase());
   } catch (const std::exception &error) {
     notify(tr("The project opened, but playback could not be prepared (%1).")
                .arg(QString::fromUtf8(error.what())),
@@ -690,6 +756,7 @@ bool DocumentController::saveAsFolder(const std::filesystem::path &root) {
     return false;
   }
   folder_ = std::move(opened);
+  playback_->setMediaBase(mediaBase());
   Q_EMIT locationChanged();
   return true;
 }
@@ -742,17 +809,38 @@ DocumentController::stateCommands(const std::filesystem::path &root,
              true);
       return std::nullopt;
     }
-    if (*name != device->stateRef) {
-      commands.emplace_back(model::SetDeviceProperty{
-          .device = id,
-          .property = model::StateValue{*name},
-      });
+    if (*name == device->stateRef) {
+      continue;
+    }
+    commands.emplace_back(model::SetDeviceProperty{
+        .device = id,
+        .property = model::StateValue{*name},
+    });
+    const model::Track &track = *model::findDevice(project(), id).track;
+    for (const engine::DeviceParameter &parameter :
+         playback_->deviceParameters(id)) {
+      const model::AutomationTarget target =
+          model::DeviceParameterTarget{.device = id, .parameter = parameter.id};
+      if (hasEnvelope(track, target) && !storedValue(track, target)) {
+        commands.push_back(storing(id, parameter.id, parameter.restValue));
+      }
     }
   }
   return commands;
 }
 
+void DocumentController::collectTouches() {
+  const auto touched = playback_->takeTouchedParameters();
+  for (const engine::TouchedParameter &each : touched) {
+    touched_[each.device].insert(each.parameter);
+  }
+  if (!touched.empty()) {
+    Q_EMIT parametersTouched(touched);
+  }
+}
+
 void DocumentController::pollPluginStates(std::chrono::nanoseconds now) {
+  collectTouches();
   std::map<model::DeviceId, Watched> still;
   std::vector<model::DeviceId> due;
   for (const engine::DeviceStateChange &change :
@@ -780,6 +868,7 @@ void DocumentController::pollPluginStates(std::chrono::nanoseconds now) {
 }
 
 void DocumentController::flushPluginChanges() {
+  collectTouches();
   for (const engine::DeviceStateChange &change :
        playback_->devicesWithChangedState()) {
     captureChange(change.device);
@@ -788,25 +877,57 @@ void DocumentController::flushPluginChanges() {
 
 void DocumentController::captureChange(model::DeviceId device) {
   watched_.erase(device);
-  if (!folder_ || folder_->readOnly) {
-    // Nowhere to store it: an explicit save into a folder takes it.
+  std::vector<model::Command> commands;
+  // Without a folder there is nowhere to store state: an explicit save into
+  // one takes it.
+  if (folder_ && !folder_->readOnly) {
+    auto stored = stateCommands(folder_->root, std::span{&device, 1});
+    if (!stored) {
+      return;
+    }
+    commands = std::move(*stored);
+  }
+  const auto touched = touched_.extract(device);
+  const model::DeviceLocation found = model::findDevice(project(), device);
+  if (found.device == nullptr) {
     return;
   }
-  const auto commands = stateCommands(folder_->root, std::span{&device, 1});
-  if (!commands || commands->empty()) {
-    return;
+  if (!touched.empty()) {
+    for (const engine::DeviceParameter &parameter :
+         playback_->deviceParameters(device)) {
+      const model::AutomationTarget target = model::DeviceParameterTarget{
+          .device = device,
+          .parameter = parameter.id,
+      };
+      if (touched.mapped().contains(parameter.id) &&
+          (hasEnvelope(*found.track, target) ||
+           storedValue(*found.track, target))) {
+        commands.push_back(storing(device, parameter.id, parameter.value));
+      }
+    }
   }
-  const model::Device *found = model::findDevice(project(), device).device;
-  performNow(tr("Change %1").arg(QString::fromStdString(found->plugin.name)),
-             *commands);
+  if (!commands.empty()) {
+    performNow(
+        tr("Change %1").arg(QString::fromStdString(found.device->plugin.name)),
+        commands, ChangeKind::Capture);
+  }
 }
 
 bool DocumentController::saveInto(const OpenFolder &target) {
   endGesture();
+  // What the user did in plugins' own editors stays a step of its own.
+  flushPluginChanges();
   // Plugins that never report a change are asked on every explicit save
   // (docs/design/15-plugin-hosting.md, "Plugin state", 4). Their state goes
   // into the document as one step, which a save that fails takes back.
-  const std::vector<model::DeviceId> devices = allDevices(project());
+  // One that only LINA's automation has changed since its state was stored
+  // is not: that is no edit.
+  std::vector<model::DeviceId> devices = allDevices(project());
+  const auto moved = playback_->devicesMovedByAutomation();
+  std::erase_if(devices, [&](model::DeviceId device) {
+    return std::ranges::contains(moved, device) &&
+           !model::findDevice(project(), device).device->stateRef.empty();
+  });
   const auto commands = stateCommands(target.root, devices);
   if (!commands) {
     return false;
@@ -815,7 +936,7 @@ bool DocumentController::saveInto(const OpenFolder &target) {
   if (capturing) {
     // The engine reads the new state from where it was stored.
     playback_->setStateLoader(stateLoaderFor(*files_, target.root));
-    openStep(tr("Plugin state"));
+    openStep(tr("Plugin state"), ChangeKind::Capture);
     for (const model::Command &command : *commands) {
       applyInGesture(command);
     }

@@ -214,13 +214,17 @@ void EnginePlayback::advance(std::int64_t frames) {
 }
 
 void EnginePlayback::setProject(const model::Project &project,
-                                const std::filesystem::path &mediaFolder) {
-  engine_->setProject(project, mediaFolder);
+                                const std::filesystem::path &mediaBase) {
+  engine_->setProject(project, mediaBase);
 }
 
 void EnginePlayback::applyChanges(const model::Project &project,
                                   const model::ChangeSet &changes) {
   engine_->applyChanges(project, changes);
+}
+
+void EnginePlayback::setMediaBase(const std::filesystem::path &mediaBase) {
+  engine_->setMediaBase(mediaBase);
 }
 
 bool EnginePlayback::hasOutput() const {
@@ -242,6 +246,9 @@ void EnginePlayback::play(const model::Project &project,
 
 void EnginePlayback::stop() {
   timer_.stop();
+  if (exporting_) {
+    return;
+  }
   // Also when the engine says it is not playing because its device failed:
   // the transport underneath is stopped all the same.
   if (hasOutput()) {
@@ -259,7 +266,8 @@ void EnginePlayback::settle() {
 
 PlaybackState EnginePlayback::state(const model::Project &project) const {
   const engine::Playhead head = engine_->playhead();
-  if (!head.playing) {
+  // An export runs the engine too, but not at a place to show.
+  if (!head.playing || exporting_) {
     return {};
   }
   return {
@@ -380,6 +388,59 @@ void EnginePlayback::setCountIn(int bars) {
   }
 }
 
+class EnginePlayback::EngineExport final : public ExportSource {
+public:
+  EngineExport(EnginePlayback &playback, std::int64_t startFrame,
+               std::int64_t sampleRate)
+      : playback_(&playback),
+        render_(playback.engine_->startRender(
+            {
+                .sampleRate = static_cast<double>(sampleRate),
+                .blockSize = exportBlockSize,
+            },
+            startFrame)) {
+    playback.exporting_ = true;
+  }
+  ~EngineExport() override {
+    render_.reset();
+    playback_->exporting_ = false;
+    if (const auto catalog = std::exchange(playback_->catalog_, {})) {
+      playback_->engine_->setPluginCatalog(*catalog);
+    }
+  }
+  EngineExport(const EngineExport &) = delete;
+  EngineExport &operator=(const EngineExport &) = delete;
+  EngineExport(EngineExport &&) = delete;
+  EngineExport &operator=(EngineExport &&) = delete;
+
+  engine::AudioBuffer next(std::int64_t frames) override {
+    return render_->next(frames);
+  }
+
+private:
+  EnginePlayback *playback_;
+  std::unique_ptr<engine::Engine::Render> render_;
+};
+
+std::unique_ptr<ExportSource>
+EnginePlayback::startExport(const model::Project &project,
+                            model::TickPosition from, std::int64_t sampleRate) {
+  stop();
+  engine_->closeAllEditors();
+  return std::make_unique<EngineExport>(
+      *this, frameOfTick(from, project.tempo, sampleRate), sampleRate);
+}
+
+void EnginePlayback::setAutomationSuspended(
+    const std::vector<model::EnvelopeId> &envelopes) {
+  engine_->setAutomationSuspended(envelopes);
+}
+
+void EnginePlayback::setAutomationHeld(
+    const std::vector<engine::HeldEnvelope> &envelopes) {
+  engine_->setAutomationHeld(envelopes);
+}
+
 SessionView EnginePlayback::session(const model::Project &project) const {
   const PlaybackState now = state(project);
   return sessionView(project, engine_->sessionState(),
@@ -396,6 +457,10 @@ std::vector<engine::BuiltInDevice> EnginePlayback::builtInDevices() const {
 }
 
 void EnginePlayback::setPluginCatalog(const engine::PluginCatalog &catalog) {
+  if (exporting_) {
+    catalog_ = catalog;
+    return;
+  }
   engine_->setPluginCatalog(catalog);
 }
 
@@ -415,6 +480,14 @@ EnginePlayback::pullDeviceState(model::DeviceId device) {
 std::vector<engine::DeviceStateChange>
 EnginePlayback::devicesWithChangedState() const {
   return engine_->devicesWithChangedState();
+}
+
+std::vector<model::DeviceId> EnginePlayback::devicesMovedByAutomation() const {
+  return engine_->devicesMovedByAutomation();
+}
+
+std::vector<engine::TouchedParameter> EnginePlayback::takeTouchedParameters() {
+  return engine_->takeTouchedParameters();
 }
 
 std::vector<engine::DeviceParameter>
@@ -449,7 +522,8 @@ EnginePlayback::parameterFromText(model::DeviceId device,
 }
 
 std::vector<engine::TrackLevel> EnginePlayback::takeLevels() {
-  return engine_->takeLevels();
+  // What an export plays is not shown on any meter.
+  return exporting_ ? std::vector<engine::TrackLevel>{} : engine_->takeLevels();
 }
 
 CompensatedDelay EnginePlayback::compensatedDelay() const {

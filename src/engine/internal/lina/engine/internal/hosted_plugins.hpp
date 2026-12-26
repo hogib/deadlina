@@ -31,8 +31,11 @@
 #define LINA_ENGINE_INTERNAL_HOSTED_PLUGINS_HPP
 
 #include "lina/engine/devices.hpp"
+#include "lina/engine/internal/automation.hpp"
 #include "lina/engine/internal/bypass_fade.hpp"
 #include "lina/engine/internal/device_registry.hpp"
+#include "lina/engine/internal/hand_off.hpp"
+#include "lina/engine/internal/live_control.hpp"
 #include "lina/engine/plugin_catalog.hpp"
 
 #include <tracktion_engine/tracktion_engine.h>
@@ -42,6 +45,7 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -52,8 +56,57 @@
 
 namespace lina::engine::internal {
 
+/// What is known of who moves one parameter of a hosted plugin. Any thread.
+struct ParameterWatch {
+  /// It follows an envelope.
+  std::atomic<bool> automated{false};
+  /// The user holds it in the plugin's own editor.
+  std::atomic<bool> held{false};
+  /// The user has moved it there since it last began to follow an envelope:
+  /// the audio thread leaves it alone.
+  std::atomic<bool> touched{false};
+  /// Touched, and nobody has been told yet.
+  std::atomic<bool> untold{false};
+  /// What the audio thread set last.
+  std::atomic<float> sent{std::numeric_limits<float>::quiet_NaN()};
+};
+/// One per parameter, in the plugin's order.
+using ParameterWatches = std::vector<ParameterWatch>;
+
+/// What the audio thread sets of a hosted plugin's parameters. The plugin's
+/// parameters are named by their place in its list, which outlasts an
+/// instance made anew. Made on the main thread; `sent` is the audio thread's.
+struct HostedAutomation {
+  struct Release {
+    int parameter{0};
+    /// The parameter's identifier, for the main thread.
+    std::string id;
+    float value{0.0F};
+  };
+
+  explicit HostedAutomation(const TimeMap &map) : time(map) {}
+
+  TimeMap time;
+  /// The parameters that follow an envelope, their curves, and the value each
+  /// was given last (NaN for none).
+  std::vector<int> parameters;
+  std::vector<AutomationCurve> curves;
+  std::vector<float> sent;
+  /// Parameters that stopped following one, and what they go back to.
+  std::vector<Release> releases;
+  /// Set by the audio thread once it has.
+  std::atomic<bool> released{false};
+  std::shared_ptr<ParameterWatches> watches;
+};
+
 /// The engine plugin of a hosted device: Tracktion's own plugin host, told
-/// when it has been initialised.
+/// when it has been initialised, and following automation.
+///
+/// Automated parameters are set just before the part of a block they hold
+/// for, and the block is split where one of them takes a new value
+/// (automation.hpp). The frame a value belongs to is that of the audio the
+/// plugin takes in: Tracktion's edit time for a plugin also subtracts the
+/// plugin's own delay, which is added back here.
 ///
 /// JUCE's LV2 host makes a new instance of the plugin whenever it is
 /// prepared to play, and carries its control ports over from the old one;
@@ -79,10 +132,12 @@ public:
   HostedPlugin(HostedPlugin &&) = delete;
   HostedPlugin &operator=(HostedPlugin &&) = delete;
 
-  /// Called on the message thread after every initialisation. Must not be
-  /// empty; give one that does nothing to stop.
-  void setOnInitialised(std::function<void()> callback) {
-    onInitialised_ = std::move(callback);
+  /// Called on the message thread before and after every initialisation.
+  /// Must not be empty; give ones that do nothing to stop.
+  void setOnInitialise(std::function<void()> before,
+                       std::function<void()> after) {
+    onInitialising_ = std::move(before);
+    onInitialised_ = std::move(after);
   }
 
   /// Called on the message thread when a playback graph is being made and
@@ -94,20 +149,49 @@ public:
   /// Message thread.
   void setBypassed(bool bypassed) { bypass_.setBypassed(bypassed); }
 
+  /// The parameters to set from the next block on, or null for none.
+  void setAutomation(std::shared_ptr<HostedAutomation> automation) {
+    automation_.publish(std::move(automation));
+  }
+  [[nodiscard]] std::shared_ptr<HostedAutomation> automation() const {
+    return automation_.latest();
+  }
+  void attachLive(const LiveControl &live) { live_ = &live; }
+
   void initialise(const tracktion::PluginInitialisationInfo &info) override;
   void initialiseWithoutStopping(
       const tracktion::PluginInitialisationInfo &info) override;
-  /// Not marked real-time: the plugin's own processing is not LINA's. What
-  /// LINA does around it is marked (BypassFade).
+  /// Not marked real-time: Tracktion's hosting locks (doc 14), and the
+  /// plugin's own processing is not LINA's. The bypass around it is marked
+  /// (BypassFade).
   void applyToBuffer(const tracktion::PluginRenderContext &context) override;
 
 private:
   /// The delay the plugin reports, in frames, as the playback graph takes it.
   [[nodiscard]] int delayFrames(double sampleRate);
 
+  /// The plugin's block: at the values the automation says, if there is any.
+  void process(const tracktion::PluginRenderContext &context);
+  void setParameters(HostedAutomation &automation, std::int64_t frame);
+  void applyParts(HostedAutomation &automation,
+                  const tracktion::PluginRenderContext &context,
+                  std::int64_t start);
+
+  std::function<void()> onInitialising_ = [] {};
   std::function<void()> onInitialised_ = [] {};
   std::function<void()> onDelayChanged_ = [] {};
   BypassFade bypass_;
+  HandOff<HostedAutomation> automation_;
+  LiveControl detached_;
+  const LiveControl *live_{&detached_};
+  std::atomic<double> rate_{0.0};
+  /// The plugin's delay in frames, as the playback graph counts it.
+  std::atomic<std::int64_t> delay_{0};
+  /// The MIDI of a block that is split, of one part of it, and what the
+  /// parts before gave. They have room from initialise() on.
+  tracktion::MidiMessageArray blockMidi_;
+  tracktion::MidiMessageArray partMidi_;
+  tracktion::MidiMessageArray givenMidi_;
 };
 
 /// One open editor window. Destroying it closes the window.
@@ -189,6 +273,8 @@ public:
 
   [[nodiscard]] juce::ValueTree createState(const model::Device &device) const;
   void apply(tracktion::Plugin &plugin, const model::Device &device);
+  void automate(model::DeviceId device, const DeviceAutomation &automation,
+                const LiveControl &live);
   void release(model::DeviceId device);
 
   // --- Per device; a device that is not hosted, or whose plugin could not
@@ -201,6 +287,10 @@ public:
   /// pulled, with the number of such reports so far, in order of identity.
   /// Reports that values LINA handed over caused do not count.
   [[nodiscard]] std::vector<DeviceStateChange> changedStates() const;
+  /// Engine::devicesMovedByAutomation().
+  [[nodiscard]] std::vector<model::DeviceId> movedByAutomation() const;
+  /// Engine::takeTouchedParameters().
+  [[nodiscard]] std::vector<TouchedParameter> takeTouched();
 
   /// How often the LV2 host has been told to read folders: for tests.
   [[nodiscard]] int lv2Reads() const { return lv2Reads_; }
@@ -224,7 +314,17 @@ public:
   [[nodiscard]] bool isEditorOpen(model::DeviceId device) const;
 
 private:
-  /// Counts what the plugin says changed; on any thread.
+  /// Counts what the plugin says changed, and tells what the user does in
+  /// the plugin's own editor from what LINA's automation does; on any thread.
+  ///
+  /// Neither of JUCE's hosts reports a value LINA sets. What they report of
+  /// an automated parameter is:
+  ///   - the user's hand, between the begin and the end of a gesture, as
+  ///     VST3 editors must say and LV2 editors may;
+  ///   - from an LV2 editor that does not, the value alone. It is told from
+  ///     a plugin's echo of the automation by differing from it;
+  ///   - from a VST3 plugin, its own processor's echo of the automation.
+  /// An echo is no change of the plugin's own.
   class ChangeWatch final : public juce::AudioProcessorListener {
   public:
     void audioProcessorParameterChanged(juce::AudioProcessor *processor,
@@ -233,8 +333,31 @@ private:
     void audioProcessorChanged(juce::AudioProcessor *processor,
                                const ChangeDetails &details)
         [[clang::nonblocking]] override;
+    void
+    audioProcessorParameterChangeGestureBegin(juce::AudioProcessor *processor,
+                                              int index)
+        [[clang::nonblocking]] override;
+    void
+    audioProcessorParameterChangeGestureEnd(juce::AudioProcessor *processor,
+                                            int index)
+        [[clang::nonblocking]] override;
 
     std::atomic<std::uint64_t> reports{0};
+    /// LINA is handing values or state over: what is reported now is no
+    /// hand of the user's.
+    std::atomic<bool> handing{false};
+    /// The plugin has reported something of its own accord.
+    std::atomic<bool> spoke{false};
+    /// An editor is open whose edits may come without a gesture.
+    std::atomic<bool> bareEdits{false};
+    /// Replaced only while nothing listens.
+    std::shared_ptr<ParameterWatches> parameters =
+        std::make_shared<ParameterWatches>();
+
+  private:
+    void report() [[clang::nonblocking]];
+    static void touch(ParameterWatch &parameter) [[clang::nonblocking]];
+    ParameterWatch &at(int index) [[clang::nonblocking]];
   };
 
   struct Hosted {
@@ -246,14 +369,26 @@ private:
     /// that LINA's handing over caused since (ChangeWatch counts both).
     std::uint64_t pulledReports{0};
     std::uint64_t handedReports{0};
+    /// The reports there were when the running initialisation began.
+    std::uint64_t reportsBefore{0};
     /// The state reference the device has, the one last handed over, and
     /// the bytes the plugin was last known to hold (pulled from it or
     /// handed to it).
     std::string wantedState;
     std::string appliedState;
+    /// The values the document stores for the device.
+    std::map<std::string, double> wantedParameters;
     std::optional<std::string> knownState;
     std::optional<std::string> stateProblem;
     std::map<std::string, double> appliedParameters;
+    /// The parameters that follow an envelope now, and the value each had
+    /// before it did, for one the device stores no value of.
+    std::map<std::string, float> automated;
+    /// An envelope has moved it since its state was last pulled, or since it
+    /// was made.
+    bool driven{false};
+    /// Its editor has been open since then.
+    bool editorSeen{false};
     model::PluginDescriptor descriptor;
     std::unique_ptr<EditorWindow> editor;
     /// The values of each parameter that is a choice between named ones, by
@@ -278,6 +413,11 @@ private:
                const model::Device &device) const override {
       owner_->apply(plugin, device);
     }
+    void automate([[maybe_unused]] tracktion::Plugin &plugin,
+                  model::DeviceId device, const DeviceAutomation &automation,
+                  const LiveControl &live) const override {
+      owner_->automate(device, automation, live);
+    }
     void release([[maybe_unused]] tracktion::Plugin &plugin,
                  model::DeviceId device) const override {
       owner_->release(device);
@@ -290,14 +430,24 @@ private:
   /// The instance of a hosted device's plugin, watched; null without one.
   static juce::AudioPluginInstance *instanceOf(Hosted &hosted);
   [[nodiscard]] const Hosted *find(model::DeviceId device) const;
-  void restoreState(Hosted &hosted, juce::AudioPluginInstance &instance,
-                    const std::string &reference);
+  /// Hands the plugin the state and the values the device has now.
+  void handOver(Hosted &hosted, juce::AudioPluginInstance &instance);
+  /// Whether the plugin was given state.
+  bool restoreState(Hosted &hosted, juce::AudioPluginInstance &instance);
   /// Has the LV2 host read `folders`, unless they are the ones it read and
   /// it knows every plugin of `uris` already.
   void loadLv2Folders(const std::vector<std::filesystem::path> &folders,
                       const std::set<std::string> &uris);
   /// Hands the plugin every parameter value of the device again.
   void reapply(model::DeviceId device);
+  /// Has the audio thread set every automated parameter again, and those
+  /// whose release it has still to do to what they are now.
+  static void resend(const Hosted &hosted, bool restored);
+  /// The releases the audio thread has still to do, with today's values;
+  /// after a state was `restored`, a value the document does not store is
+  /// the state's.
+  static std::vector<HostedAutomation::Release>
+  pendingReleases(const Hosted &hosted, bool restored);
   /// The user closed the device's editor window: it is retired, to be
   /// destroyed by the next call.
   void closed(model::DeviceId device);

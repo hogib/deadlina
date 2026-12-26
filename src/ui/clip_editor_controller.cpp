@@ -427,12 +427,14 @@ void ClipEditorController::move(QPointF point,
     if (QLineF(drag.from, point).length() < dragThreshold) {
       return;
     }
-    startDrag(drag, modifiers);
+    if (!startDrag(drag, modifiers)) {
+      return;
+    }
   }
   dragTo(drag, point, modifiers);
 }
 
-void ClipEditorController::startDrag(Drag &drag,
+bool ClipEditorController::startDrag(Drag &drag,
                                      Qt::KeyboardModifiers modifiers) {
   drag.kind = drag.intent;
   if (drag.kind == Drag::Kind::Band) {
@@ -440,7 +442,7 @@ void ClipEditorController::startDrag(Drag &drag,
         !modifiers.testFlag(Qt::ShiftModifier)) {
       drag.before.clear();
     }
-    return;
+    return true;
   }
   drag.origin = selectedNotes();
   QString name;
@@ -459,7 +461,12 @@ void ClipEditorController::startDrag(Drag &drag,
     name = tr("Move Notes");
     break;
   }
-  document_->beginGesture(name);
+  if (document_->beginGesture(name)) {
+    return true;
+  }
+  drag_.reset();
+  Q_EMIT draggingChanged();
+  return false;
 }
 
 void ClipEditorController::bandTo(const Drag &drag) {

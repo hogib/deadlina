@@ -13,7 +13,9 @@
 
 #include <array>
 #include <cerrno>
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <string>
 
 #include <fcntl.h>
@@ -56,6 +58,26 @@ TEST_CASE("format/files: a new file holds exactly what was written") {
     REQUIRE(hash.has_value());
     REQUIRE(*hash == sha256Hex(content));
   }
+}
+
+TEST_CASE("format/files: what was written can be written over") {
+  const auto folder = freshScratch("files-overwrite");
+  PosixFileSystem files;
+  {
+    auto output = files.createFile(folder / "a", std::nullopt);
+    REQUIRE(output.has_value());
+    REQUIRE((*output)->write("???? body").has_value());
+    REQUIRE((*output)->overwrite(1, "ead").has_value());
+    REQUIRE((*output)->overwrite(0, "h").has_value());
+    // Appending goes on at the end.
+    REQUIRE((*output)->write(" end").has_value());
+    // An offset no file has.
+    const auto refused =
+        (*output)->overwrite(std::numeric_limits<std::uint64_t>::max(), "x");
+    REQUIRE(!refused.has_value());
+    REQUIRE(refused.error().where == (folder / "a").string());
+  }
+  REQUIRE(readText(folder / "a") == "head body end");
 }
 
 TEST_CASE("format/files: a file is written and read in pieces") {

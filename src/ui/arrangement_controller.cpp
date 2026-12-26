@@ -48,10 +48,15 @@ bool sameKind(const model::Track &a, const model::Track &b) {
 
 ArrangementController::ArrangementController(DocumentController &document,
                                              TransportController &transport,
+                                             AutomationController &automation,
                                              const Appearance &appearance,
                                              QObject *parent)
     : QObject(parent), document_(&document), transport_(&transport),
-      appearance_(&appearance) {
+      appearance_(&appearance), lanes_(document, automation, *this),
+      trackHeaders_(ArrangementHeaders::Kind::Tracks, document, automation,
+                    *this),
+      laneHeaders_(ArrangementHeaders::Kind::Lanes, document, automation,
+                   *this) {
   connect(document_, &DocumentController::projectChanged, this,
           &ArrangementController::follow);
   connect(document_, &DocumentController::gestureEnded, this,
@@ -63,6 +68,12 @@ ArrangementController::ArrangementController(DocumentController &document,
     scrollY_ = 0.0;
     Q_EMIT viewChanged();
   });
+  connect(&lanes_, &AutomationLanes::lanesChanged, this, [this] {
+    clampScroll();
+    Q_EMIT viewChanged();
+  });
+  connect(&lanes_, &AutomationLanes::draggingChanged, this,
+          &ArrangementController::draggingChanged);
   connect(transport_, &TransportController::playingChanged, this,
           [this] { followPaused_ = false; });
   connect(transport_, &TransportController::positionChanged, this, [this] {
@@ -86,12 +97,22 @@ double ArrangementController::trackHeight() const {
   return std::round(trackUnits_ * appearance_->unit());
 }
 
+double ArrangementController::laneHeight() const {
+  // Lanes grow with the tracks, and stay usable when those are tiny.
+  return std::round(std::max(trackUnits_, defaultTrackUnits) *
+                    appearance_->unit());
+}
+
+ArrangementRows ArrangementController::rows() const {
+  return {trackHeight(), laneHeight(), lanes_.laneCounts()};
+}
+
 double ArrangementController::rulerHeight() const {
   return std::round(rulerUnits * appearance_->unit());
 }
 
 double ArrangementController::contentHeight() const {
-  return static_cast<double>(project().tracks.size()) * trackHeight();
+  return rows().contentHeight();
 }
 
 void ArrangementController::setViewport(QSizeF size) {
@@ -104,27 +125,15 @@ void ArrangementController::setViewport(QSizeF size) {
 }
 
 int ArrangementController::rowAt(double y) const {
-  const double content = y + scrollY_;
-  if (content < 0.0) {
-    return -1;
-  }
-  const auto row = static_cast<std::size_t>(content / trackHeight());
-  return row < project().tracks.size() ? static_cast<int>(row) : -1;
+  return rows().at(y + scrollY_).row;
 }
 
 double ArrangementController::rowTop(int row) const {
-  return (row * trackHeight()) - scrollY_;
+  return rows().top(row) - scrollY_;
 }
 
 std::pair<int, int> ArrangementController::visibleRows() const {
-  const auto count = static_cast<int>(project().tracks.size());
-  const int first =
-      std::clamp(static_cast<int>(scrollY_ / trackHeight()), 0, count);
-  const int last =
-      std::clamp(static_cast<int>(std::ceil((scrollY_ + viewport_.height()) /
-                                            trackHeight())),
-                 first, count);
-  return {first, last};
+  return rows().between(scrollY_, scrollY_ + viewport_.height());
 }
 
 void ArrangementController::clampScroll() {
@@ -272,11 +281,18 @@ void ArrangementController::select(std::vector<model::ClipId> clips) {
     return;
   }
   selection_ = std::move(clips);
+  if (!selection_.empty()) {
+    lanes_.clearSelection();
+  }
   Q_EMIT selectionChanged();
   checkPress();
 }
 
 void ArrangementController::selectAll() {
+  if (lanes_.selectedCount() > 0) {
+    lanes_.selectAll();
+    return;
+  }
   std::vector<model::ClipId> all;
   for (const model::Track &track : project().tracks) {
     for (const model::Clip &clip : track.arrangement) {
@@ -286,7 +302,10 @@ void ArrangementController::selectAll() {
   select(std::move(all));
 }
 
-void ArrangementController::clearSelection() { select({}); }
+void ArrangementController::clearSelection() {
+  select({});
+  lanes_.clearSelection();
+}
 
 void ArrangementController::follow(const model::ChangeSet &changes) {
   if (losesObjects(changes)) {
@@ -315,20 +334,30 @@ void ArrangementController::follow(const model::ChangeSet &changes) {
       whole->properties.contains(model::Property::TimeSignature)) {
     Q_EMIT snapChanged();
   }
+  // Fewer tracks: the scroll is held inside them.
+  const double scrolled = scrollY_;
   clampScroll();
+  if (scrollY_ != scrolled) {
+    Q_EMIT viewChanged();
+  }
 }
 
 // --- Pointer ---
 
 ArrangementController::Hit ArrangementController::hitAt(QPointF point) const {
   Hit hit;
-  hit.row = rowAt(point.y());
+  const ArrangementRows::Place place = rows().at(point.y() + scrollY_);
+  hit.row = place.row;
+  hit.lane = place.lane;
   if (hit.row < 0) {
     return hit;
   }
   const model::Track &track =
       project().tracks.at(static_cast<std::size_t>(hit.row));
   hit.track = track.id;
+  if (hit.lane >= 0) {
+    return hit;
+  }
   const double ticks = scale_.ticksAt(point.x());
   // The first clip that ends after the point; clips are sorted and never
   // overlap.
@@ -355,7 +384,11 @@ ArrangementController::Hit ArrangementController::hitAt(QPointF point) const {
 }
 
 Qt::CursorShape ArrangementController::cursorAt(QPointF point) const {
-  const Hit::Zone zone = hitAt(point).zone;
+  const Hit hit = hitAt(point);
+  if (hit.lane >= 0) {
+    return lanes_.cursorAt(point, {.row = hit.row, .lane = hit.lane});
+  }
+  const Hit::Zone zone = hit.zone;
   if (zone == Hit::Zone::None) {
     return Qt::ArrowCursor;
   }
@@ -379,6 +412,10 @@ void ArrangementController::press(QPointF point,
                                   Qt::KeyboardModifiers modifiers, int clicks) {
   cancelDrag();
   const Hit hit = hitAt(point);
+  if (hit.lane >= 0) {
+    lanes_.press(point, {.row = hit.row, .lane = hit.lane}, modifiers, clicks);
+    return;
+  }
   if (clicks >= 2) {
     if (hit.clip.assigned()) {
       select({hit.clip});
@@ -432,6 +469,7 @@ void ArrangementController::press(QPointF point,
 
 void ArrangementController::move(QPointF point,
                                  Qt::KeyboardModifiers modifiers) {
+  lanes_.move(point, modifiers);
   if (!drag_) {
     return;
   }
@@ -442,7 +480,9 @@ void ArrangementController::move(QPointF point,
     if (QLineF(drag.from, point).length() < dragThreshold) {
       return;
     }
-    startDrag(drag, modifiers);
+    if (!startDrag(drag, modifiers)) {
+      return;
+    }
   }
   if (drag.outside) {
     return;
@@ -450,15 +490,16 @@ void ArrangementController::move(QPointF point,
   dragTo(drag, point, modifiers);
 }
 
-void ArrangementController::startDrag(Drag &drag,
+bool ArrangementController::startDrag(Drag &drag,
                                       Qt::KeyboardModifiers modifiers) {
+  bool begun = true;
   drag.kind = drag.intent;
   switch (drag.kind) {
   case Drag::Kind::Move:
   case Drag::Kind::Copy:
     drag.origin = selectedTargets();
-    document_->beginGesture(drag.kind == Drag::Kind::Copy ? tr("Copy Clips")
-                                                          : tr("Move Clips"));
+    begun = document_->beginGesture(
+        drag.kind == Drag::Kind::Copy ? tr("Copy Clips") : tr("Move Clips"));
     break;
   case Drag::Kind::TrimStart:
   case Drag::Kind::TrimEnd: {
@@ -470,7 +511,7 @@ void ArrangementController::startDrag(Drag &drag,
             .extent = found.clip->extent,
         },
     };
-    document_->beginGesture(tr("Trim Clip"));
+    begun = document_->beginGesture(tr("Trim Clip"));
     break;
   }
   default:
@@ -480,6 +521,11 @@ void ArrangementController::startDrag(Drag &drag,
     }
     break;
   }
+  if (!begun) {
+    drag_.reset();
+    Q_EMIT draggingChanged();
+  }
+  return begun;
 }
 
 void ArrangementController::dragTo(Drag &drag, QPointF point,
@@ -519,11 +565,17 @@ void ArrangementController::moveTo(Drag &drag, QPointF point,
     return static_cast<int>(std::ranges::find(tracks, id, &model::Track::id) -
                             tracks.begin());
   };
-  const int rows = static_cast<int>(
-      std::floor(((point.y() + scrollY_ - (drag.from.y() + drag.fromScroll)) /
-                  trackHeight()) +
-                 0.5));
+  // The grabbed clip goes to the track its middle is over.
+  const ArrangementRows layout = this->rows();
+  const int grabbedRow = rowOf(grabbed->track);
+  const int over =
+      layout
+          .at(layout.top(grabbedRow) + (trackHeight() / 2) + point.y() +
+              scrollY_ - (drag.from.y() + drag.fromScroll))
+          .row;
+  const int rows = over - grabbedRow;
   const bool fits =
+      over >= 0 &&
       std::ranges::all_of(drag.origin, [&](const ClipTarget &target) {
         const int from = rowOf(target.track);
         const int to = from + rows;
@@ -618,8 +670,9 @@ void ArrangementController::bandTo(const Drag &drag) {
   const double to = scale_.ticksAt(band.right());
   std::vector<model::ClipId> chosen = drag.before;
   const auto &tracks = project().tracks;
+  const ArrangementRows layout = rows();
   for (std::size_t row = 0; row < tracks.size(); ++row) {
-    const double rowTopY = static_cast<double>(row) * trackHeight();
+    const double rowTopY = layout.top(static_cast<int>(row));
     if (rowTopY + trackHeight() <= top || rowTopY >= bottom) {
       continue;
     }
@@ -643,8 +696,8 @@ void ArrangementController::dragToSession(std::optional<model::SlotId> slot) {
       (drag.intent != Drag::Kind::Move && drag.intent != Drag::Kind::Copy)) {
     return;
   }
-  if (drag.kind == Drag::Kind::Pending) {
-    startDrag(drag, drag.modifiers);
+  if (drag.kind == Drag::Kind::Pending && !startDrag(drag, drag.modifiers)) {
+    return;
   }
   drag.outside = slot;
   if (!slot) {
@@ -694,7 +747,7 @@ ArrangementController::sessionHint() const {
 
 std::optional<QRectF> ArrangementController::rubberBand() const {
   if (!drag_ || drag_->kind != Drag::Kind::Band) {
-    return std::nullopt;
+    return lanes_.rubberBand();
   }
   return bandOf(*drag_);
 }
@@ -707,6 +760,11 @@ QRectF ArrangementController::bandOf(const Drag &drag) const {
 
 void ArrangementController::release(QPointF point,
                                     Qt::KeyboardModifiers modifiers) {
+  if (lanes_.release()) {
+    // A click on an empty place of a lane, as on one of a track.
+    clearSelectionUnless(modifiers);
+    setStartMarker(point.x(), modifiers);
+  }
   if (!drag_) {
     return;
   }
@@ -753,11 +811,16 @@ void ArrangementController::endClick(const Drag &drag, QPointF point,
     }
     return;
   }
+  clearSelectionUnless(modifiers);
+  setStartMarker(point.x(), modifiers);
+}
+
+void ArrangementController::clearSelectionUnless(
+    Qt::KeyboardModifiers modifiers) {
   if (!modifiers.testFlag(Qt::ControlModifier) &&
       !modifiers.testFlag(Qt::ShiftModifier)) {
     clearSelection();
   }
-  setStartMarker(point.x(), modifiers);
 }
 
 void ArrangementController::dropDrag() {
@@ -777,6 +840,7 @@ void ArrangementController::checkPress() {
 }
 
 void ArrangementController::cancelDrag() {
+  lanes_.cancelDrag();
   if (!drag_) {
     return;
   }
@@ -807,6 +871,7 @@ void ArrangementController::setStartMarker(double x,
 // --- Commands ---
 
 void ArrangementController::deleteSelection() {
+  lanes_.deleteSelection();
   if (selection_.empty()) {
     return;
   }
@@ -821,6 +886,7 @@ void ArrangementController::deleteSelection() {
 }
 
 void ArrangementController::duplicateSelection() {
+  lanes_.duplicateSelection();
   if (selection_.empty()) {
     return;
   }
@@ -850,12 +916,16 @@ void ArrangementController::duplicateSelection() {
   select(newest(std::move(added), targets.size()));
 }
 
+model::TickDuration ArrangementController::stepLength() const {
+  return snapGrid().value_or(project().timeSignature.beatLength());
+}
+
 void ArrangementController::nudge(int steps) {
+  lanes_.nudge(steps);
   if (selection_.empty() || steps == 0) {
     return;
   }
-  const std::int64_t step =
-      snapGrid().value_or(project().timeSignature.beatLength()).ticks;
+  const std::int64_t step = stepLength().ticks;
   std::vector<ClipTarget> targets = selectedTargets();
   std::int64_t delta = step * steps;
   for (const ClipTarget &target : targets) {

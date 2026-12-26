@@ -17,6 +17,8 @@ qt_add_qml_module(lina_shell
     CommandListPopup.qml
     DeviceChainArea.qml
     DevicePanel.qml
+    ExportDialog.qml
+    HeaderButton.qml
     HelpBar.qml
     Main.qml
     MainView.qml

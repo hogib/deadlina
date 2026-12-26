@@ -117,26 +117,25 @@ void Mesh::triangleDown(const QRectF &area, Rgba colour) {
                   {base, base + 1, base + 2, base + 1, base + 2, base + 3});
 }
 
+void Mesh::line(QPointF from, QPointF to, double width, Rgba colour) {
+  const QPointF along = to - from;
+  const double length = std::hypot(along.x(), along.y());
+  if (length <= 0.0) {
+    return;
+  }
+  const QPointF side(-along.y() / length * width / 2,
+                     along.x() / length * width / 2);
+  const auto base = static_cast<std::uint32_t>(vertices_.size());
+  for (const QPointF point : {from + side, to + side, from - side, to - side}) {
+    push(static_cast<float>(point.x()), static_cast<float>(point.y()), colour);
+  }
+  indices_.insert(indices_.end(),
+                  {base, base + 1, base + 2, base + 1, base + 2, base + 3});
+}
+
 void Mesh::cross(const QRectF &area, double width, Rgba colour) {
-  const auto stroke = [this, width, colour](QPointF from, QPointF to) {
-    const QPointF along = to - from;
-    const double length = std::hypot(along.x(), along.y());
-    if (length <= 0.0) {
-      return;
-    }
-    const QPointF side(-along.y() / length * width / 2,
-                       along.x() / length * width / 2);
-    const auto base = static_cast<std::uint32_t>(vertices_.size());
-    for (const QPointF point :
-         {from + side, to + side, from - side, to - side}) {
-      push(static_cast<float>(point.x()), static_cast<float>(point.y()),
-           colour);
-    }
-    indices_.insert(indices_.end(),
-                    {base, base + 1, base + 2, base + 1, base + 2, base + 3});
-  };
-  stroke(area.topLeft(), area.bottomRight());
-  stroke(area.topRight(), area.bottomLeft());
+  line(area.topLeft(), area.bottomRight(), width, colour);
+  line(area.topRight(), area.bottomLeft(), width, colour);
 }
 
 void Mesh::diamond(const QRectF &area, Rgba colour) {

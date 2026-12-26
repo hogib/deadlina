@@ -111,6 +111,11 @@ recording states are shown in a slot that has no clip yet.
    - In the session, the header of a suspended track carries a striped band with the words "Back
      to arrangement", which is the track's control of rule 4.
    - As built, the arrangement does not mark suspended tracks yet.
+6. **(R1)** While a track is suspended, its automation is not followed. Every automated parameter of
+   the track keeps the value it had when the session took the track over, until the track is handed
+   back to the arrangement; it then follows its automation again.
+   - The value is taken within one displayed frame of the takeover, not on its exact sample.
+   - A parameter overridden by hand (doc 06, "Automation", rule 4) keeps the hand-set value.
 
 ## Transport stop and restart
 
@@ -123,7 +128,8 @@ recording states are shown in a slot that has no clip yet.
    remembered.
 4. **(R1)** Stopping a track while the transport is stopped forgets the clip remembered for it.
 5. **(R1)** Exporting and rendering ignore the session (doc 06, "Export", rule 2): they neither
-   relaunch remembered clips nor change what is remembered.
+   relaunch remembered clips nor change what is remembered. They follow the automation of suspended
+   tracks too.
 
 ## Editing in the session
 

@@ -13,6 +13,7 @@
 #   vst3/lina-test-gain.vst3/          the gain effect (vst3/lina_test_vst3.cpp)
 #   vst3/lina-test-crash.vst3/         aborts when scanned
 #   vst3/lina-test-refuse.vst3/        is listed but cannot be made
+#   vst3/lina-test-late.vst3/          a gain that delays by 100 frames and reports it
 #   vst3/lina-test-twin.vst3/          another gain whose class ID JUCE hashes as the gain's
 
 set(lina_juce_formats
@@ -57,7 +58,7 @@ target_compile_options(lina_test_vst3_iids PRIVATE -w)
 set_target_properties(lina_test_vst3_iids PROPERTIES
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
-foreach(variant gain crash refuse twin)
+foreach(variant gain crash refuse twin late)
   set(bundle "${lina_test_plugin_dir}/vst3/lina-test-${variant}.vst3")
   set(target lina_test_vst3_${variant})
   lina_add_test_plugin(${target} "${bundle}/Contents/${CMAKE_SYSTEM_PROCESSOR}-linux"
@@ -68,6 +69,7 @@ endforeach()
 target_compile_definitions(lina_test_vst3_crash PRIVATE LINA_TEST_VST3_CRASH)
 target_compile_definitions(lina_test_vst3_refuse PRIVATE LINA_TEST_VST3_REFUSE)
 target_compile_definitions(lina_test_vst3_twin PRIVATE LINA_TEST_VST3_TWIN)
+target_compile_definitions(lina_test_vst3_late PRIVATE LINA_TEST_VST3_LATE)
 # The refusing variant counts what it made in a static; the host may unload the module between
 # listing and making the plugin, which must not reset the count.
 target_link_options(lina_test_vst3_refuse PRIVATE -Wl,-z,nodelete)
@@ -75,4 +77,4 @@ target_link_options(lina_test_vst3_refuse PRIVATE -Wl,-z,nodelete)
 add_custom_target(lina_test_plugins DEPENDS
   lina_test_lv2 lina_test_crash_lv2 lina_test_hang_lv2
   lina_test_refuse_lv2 lina_test_vst3_gain lina_test_vst3_crash
-  lina_test_vst3_refuse lina_test_vst3_twin)
+  lina_test_vst3_refuse lina_test_vst3_twin lina_test_vst3_late)

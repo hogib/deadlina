@@ -19,7 +19,10 @@ namespace lina::ui::testing {
 class FakePlayback final : public bridge::Playback {
 public:
   void setProject(const model::Project &project,
-                  const std::filesystem::path &mediaFolder) override;
+                  const std::filesystem::path &mediaBase) override;
+  void setMediaBase(const std::filesystem::path &folder) override {
+    mediaBase = folder;
+  }
   void applyChanges(const model::Project &project,
                     const model::ChangeSet &changes) override;
   [[nodiscard]] bool hasOutput() const override { return output; }
@@ -40,6 +43,18 @@ public:
   session(const model::Project &project) const override;
   void setMetronome(bool on) override { metronome = on; }
   void setCountIn(int bars) override { countInBars = bars; }
+  /// Gives a source whose samples are `exportSample`, and counts.
+  [[nodiscard]] std::unique_ptr<bridge::ExportSource>
+  startExport(const model::Project &project, model::TickPosition from,
+              std::int64_t sampleRate) override;
+  void setAutomationSuspended(
+      const std::vector<model::EnvelopeId> &envelopes) override {
+    suspended = envelopes;
+  }
+  void setAutomationHeld(
+      const std::vector<engine::HeldEnvelope> &envelopes) override {
+    held = envelopes;
+  }
 
   [[nodiscard]] std::vector<engine::BuiltInDevice>
   builtInDevices() const override {
@@ -61,8 +76,15 @@ public:
   devicesWithChangedState() const override {
     return changedStates;
   }
-  /// The parameters the test gave the device (`parameters`), at the values
-  /// the document stores for them.
+  [[nodiscard]] std::vector<model::DeviceId>
+  devicesMovedByAutomation() const override {
+    return movedByAutomation;
+  }
+  [[nodiscard]] std::vector<engine::TouchedParameter>
+  takeTouchedParameters() override {
+    return std::exchange(touched, {});
+  }
+  /// The parameters the test gave the device (`parameters`).
   [[nodiscard]] std::vector<engine::DeviceParameter>
   deviceParameters(model::DeviceId device) const override;
   /// Reads a number, which it takes for the normalised value in percent.
@@ -99,9 +121,12 @@ public:
   /// What devicesWithChangedState() and deviceProblems() give.
   std::vector<engine::DeviceStateChange> changedStates;
   std::vector<engine::DeviceProblem> problems;
-
-  /// The parameters of each device's plugin; the values are the plugin's
-  /// own until the document stores one.
+  /// What devicesMovedByAutomation() gives, and takeTouchedParameters() once.
+  std::vector<model::DeviceId> movedByAutomation;
+  std::vector<engine::TouchedParameter> touched;
+  /// The parameters of each device's plugin. An edit of the device hands
+  /// over the values the document stores; what a test sets later is the
+  /// plugin's own doing, or its automation's.
   std::map<model::DeviceId, std::vector<engine::DeviceParameter>> parameters;
   /// The devices whose plugin has an editor, and why opening one fails.
   std::set<model::DeviceId> withEditor;
@@ -135,7 +160,7 @@ public:
   std::vector<model::DeviceId> pulled;
 
   int projectsSet{0};
-  std::filesystem::path mediaFolder;
+  std::filesystem::path mediaBase;
   /// The project of the last setProject or applyChanges.
   std::optional<model::Project> project;
   /// Every change set since the last setProject, in order.
@@ -152,6 +177,29 @@ public:
   /// The metronome and the count-in it was given last.
   bool metronome{false};
   int countInBars{-1};
+  /// What startExport() throws, if it is to.
+  std::optional<std::string> exportRefusal;
+  /// What an export gives in both channels, by its frame.
+  std::function<float(std::int64_t)> exportSample;
+  struct Export {
+    model::TickPosition from;
+    std::int64_t sampleRate{0};
+    /// The frames handed out so far.
+    std::int64_t frames{0};
+    bool running{true};
+  };
+  /// Every export started.
+  std::vector<Export> exports;
+  /// The envelopes it was told last not to follow.
+  std::vector<model::EnvelopeId> suspended;
+  /// And those that it was told last to hold.
+  std::vector<engine::HeldEnvelope> held;
+
+  void handValues(const model::Project &document, model::DeviceId device);
+
+  /// What parameters were at before the document stored a value for them,
+  /// and go back to without one.
+  std::map<std::pair<model::DeviceId, std::string>, double> ownValues;
 };
 
 } // namespace lina::ui::testing

@@ -25,6 +25,7 @@
 #include <QEventLoop>
 #include <QTimer>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -727,6 +728,8 @@ TEST_CASE("an engine playback passes the plugin calls on to the engine",
     CHECK(problems.front().plugin.name == "Gone");
     CHECK(playback.pullDeviceState(id) == std::nullopt);
     CHECK(playback.devicesWithChangedState().empty());
+    CHECK(playback.devicesMovedByAutomation().empty());
+    CHECK(playback.takeTouchedParameters().empty());
     CHECK(playback.deviceParameters(id).empty());
     CHECK(!playback.deviceHasEditor(id));
     CHECK(!playback.openEditor(id, "t - Gone").has_value());
@@ -787,6 +790,81 @@ TEST_CASE("an engine playback passes on what the mixer shows",
     playback.advance(512);
     CHECK(playback.takeLevels() ==
           std::vector<lina::engine::TrackLevel>{{.track = master}});
+  }
+  CHECK(environment.assertions.count() == 0);
+}
+
+TEST_CASE("an export has nothing of the session or the metronome in it, and "
+          "leaves both as they were",
+          "[bridge][export]") {
+  const Environment environment("bridge-export");
+  {
+    lina::engine::Engine engine({.storageFolder = environment.scratch / "e"});
+    EnginePlayback playback(engine);
+    SessionDocument const session;
+    const model::Project &project = session.document.project();
+    playback.setProject(project, environment.scratch);
+    playback.setMetronome(true);
+    std::chrono::nanoseconds now{0};
+    playback.openSilentOutput({.sampleRate = 44'100.0, .blockSize = 128},
+                              [&now] { return now; });
+    playback.launchClip(project, session.clip);
+    playback.advance(12'000);
+    playback.stop();
+    const auto before = playback.session(project);
+    REQUIRE(before.anySuspended);
+    // No envelope of this project: nothing to suspend.
+    playback.setAutomationSuspended({model::EnvelopeId{9'999}});
+    playback.setAutomationHeld(
+        {{.envelope = model::EnvelopeId{9'999}, .value = 1.0}});
+    playback.setMediaBase(environment.scratch);
+    {
+      const auto source =
+          playback.startExport(project, model::TickPosition{quarter}, 48'000);
+      // The transport shows as stopped, and its own calls are harmless.
+      CHECK(!playback.state(project).playing);
+      const auto audio = source->next(48'000);
+      CHECK(audio.sampleRate == 48'000.0);
+      // Nor is it on any meter.
+      CHECK(playback.takeLevels().empty());
+      REQUIRE(audio.channels.size() == 2);
+      CHECK(std::ranges::all_of(audio.channels.at(0),
+                                [](float sample) { return sample == 0.0F; }));
+      playback.stop();
+      CHECK_THROWS_AS(playback.play(project, {}), std::logic_error);
+      // A scan that ends now reaches the engine once the export is over.
+      playback.setPluginCatalog({});
+      CHECK(playback.session(project) == before);
+      CHECK(source->next(512).frameCount() == 512);
+    }
+    CHECK(playback.hasOutput());
+    CHECK(playback.session(project) == before);
+    playback.play(project, {});
+    playback.advance(1'000);
+    CHECK(playback.state(project).playing);
+    playback.stop();
+  }
+  CHECK(environment.assertions.count() == 0);
+}
+
+TEST_CASE("an export that the engine starts with goes on through the event "
+          "loop",
+          "[bridge][export]") {
+  const Environment environment("bridge-export-first");
+  {
+    // No device has been open, and what the engine put off when it was made
+    // is still to come.
+    lina::engine::Engine engine({.storageFolder = environment.scratch / "e"});
+    EnginePlayback playback(engine);
+    SessionDocument const session;
+    const model::Project &project = session.document.project();
+    playback.setProject(project, environment.scratch);
+    const auto source = playback.startExport(project, {}, 48'000);
+    for (int slice = 0; slice < 3; ++slice) {
+      letTimeRun();
+      // Throws when the engine has stopped.
+      CHECK(source->next(512).frameCount() == 512);
+    }
   }
   CHECK(environment.assertions.count() == 0);
 }

@@ -13,6 +13,7 @@
 #include "lina/ui/appearance.hpp"
 #include "lina/ui/arrangement_controller.hpp"
 #include "lina/ui/arrangement_view.hpp"
+#include "lina/ui/automation_controller.hpp"
 #include "lina/ui/clip_editor_controller.hpp"
 #include "lina/ui/document_controller.hpp"
 #include "lina/ui/note_editor_view.hpp"
@@ -65,7 +66,9 @@ struct Rig {
   ui::DocumentController document{playback, files, "LINA test"};
   ui::TransportController transport{document, playback};
   ui::Appearance appearance;
-  ui::ArrangementController arrangement{document, transport, appearance};
+  ui::AutomationController automation{document, transport, playback};
+  ui::ArrangementController arrangement{document, transport, automation,
+                                        appearance};
   ui::ClipEditorController editor{document, appearance};
   model::TrackId midi{addTrack(document, model::TrackKind::Midi)};
 

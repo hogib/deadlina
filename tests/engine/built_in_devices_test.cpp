@@ -5,6 +5,7 @@
 // tested in tests/dsp; here the engine's sound is compared with that of the
 // device alone, or with the test instrument's closed form.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "audio_checks.hpp"
 #include "lina/dsp/device_runner.hpp"
@@ -103,7 +104,7 @@ dsp::testing::Stereo stereo(const AudioBuffer &audio) {
   return {.left = audio.channels.at(0), .right = audio.channels.at(1)};
 }
 
-/// A device whose content is made from its one parameter. It writes the
+/// A device whose content is made from its first parameter. It writes the
 /// parameter on the left and what its content was made from on the right.
 class PairType final : public dsp::DeviceType {
 public:
@@ -137,8 +138,8 @@ private:
     void process(const dsp::ProcessBlock &block)
         [[clang::nonblocking]] override {
       for (const dsp::Event &event : block.events) {
-        if (const auto *change =
-                std::get_if<dsp::ParameterChange>(&event.body)) {
+        if (const auto *change = std::get_if<dsp::ParameterChange>(&event.body);
+            change != nullptr && change->parameter == 0) {
           value_ = static_cast<float>(change->value);
         }
       }
@@ -155,8 +156,9 @@ private:
     float value_{0.0F};
   };
 
-  static constexpr std::array<dsp::ParameterInfo, 1> parameters{
+  static constexpr std::array<dsp::ParameterInfo, 2> parameters{
       dsp::ParameterInfo{.id = "both", .name = "Both", .shapesContent = true},
+      dsp::ParameterInfo{.id = "fixed", .name = "Fixed", .automatable = false},
   };
   dsp::DeviceDescription description_{
       .id = "test-pair",
@@ -218,6 +220,23 @@ struct DeviceFixture : ProjectionFixture {
 
   void set(DeviceId device, DeviceProperty property) {
     edit(SetDeviceProperty{.device = device, .property = std::move(property)});
+  }
+
+  EnvelopeId automate(TrackId track, DeviceId device, std::string parameter,
+                      std::vector<AutomationPoint> points) {
+    return add<ObjectKind::Envelope>(AddEnvelope{
+        .track = track,
+        .envelope =
+            {
+                .id = {},
+                .target =
+                    DeviceParameterTarget{
+                        .device = device,
+                        .parameter = std::move(parameter),
+                    },
+                .points = std::move(points),
+            },
+    });
   }
 
   void undo() {
@@ -755,7 +774,7 @@ TEST_CASE("no block plays new values with old content, or the other way "
     return std::pair{buffer.getSample(0, 0), buffer.getSample(1, 0)};
   };
   const auto store = [plugin](double value) {
-    plugin->store({.values = {value}, .state = {}, .understood = true});
+    plugin->store({.values = {value, 0.0}, .state = {}, .understood = true});
   };
   CHECK(play() == std::pair{0.0F, 0.0F});
   store(0.25);
@@ -791,7 +810,7 @@ TEST_CASE("content that a device still plays from outlives an empty block",
     return std::pair{buffer.getSample(0, 0), buffer.getSample(1, 0)};
   };
   const auto store = [plugin](double value) {
-    plugin->store({.values = {value}, .state = {}, .understood = true});
+    plugin->store({.values = {value, 0.0}, .state = {}, .understood = true});
   };
   CHECK(play(64) == std::pair{0.0F, 0.0F});
   const std::weak_ptr<const dsp::Content> playing = plugin->content();
@@ -826,7 +845,7 @@ TEST_CASE("the main thread publishes while the audio thread plays, and no "
     return std::pair{buffer.getSample(0, 0), buffer.getSample(1, 0)};
   };
   const auto store = [plugin](double value) {
-    plugin->store({.values = {value}, .state = {}, .understood = true});
+    plugin->store({.values = {value, 0.0}, .state = {}, .understood = true});
   };
   std::atomic<bool> done{false};
   std::atomic<int> torn{0};
@@ -836,9 +855,23 @@ TEST_CASE("the main thread publishes while the audio thread plays, and no "
       torn += value == from ? 0 : 1;
     }
   });
+  // Automation of the other parameter comes, changes and goes meanwhile.
+  bool inRange = true;
   for (int edit = 0; edit < 3'000; ++edit) {
-    store((edit % 100) / 100.0);
+    const double value = (edit % 100) / 100.0;
+    store(value);
+    plugin->setAutomation(
+        edit % 3 == 0
+            ? nullptr
+            : std::make_shared<const internal::BuiltInAutomation>(
+                  internal::TimeMap(Tempo{}, rate), std::vector<std::size_t>{1},
+                  std::vector{
+                      internal::AutomationCurve({{.frame = 0, .value = value}},
+                                                false),
+                  }));
+    inRange = inRange && plugin->value(1) >= 0.0 && plugin->value(1) < 1.0;
   }
+  CHECK(inRange);
   done.store(true);
   audio.join();
   CHECK(torn.load() == 0);
@@ -1071,57 +1104,392 @@ TEST_CASE("a change of state while a built-in device plays reaches it "
   CHECK(fixture.assertions.count() == 0);
 }
 
-TEST_CASE("a parameter of a built-in device can be moved on any frame of a "
-          "block",
-          "[built-in][audio]") {
-  DeviceFixture fixture("built-in-automation");
-  const TrackId track = fixture.addSoundingTrack();
-  const DeviceId device = fixture.addDevice(track, gainTool());
-  internal::BuiltInPlugin *plugin = fixture.builtIns().plugin(device);
-  REQUIRE(plugin != nullptr);
-  CHECK(fixture.builtIns().plugin(DeviceId{9'999}) == nullptr);
-  const std::size_t gain =
-      plugin->type()->description().indexOf("gain").value_or(99);
-  const auto &info = dsp::gainStereo().description().parameters.front();
-  // Nothing takes it before it plays.
-  CHECK(!plugin->automate(gain, 0, 0.0));
+namespace {
 
-  AudioBuffer played = fixture.playFromStart(rate, 512);
-  REQUIRE(plugin->automate(gain, 100, info.toNormalised(-6.0)));
-  REQUIRE(plugin->automate(gain, 300, info.toNormalised(-20.0)));
-  CHECK(!plugin->automate(99, 0, 0.5));
-  append(played, fixture.engine.process(512));
-  // The value stands in the blocks after it, and until the document's own
-  // value is edited.
-  append(played, fixture.engine.process(1'024));
-  fixture.set(device,
-              setting(dsp::gainStereo(), {.parameter = "gain", .real = 3.0}));
-  append(played, fixture.engine.process(1'024));
+/// The time of a frame that is a multiple of 100, at 120 beats a minute.
+TickPosition frameTime(std::int64_t frame) { return {frame / 100 * 63}; }
 
+/// `type` on its own with the test tone as input, its parameter `parameter`
+/// moved from `first` on the given frames.
+dsp::testing::Stereo
+movedAlone(const dsp::DeviceType &type, std::size_t parameter, double first,
+           const std::vector<std::pair<std::size_t, double>> &moves,
+           std::size_t frames) {
   dsp::testing::Performance performance;
+  performance.values = dsp::testing::defaultValues(type);
+  performance.values.at(parameter) = first;
   const SoundingNote note{.pitch = lowPitch};
-  for (std::int64_t frame = 0; frame < 3'072; ++frame) {
-    performance.input.left.push_back(toneSample(note, frame, rate));
+  for (std::size_t frame = 0; frame < frames; ++frame) {
+    performance.input.left.push_back(
+        toneSample(note, static_cast<std::int64_t>(frame), rate));
   }
   performance.input.right = performance.input.left;
-  const auto change = [&](std::size_t frame, double real) {
+  for (const auto &[frame, value] : moves) {
     performance.events.push_back({
         .frame = frame,
-        .body =
-            dsp::ParameterChange{
-                .parameter = gain,
-                .value = info.toNormalised(real),
-            },
+        .body = dsp::ParameterChange{.parameter = parameter, .value = value},
     });
+  }
+  return dsp::testing::play(type, performance).output;
+}
+
+} // namespace
+
+TEST_CASE("a built-in device follows an envelope on its frames, playing and "
+          "rendering, in every block size",
+          "[built-in][audio][automation]") {
+  constexpr std::size_t frames = 4'096;
+  // The delay's gain meets the frames that it takes in, not those it puts
+  // out.
+  const bool delays = GENERATE(false, true);
+  const dsp::DeviceType &type =
+      delays ? dsp::testing::testDelay() : dsp::gainStereo();
+  DeviceFixture fixture("built-in-automation");
+  const TrackId track = fixture.addSoundingTrack();
+  const DeviceId device = fixture.addDevice(track, deviceOf(type));
+  CHECK(fixture.builtIns().plugin(DeviceId{9'999}) == nullptr);
+  // Two steps, then a way down.
+  fixture.automate(track, device, "gain",
+                   {
+                       {.time = frameTime(0), .value = 0.7},
+                       {.time = frameTime(100), .value = 0.7},
+                       {.time = frameTime(100), .value = 0.5},
+                       {.time = frameTime(700), .value = 0.5},
+                       {.time = frameTime(700), .value = 0.8},
+                       {.time = frameTime(3'000), .value = 0.4},
+                   });
+  std::vector<std::pair<std::size_t, double>> moves{{100, 0.5}, {700, 0.8}};
+  for (std::size_t frame = 704; frame < 3'000; frame += 64) {
+    moves.emplace_back(
+        frame, 0.8 - (0.4 * static_cast<double>(frame - 700) / 2'300.0));
+  }
+  moves.emplace_back(3'000, 0.4);
+  const auto alone = movedAlone(
+      type, type.description().indexOf("gain").value_or(0), 0.7, moves, frames);
+  for (const int blockSize : {512, 37, 1'000}) {
+    INFO(blockSize);
+    const AudioBuffer rendered = fixture.render(frames, blockSize);
+    CHECK(maxDifference(rendered.channels.at(0), alone.left) <= 4 * tolerance);
+    CHECK(maxDifference(rendered.channels.at(1), alone.right) <= 4 * tolerance);
+    CHECK(identical(fixture.playFromStart(rate, frames, blockSize), rendered));
+  }
+  // An export, which leaves out what the device delays by.
+  const std::size_t delay = delays ? dsp::testing::testDelayFrames : 0;
+  const auto from = static_cast<std::ptrdiff_t>(delay);
+  const auto render =
+      fixture.engine.startRender({.sampleRate = rate, .blockSize = 512}, 0);
+  const AudioBuffer exported =
+      render->next(static_cast<std::int64_t>(frames - delay));
+  CHECK(maxDifference(exported.channels.at(0),
+                      std::vector(alone.left.begin() + from,
+                                  alone.left.end())) <= 4 * tolerance);
+  CHECK(maxDifference(exported.channels.at(1),
+                      std::vector(alone.right.begin() + from,
+                                  alone.right.end())) <= 4 * tolerance);
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("an automated parameter of a built-in device obeys overrides, holds "
+          "and edits as a hosted plugin's does",
+          "[built-in][automation]") {
+  DeviceFixture fixture("built-in-automation-rules");
+  const TrackId track = fixture.addSoundingTrack();
+  const DeviceId device = fixture.addDevice(track, deviceOf(pairType()));
+  const auto store = [&](const char *parameter, double value) {
+    fixture.set(device,
+                ParameterSettingValue{{.id = parameter, .value = value}});
   };
-  change(612, -6.0);
-  change(812, -20.0);
-  change(2'048, 3.0);
-  const auto alone = dsp::testing::play(dsp::gainStereo(), performance);
-  CHECK(maxDifference(played.channels.at(0), alone.output.left) <=
-        2 * tolerance);
-  CHECK(maxDifference(played.channels.at(1), alone.output.right) <=
-        2 * tolerance);
+  store("both", 0.25);
+  // The parameter on the left, and on the right what the content was made
+  // from, which automation leaves alone.
+  const auto plays = [&](double value, double content) {
+    const auto audio = fixture.engine.process(1'000);
+    return std::abs(audio.channels.at(0).back() - value) < tolerance &&
+           std::abs(audio.channels.at(1).back() - content) < tolerance;
+  };
+  const auto shown = [&] {
+    return fixture.engine.deviceParameters(device).front();
+  };
+  fixture.engine.openManualDevice({.sampleRate = rate, .blockSize = 256});
+  fixture.engine.play();
+  CHECK(plays(0.25, 0.25));
+  const std::uint64_t graphs = fixture.graphs(track);
+
+  const EnvelopeId envelope =
+      fixture.automate(track, device, "both", {{.time = {0}, .value = 0.75}});
+  // Until a block has run it is where it was.
+  CHECK(shown().value == 0.25);
+  CHECK(plays(0.75, 0.25));
+  CHECK(shown().value == 0.75);
+  CHECK(shown().restValue == 0.25);
+  CHECK(shown().text ==
+        dsp::valueText(pairType().description().parameters.front(), 0.75));
+  // Overridden, edited meanwhile and enabled again.
+  fixture.engine.setAutomationSuspended({envelope});
+  CHECK(shown().value == 0.25);
+  CHECK(plays(0.25, 0.25));
+  store("both", 0.5);
+  CHECK(plays(0.5, 0.5));
+  fixture.engine.setAutomationSuspended({});
+  CHECK(plays(0.75, 0.5));
+  // An edit does not get in the way of the envelope.
+  store("both", 0.125);
+  CHECK(plays(0.75, 0.125));
+  CHECK(shown().restValue == 0.125);
+  // Held, as while a session clip has the track.
+  fixture.engine.setAutomationHeld({{.envelope = envelope, .value = 0.625}});
+  CHECK(plays(0.625, 0.125));
+  fixture.engine.setAutomationHeld({});
+  CHECK(plays(0.75, 0.125));
+  // Other points for the same parameter.
+  fixture.edit(SetEnvelopePoints{
+      .envelope = envelope,
+      .points = {{.time = {0}, .value = 1.0}},
+  });
+  CHECK(plays(1.0, 0.125));
+
+  // Bypassed it passes its input on, and comes back where the envelope is by
+  // then.
+  fixture.set(device, BypassedValue{true});
+  CHECK(!plays(1.0, 0.125));
+  fixture.edit(SetEnvelopePoints{
+      .envelope = envelope,
+      .points = {{.time = {0}, .value = 0.875}},
+  });
+  std::ignore = fixture.engine.process(1'000);
+  fixture.set(device, BypassedValue{false});
+  CHECK(plays(0.875, 0.125));
+
+  // Without the envelope, what is stored holds again.
+  fixture.edit(RemoveEnvelope{envelope});
+  CHECK(plays(0.125, 0.125));
+  CHECK(shown().value == 0.125);
+  // Nothing of it needed a new graph, and nothing of it is a change of the
+  // device's own.
+  CHECK(fixture.graphs(track) == graphs);
+  CHECK(fixture.engine.devicesMovedByAutomation().empty());
+  CHECK(fixture.engine.takeTouchedParameters().empty());
+  CHECK(fixture.engine.devicesWithChangedState().empty());
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("an automated parameter of a built-in device is shown as it plays "
+          "after a new start, an export and an override that no block saw",
+          "[built-in][automation]") {
+  DeviceFixture fixture("built-in-automation-shown");
+  const TrackId track = fixture.addSoundingTrack();
+  const DeviceId device = fixture.addDevice(track, gainTool());
+  const EnvelopeId envelope =
+      fixture.automate(track, device, "invert-left",
+                       {
+                           {.time = frameTime(0), .value = 0.0},
+                           {.time = frameTime(2'000), .value = 0.0},
+                           {.time = frameTime(2'000), .value = 1.0},
+                       });
+  const auto shown = [&] {
+    const auto parameters = fixture.engine.deviceParameters(device);
+    const auto found = std::ranges::find(parameters, std::string("invert-left"),
+                                         &DeviceParameter::id);
+    REQUIRE(found != parameters.end());
+    return found->value;
+  };
+  fixture.engine.openManualDevice({.sampleRate = rate, .blockSize = 256});
+  fixture.engine.play();
+  std::ignore = fixture.engine.process(4'096);
+  REQUIRE(shown() == 1.0);
+
+  // At the start the envelope is at the stored value, so the device is given
+  // nothing.
+  fixture.engine.stop();
+  fixture.engine.play(0);
+  std::ignore = fixture.engine.process(1'024);
+  CHECK(shown() == 0.0);
+
+  fixture.engine.stop();
+  std::ignore = fixture.render(4'096);
+  fixture.engine.play(0);
+  std::ignore = fixture.engine.process(1'024);
+  CHECK(shown() == 0.0);
+
+  std::ignore = fixture.engine.process(4'096);
+  REQUIRE(shown() == 1.0);
+  fixture.engine.setAutomationSuspended({envelope});
+  fixture.engine.setAutomationSuspended({});
+  std::ignore = fixture.engine.process(1'024);
+  CHECK(shown() == 1.0);
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("a built-in device comes back from a bypass where its envelope has "
+          "moved to",
+          "[built-in][audio][automation]") {
+  DeviceFixture fixture("built-in-automation-bypass");
+  const TrackId track = fixture.addSoundingTrack();
+  const DeviceId device = fixture.addDevice(track, gainTool());
+  fixture.automate(track, device, "gain",
+                   {
+                       {.time = frameTime(0), .value = 0.8},
+                       {.time = frameTime(20'000), .value = 0.4},
+                   });
+  const auto lastFrames = [&](bool bypassed) {
+    fixture.engine.stop();
+    fixture.engine.play(0);
+    std::ignore = fixture.engine.process(512);
+    fixture.set(device, BypassedValue{bypassed});
+    std::ignore = fixture.engine.process(4'096);
+    fixture.set(device, BypassedValue{false});
+    // Until the fade and the tool's own ramp are long over.
+    std::ignore = fixture.engine.process(8'192);
+    return fixture.engine.process(2'048);
+  };
+  fixture.engine.openManualDevice({.sampleRate = rate, .blockSize = 256});
+  const AudioBuffer never = lastFrames(false);
+  const AudioBuffer returned = lastFrames(true);
+  REQUIRE(dsp::testing::peak(stereo(never)) > 0.01F);
+  CHECK(maxDifference(returned.channels.at(0), never.channels.at(0)) <=
+        4 * tolerance);
+  CHECK(maxDifference(returned.channels.at(1), never.channels.at(1)) <=
+        4 * tolerance);
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("an automated parameter of a built-in device waits with the music "
+          "in a count-in and while stopped",
+          "[built-in][automation][recording]") {
+  DeviceFixture fixture("built-in-automation-waits");
+  const TrackId track = fixture.addSoundingTrack();
+  const DeviceId device = fixture.addDevice(track, deviceOf(pairType()));
+  fixture.automate(track, device, "both",
+                   {
+                       {.time = frameTime(0), .value = 0.25},
+                       {.time = frameTime(6'000), .value = 1.0},
+                   });
+  fixture.engine.openManualDevice({.sampleRate = rate, .blockSize = 512});
+  fixture.engine.setRecordingFolder(fixture.scratch / "recordings");
+  const TrackId armed = fixture.addTrack(TrackKind::Audio);
+  fixture.ProjectionFixture::set(
+      armed, InputValue{AudioInput{.channel = 0, .stereo = false}});
+  fixture.ProjectionFixture::set(armed, MonitoringValue{Monitoring::Off});
+  fixture.ProjectionFixture::set(armed, ArmedValue{true});
+  fixture.engine.setCountIn(CountIn::Bar1);
+  fixture.engine.setArrangementRecord(true);
+  fixture.engine.play(0);
+  const auto shown = [&] {
+    return fixture.engine.deviceParameters(device).front().value;
+  };
+  const std::int64_t countIn = fixture.engine.playhead().countIn;
+  REQUIRE(countIn == 96'000);
+  std::ignore = fixture.engine.process(countIn);
+  CHECK(shown() == 0.25);
+  std::ignore = fixture.engine.process(8'192);
+  CHECK(shown() == 1.0);
+  fixture.engine.stop();
+  std::ignore = fixture.engine.process(1'024);
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("an envelope that a built-in device cannot follow is kept and plays "
+          "nothing",
+          "[built-in][automation]") {
+  DeviceFixture fixture("built-in-automation-unknown");
+  const TrackId track = fixture.addSoundingTrack();
+  const DeviceId tool = fixture.addDevice(track, gainTool());
+  const EnvelopeId later =
+      fixture.automate(track, tool, "later", {{.time = {0}, .value = 0.1}});
+  CHECK(fixture.rendersTone(1.0F, 1.0F));
+  CHECK(fixture.engine.deviceProblems().empty());
+  // Beside one that it does follow.
+  fixture.automate(track, tool, "invert-left", {{.time = {0}, .value = 1.0}});
+  CHECK(fixture.rendersTone(-1.0F, 1.0F));
+  CHECK(findEnvelope(fixture.project(), later).envelope != nullptr);
+
+  // One that no automation may move stays where it is.
+  const DeviceId pair = fixture.addDevice(track, deviceOf(pairType()));
+  fixture.automate(track, pair, "fixed", {{.time = {0}, .value = 1.0}});
+  std::ignore = fixture.playFromStart(rate, 1'024);
+  CHECK(fixture.engine.deviceParameters(pair).back().value == 0.0);
+
+  // A device that does not play for a setting it does not know still passes
+  // its input on, and what is automated of it is ready when it can.
+  fixture.edit(RemoveDevice{pair});
+  fixture.set(tool, ParameterSettingValue{{.id = "newer", .value = 0.5}});
+  CHECK(fixture.rendersTone(1.0F, 1.0F));
+  CHECK(fixture.engine.deviceProblems().size() == 1);
+  fixture.undo();
+  CHECK(fixture.rendersTone(-1.0F, 1.0F));
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("automation above the last choice of a list holds that, and makes "
+          "no content",
+          "[built-in][automation]") {
+  DeviceFixture fixture("built-in-automation-choice");
+  const TrackId track = fixture.addTrack(TrackKind::Midi);
+  const DeviceId synth =
+      fixture.addDevice(track, deviceOf(dsp::testing::testSynth()));
+  fixture.addNote(track, lowPitch);
+  const auto *plugin = fixture.builtIns().plugin(synth);
+  REQUIRE(plugin != nullptr);
+  const auto content = plugin->content();
+  const AudioBuffer plain = fixture.render();
+  const EnvelopeId envelope =
+      fixture.automate(track, synth, "shape",
+                       {
+                           {.time = frameTime(0), .value = 0.0},
+                           {.time = frameTime(1'000), .value = 1.0},
+                       });
+  CHECK(identical(fixture.render(), plain));
+  CHECK(identical(fixture.playFromStart(rate, 4'096), plain));
+  CHECK(plugin->content() == content);
+  const auto shape = fixture.engine.deviceParameters(synth).back();
+  CHECK(shape.value == 1.0);
+  CHECK(shape.text == "Octave");
+  CHECK(shape.restValue == 0.0);
+  fixture.edit(RemoveEnvelope{envelope});
+  std::ignore = fixture.engine.process(512);
+  CHECK(fixture.engine.deviceParameters(synth).back().text == "Plain");
+  CHECK(fixture.assertions.count() == 0);
+}
+
+TEST_CASE("automation that a block has no room for arrives with the next, "
+          "and costs no note",
+          "[built-in][automation]") {
+  constexpr int blockSize = 2'048;
+  DeviceFixture fixture("built-in-automation-full");
+  const TrackId track = fixture.addTrack(TrackKind::Midi);
+  const DeviceId synth =
+      fixture.addDevice(track, deviceOf(dsp::testing::testSynth()));
+  // A note that ends where there is no more room.
+  fixture.addClip(track,
+                  makeMidiClip(beat(0), beats(8),
+                               {
+                                   makeNote(lowPitch, frameTime(0),
+                                            {frameTime(1'900).ticks}, 127),
+                               }));
+  // 254 parameters that move every 64 frames are twice as many moves as a
+  // block takes.
+  constexpr std::size_t moving = dsp::testing::testSynthParameters - 2;
+  const auto described = dsp::testing::testSynth().description().parameters;
+  for (const dsp::ParameterInfo &info : described.subspan(1, moving)) {
+    fixture.automate(track, synth, std::string(info.id),
+                     {
+                         {.time = frameTime(0), .value = 0.0},
+                         {.time = frameTime(2'000), .value = 0.5},
+                     });
+  }
+  fixture.engine.openManualDevice({.sampleRate = rate, .blockSize = blockSize});
+  fixture.engine.play();
+  const auto arrived = [&] {
+    return std::ranges::count(fixture.engine.deviceParameters(synth), 0.5,
+                              &DeviceParameter::value);
+  };
+  std::ignore = fixture.engine.process(blockSize);
+  CHECK(arrived() < std::ssize(described) - 2);
+  const auto after = fixture.engine.process(blockSize).channels.at(0);
+  CHECK(arrived() == std::ssize(described) - 2);
+  // The note's 5 ms are over.
+  CHECK(std::ranges::all_of(after | std::views::drop(240),
+                            [](float sample) { return sample == 0.0F; }));
   CHECK(fixture.assertions.count() == 0);
 }
 
@@ -1145,13 +1513,6 @@ TEST_CASE("a block with more events than there is room for loses no edit and "
     plugin->applyToBuffer(contextFor(&buffer, messages));
     return buffer.getMagnitude(0, frames);
   };
-  const auto fill = [&] {
-    std::size_t taken = 0;
-    while (plugin->automate(1, 0, 1.0)) {
-      ++taken;
-    }
-    return taken;
-  };
   const auto add = [](tracktion::MidiMessageArray &messages,
                       const juce::MidiMessage &message) {
     messages.addMidiMessage(message, 0.0, tracktion::MPESourceID{});
@@ -1160,17 +1521,15 @@ TEST_CASE("a block with more events than there is room for loses no edit and "
   tracktion::MidiMessageArray start;
   add(start, juce::MidiMessage::noteOn(1, 57, juce::uint8{127}));
   CHECK(next(&start) > 0.1F);
-  // Automation leaves the places of the document's values alone, which notes
-  // may take once the values have been handed over: so many that the end of
-  // the note finds none.
+  // So many that the end of the note finds no room.
   tracktion::MidiMessageArray many;
-  for (std::size_t count = 0; count < dsp::testing::testSynthParameters;
+  for (std::size_t count = 0; count < internal::BuiltInPlugin::eventRoom +
+                                          dsp::testing::testSynthParameters;
        ++count) {
     add(many, juce::MidiMessage::controllerEvent(1, 74, 64));
   }
   tracktion::MidiMessageArray last = many;
   add(last, juce::MidiMessage::noteOff(1, 57));
-  CHECK(fill() == internal::BuiltInPlugin::eventRoom);
   CHECK(next(&last) > 0.1F);
   // Every note ends a block later instead, within 5 ms.
   CHECK(next(&none) > 0.0F);
@@ -1178,7 +1537,6 @@ TEST_CASE("a block with more events than there is room for loses no edit and "
 
   // Edits of the document always find room.
   CHECK(next(&start) > 0.1F);
-  CHECK(fill() == internal::BuiltInPlugin::eventRoom);
   auto stored = plugin->stored();
   std::ranges::fill(stored.values, 0.0);
   plugin->store(stored);

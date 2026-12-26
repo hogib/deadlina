@@ -119,7 +119,8 @@ public:
   void advance(std::int64_t frames);
 
   void setProject(const model::Project &project,
-                  const std::filesystem::path &mediaFolder) override;
+                  const std::filesystem::path &mediaBase) override;
+  void setMediaBase(const std::filesystem::path &mediaBase) override;
   void applyChanges(const model::Project &project,
                     const model::ChangeSet &changes) override;
   [[nodiscard]] bool hasOutput() const override;
@@ -141,6 +142,18 @@ public:
   session(const model::Project &project) const override;
   void setMetronome(bool on) override;
   void setCountIn(int bars) override;
+  /// Rendered in blocks of exportBlockSize frames whatever the output's
+  /// are, so that the output has no part in what is exported. A plugin
+  /// catalog that arrives meanwhile is handed to the engine at the end, and
+  /// editor windows are closed: a knob turned there would be in the file.
+  [[nodiscard]] std::unique_ptr<ExportSource>
+  startExport(const model::Project &project, model::TickPosition from,
+              std::int64_t sampleRate) override;
+  static constexpr int exportBlockSize = 512;
+  void setAutomationSuspended(
+      const std::vector<model::EnvelopeId> &envelopes) override;
+  void setAutomationHeld(
+      const std::vector<engine::HeldEnvelope> &envelopes) override;
 
   [[nodiscard]] std::vector<engine::BuiltInDevice>
   builtInDevices() const override;
@@ -152,6 +165,10 @@ public:
   pullDeviceState(model::DeviceId device) override;
   [[nodiscard]] std::vector<engine::DeviceStateChange>
   devicesWithChangedState() const override;
+  [[nodiscard]] std::vector<model::DeviceId>
+  devicesMovedByAutomation() const override;
+  [[nodiscard]] std::vector<engine::TouchedParameter>
+  takeTouchedParameters() override;
   [[nodiscard]] std::vector<engine::DeviceParameter>
   deviceParameters(model::DeviceId device) const override;
   [[nodiscard]] std::optional<double>
@@ -168,6 +185,7 @@ public:
   [[nodiscard]] CompensatedDelay compensatedDelay() const override;
 
 private:
+  class EngineExport;
   /// Starts the transport at the start marker when it is stopped and there
   /// is an output, after a launch.
   void startForLaunch(const model::Project &project, bool wasPlaying);
@@ -202,6 +220,9 @@ private:
   std::optional<std::string> loss_;
   bool failureTold_{false};
   model::TickPosition startMarker_;
+  bool exporting_{false};
+  /// The catalog that came during an export.
+  std::optional<engine::PluginCatalog> catalog_;
 };
 
 } // namespace lina::bridge

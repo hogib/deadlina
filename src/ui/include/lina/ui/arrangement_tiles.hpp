@@ -78,16 +78,17 @@ struct TileInput {
   const TextLayouts *text{nullptr};
 };
 
-/// Builds the tile `column` of a band of `tracks`, one row each from the
-/// top: each clip with a part in it as a body in its colour, framed
-/// (thicker in the selection colour when selected, so that selection is not
-/// shown by colour alone), with its name where there is room (rows too
-/// short for a line of text have none), and audio clips with their waveform
-/// where it has arrived. Frames are drawn only at the clip's own ends,
+/// Builds the tile `column` of a band of `tracks`, whose rows are `tops`
+/// down from the tile's top: each clip with a part in it as a body in its
+/// colour, framed (thicker in the selection colour when selected, so that
+/// selection is not shown by colour alone), with its name where there is room
+/// (rows too short for a line of text have none), and audio clips with their
+/// waveform where it has arrived. Frames are drawn only at the clip's own ends,
 /// never where the tile cuts it.
 void buildArrangementTile(const TileInput &input,
                           std::span<const model::Track> tracks,
-                          std::int64_t column, TileContent &out);
+                          std::span<const double> tops, std::int64_t column,
+                          TileContent &out);
 
 /// The text colour that reads best on a clip colour.
 [[nodiscard]] QColor textOn(const QColor &background,

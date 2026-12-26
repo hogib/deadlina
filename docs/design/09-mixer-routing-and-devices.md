@@ -40,9 +40,14 @@ input or clip playback → clip gain → device chain → volume and pan → out
    volume, pan, mute and solo, with an indicator that latches when the level has exceeded full
    scale until the user clears it. The meter jumps to a new peak and falls at a steady rate. No
    peak is missed while the mixer is hidden. The marks can be cleared one by one or all at once.
+   - The meter of an automated strip shows the level the automation makes. An export shows on no
+     meter.
 7. **(R1)** One send level per return track. Return tracks and the master have no sends.
 8. **(R1)** All of these are parameters: they can be automated (doc 06) and every change is
    undoable. Mute, solo and arm are not automated in the first release.
+   - The control of an automated parameter shows the value that is played, and says whether the
+     parameter is automated or overridden (doc 12, principle 8).
+   - A track that is muted, or silenced by solo, stays silent whatever its automation says.
 
 ## Return tracks and the master
 
@@ -112,8 +117,14 @@ input or clip playback → clip gain → device chain → volume and pan → out
 6. **(R1)** A plugin's own editor window can be opened and closed. Every plugin, with or without
    an editor, has a generic panel in the device chain listing its parameters. A built-in device
    has the same panel and no editor window.
-7. **(R1)** A plugin's parameters are available for automation (doc 06).
+7. **(R1)** A plugin's parameters are available for automation (doc 06). So are those of a built-in
+   device.
+   - Moving an automated parameter in the plugin's own window overrides its automation at once
+     (doc 06, "Automation", rule 4), as far as the plugin tells of it.
 8. **(R1)** A plugin's complete state is saved with the project and restored on load (doc 10).
+   - What automation does to a plugin is no edit: it makes no undo step and does not make the
+     project count as changed. The value a parameter has without its automation is stored in the
+     project.
 9. **(R1)** If a plugin used by a project is not installed, the project still opens. The device
    is shown as missing, passes audio through unchanged, and keeps its saved state so that saving
    the project again loses nothing.
@@ -140,6 +151,9 @@ input or clip playback → clip gain → device chain → volume and pan → out
    tracks, stay aligned at the master.
 2. **(R1)** Automation, the metronome, the count-in and the playhead are aligned with the
    compensated audio, and recordings are placed by it (doc 11, "Audio", rule 6).
+   - Automation meets the audio it was drawn against: a device or strip behind a device with a delay
+     follows its envelopes that much later.
+   - An export leaves out the delay before the first sound (doc 06, "Export", rule 1).
 3. **(R1)** When a device's reported delay changes, compensation is updated without the user
    having to do anything.
 4. **(R1)** The total delay being compensated is shown, in milliseconds and samples, because it is

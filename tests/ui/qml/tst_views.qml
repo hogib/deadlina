@@ -218,11 +218,12 @@ ShellTestCase {
         for (let index = 0; index < 14; ++index)
             keyClick(Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier);
         const headers = findChild(view, "trackHeaders");
+        const rows = findChild(view, "headerRows");
         const timeline = findChild(view, "timeline");
         const arrangement = shell.arrangement;
-        tryCompare(headers, "count", 14);
+        tryCompare(shell.tracks, "count", 14);
         const inLine = index => {
-            const header = headers.itemAtIndex(index);
+            const header = findChild(headers, "trackHeader" + index);
             if (header === null)
                 return false;
             const headerY = header.mapToItem(view, 0, 0).y;
@@ -231,18 +232,18 @@ ShellTestCase {
         };
         mouseWheel(timeline, 100, 100, 0, -360);
         tryVerify(() => arrangement.scrollY > 0);
-        tryCompare(headers, "contentY", arrangement.scrollY);
+        tryCompare(rows, "y", -arrangement.scrollY);
         tryVerify(() => inLine(8));
         keyClick(Qt.Key_T, Qt.ControlModifier | Qt.ShiftModifier);
-        tryCompare(headers, "count", 15);
-        tryCompare(headers, "contentY", arrangement.scrollY);
+        tryCompare(shell.tracks, "count", 15);
+        tryCompare(rows, "y", -arrangement.scrollY);
         tryVerify(() => inLine(9));
         // Fewer tracks: the scroll is held inside them, and the headers go
         // with it.
         for (let index = 0; index < 12; ++index)
             keyClick(Qt.Key_Z, Qt.ControlModifier);
-        tryCompare(headers, "count", 3);
-        tryCompare(headers, "contentY", arrangement.scrollY);
+        tryCompare(shell.tracks, "count", 3);
+        tryCompare(rows, "y", -arrangement.scrollY);
         tryVerify(() => inLine(0));
     }
 }

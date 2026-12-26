@@ -97,6 +97,13 @@ endif()
 # UBSan check and ASan stay on for it.
 if(LINA_SANITIZER STREQUAL "address+undefined")
   target_compile_options(lina_tracktion PRIVATE -fno-sanitize=function)
+  # JUCE's bundled FLAC encoder, which exports are written with, works out an address from a
+  # null pointer that it then does not use (libFLAC/stream_encoder.c:4133: the partitions' raw
+  # bits, not kept without escape coding). The check of pointer arithmetic is off for the one
+  # source file that holds JUCE's audio formats; ASan still checks every access it makes.
+  set_source_files_properties(
+    "${lina_tracktion_dir}/modules/juce/modules/juce_audio_formats/juce_audio_formats.cpp"
+    PROPERTIES COMPILE_OPTIONS -fno-sanitize=pointer-overflow)
 endif()
 
 # Under load, ThreadSanitizer finds races inside Tracktion and JUCE (JUCE's timers, Tracktion's

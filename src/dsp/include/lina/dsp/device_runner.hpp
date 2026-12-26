@@ -54,7 +54,7 @@ public:
     /// How many events of one process() call are kept.
     std::size_t maxEvents{4'096};
     /// Normalised, one per parameter: where the device starts, without a
-    /// ramp.
+    /// ramp. So does a change on the very frame it starts on.
     // Often left out, which GCC warns of without an initialiser.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     std::span<const double> values{};

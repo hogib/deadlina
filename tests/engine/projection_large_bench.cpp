@@ -18,6 +18,9 @@
 // number of graphs the engine built for each. Graphs are counted by the
 // sequencer of the first MIDI track, which every graph holds.
 //
+// Then automation: an envelope of `envelopePoints` points on the volume of a
+// track and on the pan of every other track, one point of it moved.
+//
 // Then the session: a scene with a looping MIDI clip in the slot of every
 // MIDI track, launched as a scene, a clip launched alone, a note of a
 // playing slot clip edited, every clip stopped and the arrangement taken up
@@ -192,6 +195,59 @@ void measureSession(Engine &engine, const internal::SequencerPlugin &witness,
                milliseconds([&] { std::ignore = engine.sessionState(); }));
 }
 
+void measureAutomation(Engine &engine, const internal::SequencerPlugin &witness,
+                       Document &document, const LargeProject &large) {
+  constexpr int envelopePoints = 1'000;
+  std::vector<AutomationPoint> points;
+  points.reserve(envelopePoints);
+  for (int index = 0; index < envelopePoints; ++index) {
+    points.push_back({.time = beat(index), .value = index % 2 == 0 ? -1.0 : 0});
+  }
+  std::vector<Command> commands;
+  commands.reserve(large.midiTracks.size());
+  for (const TrackId track : large.midiTracks) {
+    commands.emplace_back(AddEnvelope{
+        .track = track,
+        .envelope =
+            {
+                .id = {},
+                .target =
+                    MixerTarget{
+                        commands.empty() ? MixerParameter::Volume
+                                         : MixerParameter::Pan,
+                    },
+                .points = points,
+            },
+    });
+  }
+  const auto added = document.perform("envelopes", commands);
+  REQUIRE(added.has_value());
+  const std::uint64_t before = witness.graphsPrepared();
+  const double adding =
+      milliseconds([&] { engine.applyChanges(document.project(), *added); });
+  std::println("\nautomation: an envelope of {} points on each of {} tracks:"
+               "\n added: Engine::applyChanges {:.2f} ms, graphs built: {}",
+               envelopePoints, commands.size(), adding,
+               witness.graphsPrepared() - before);
+  const EnvelopeId envelope =
+      findTrack(document.project(), large.midiTracks.front())
+          ->automation.front()
+          .id;
+  timeEdit(engine, witness, document,
+           {
+               .name = "a point moved",
+               .command = [envelope, points](int run) -> Command {
+                 auto moved = points;
+                 moved.at(100).value = run % 2 == 0 ? -3.0 : -1.0;
+                 return SetEnvelopePoints{
+                     .envelope = envelope,
+                     .points = std::move(moved),
+                 };
+               },
+           });
+  measureBlocks(engine);
+}
+
 void benchmark(const char *name, const LargeProjectShape &shape) {
   EngineFixture fixture(name);
   Document document;
@@ -232,6 +288,7 @@ void benchmark(const char *name, const LargeProjectShape &shape) {
   for (const BenchEdit &benchEdit : benchEdits(document, large, shape)) {
     timeEdit(fixture.engine, witness, document, benchEdit);
   }
+  measureAutomation(fixture.engine, witness, document, large);
   measureSession(fixture.engine, witness, document, large);
   // Every audio clip stretched: a tempo the clips were not made at. The
   // change makes the stretchers; a run uses them; play() makes the used

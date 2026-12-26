@@ -24,9 +24,32 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string>
 #include <vector>
 
 namespace lina::ui {
+
+/// How a change of the document came about.
+enum class ChangeKind : std::uint8_t {
+  /// The user edits something.
+  Edit,
+  /// What a plugin holds already is taken into the document.
+  Capture,
+  Undo,
+  Redo,
+  /// A gesture is given up, and what it did taken back.
+  Rollback,
+};
+
+struct ChangeSource {
+  ChangeKind kind{ChangeKind::Edit};
+  /// The undo step the change belongs to: the one made, taken back or done
+  /// again. All changes of one gesture have the same.
+  std::uint64_t step{0};
+  /// Everything the step did before was taken back first
+  /// (DocumentController::replaceGesture()).
+  bool fromStart{false};
+};
 
 /// Owns the open project: the document, its undo history, its folder and
 /// the folder's lock.
@@ -135,6 +158,15 @@ public:
   // plugin could not be given (doc 09, "Devices", 9). An untitled or
   // read-only project has nowhere to store state and pulls nothing until it
   // is saved into a folder.
+  //
+  // LINA's own automation changes a plugin's state all the time, and that is
+  // no edit: a save passes over a device that nothing else is known to have
+  // changed. The value a parameter has without its automation is the
+  // document's, not the state's.
+  //
+  // A parameter the user moves in the plugin's own editor is stored as a
+  // value too, in the same step, when it has automation or a stored value:
+  // stored values apply over the state, and would undo the move on loading.
 
   static constexpr std::chrono::milliseconds pluginQuiet{500};
 
@@ -164,9 +196,13 @@ public:
   [[nodiscard]] bool readOnly() const;
   [[nodiscard]] bool modified() const;
   [[nodiscard]] std::optional<std::filesystem::path> folder() const;
-  /// Where relative media paths of the project are looked for: inside its
-  /// folder, or a temporary folder while it has none.
-  [[nodiscard]] std::filesystem::path mediaFolder() const;
+  /// Where the project's relative media paths ("media/kick.wav") start: at
+  /// its folder, or a temporary folder while it has none.
+  [[nodiscard]] std::filesystem::path mediaBase() const;
+  /// Whether `file` is, under whatever name, a media file the project uses,
+  /// or one of the project folder's own files, or would be made among them:
+  /// nothing but the project itself may write there.
+  [[nodiscard]] bool keeps(const std::filesystem::path &file) const;
 
   /// Each of these first finishes a gesture that is going on, then offers to
   /// save unsaved changes. While a question waits they do nothing.
@@ -218,10 +254,15 @@ Q_SIGNALS:
   void projectReset();
   /// After an edit, an undo or a redo, with what it changed. The engine has
   /// already been given the change set.
-  void projectChanged(const lina::model::ChangeSet &changes);
+  void projectChanged(const lina::model::ChangeSet &changes,
+                      const lina::ui::ChangeSource &source);
   /// A gesture has ended or was cancelled, by whoever began it or by a save
   /// or a question that could not wait for it.
   void gestureEnded();
+  /// The user has taken hold of these parameters in plugins' own editors.
+  /// Their values reach the document a little later, as a Capture.
+  void
+  parametersTouched(const std::vector<lina::engine::TouchedParameter> &touched);
   void historyChanged();
   void modifiedChanged();
   void locationChanged();
@@ -242,7 +283,7 @@ private:
     bool readOnly{false};
   };
 
-  void dispatch(const model::ChangeSet &changes);
+  void dispatch(const model::ChangeSet &changes, const ChangeSource &source);
   void pushStep();
   void failed(const QString &name, const model::Failure &failure);
   void announceHistory(bool modifiedBefore);
@@ -263,15 +304,20 @@ private:
                bool fromRecovery);
   bool saveInto(const OpenFolder &target);
   /// What perform() does after taking the plugins' pending changes.
-  bool performNow(const QString &name,
-                  std::span<const model::Command> commands);
+  bool performNow(const QString &name, std::span<const model::Command> commands,
+                  ChangeKind kind);
   /// beginGesture() without taking the plugins' pending changes.
-  bool openStep(const QString &name);
+  bool openStep(const QString &name, ChangeKind kind);
+  /// Takes note of the parameters moved in plugins' own editors.
+  void collectTouches();
   /// The devices whose stored state the engine could not give their plugin.
   [[nodiscard]] std::set<model::DeviceId> unrestoredDevices() const;
   /// Pulls the state of `devices` (passing over those unrestored), stores it
   /// in the folder `root` and gives the commands that make the document
-  /// refer to it. Nothing, with the notice set, when storing failed.
+  /// refer to it. With a new state goes the resting value of each automated
+  /// parameter the document stores none for: the state holds the value the
+  /// automation gave it at that moment. Nothing, with the notice set, when
+  /// storing failed.
   std::optional<std::vector<model::Command>>
   stateCommands(const std::filesystem::path &root,
                 std::span<const model::DeviceId> devices);
@@ -297,6 +343,7 @@ private:
   std::uint64_t savedStep_{0};
   model::ChangeSet gestureChanges_;
   QString gestureName_;
+  ChangeKind gestureKind_{ChangeKind::Edit};
   /// What the last replaceGesture() that succeeded applied.
   std::vector<model::Command> gestureCommands_;
 
@@ -313,6 +360,9 @@ private:
     std::chrono::nanoseconds since{0};
   };
   std::map<model::DeviceId, Watched> watched_;
+  /// Parameters moved in a plugin's own editor whose values the document
+  /// has not been given yet.
+  std::map<model::DeviceId, std::set<std::string>> touched_;
 };
 
 } // namespace lina::ui

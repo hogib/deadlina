@@ -5,6 +5,7 @@
 #include "lina/model/command.hpp"
 #include "lina/model/ids.hpp"
 #include "lina/model/project.hpp"
+#include "lina/ui/automation_controller.hpp"
 
 #include <QObject>
 #include <QString>
@@ -42,7 +43,11 @@ struct ControlTarget {
 /// What a control shows of its value.
 struct ControlReading {
   /// The value in its own unit: dB, -1..1, or 0..1 for a device parameter.
+  /// While automation runs it, what is being played.
   double value{0.0};
+  /// The value without automation: what the control was set to last.
+  double stored{0.0};
+  AutomationController::State automation{AutomationController::State::None};
   /// Where it stands on the control, from 0 to 1, and where the control's
   /// fill starts.
   double position{0.0};
@@ -68,6 +73,12 @@ struct ControlReading {
 /// Every change is a command; a drag is one undo step, and cancelling it puts
 /// the value back (principle 3).
 ///
+/// Changing a value that is automated overrides its automation (doc 06,
+/// "Automation", rule 4): the command does, by what it changes
+/// (AutomationController), and where the value wanted is the one already
+/// stored, so that there is nothing to change, taking the parameter over.
+/// Every change starts from the value that is played.
+///
 /// One drag at a time. It is held here and not by the control on screen, so
 /// that Escape finds it whatever has the keys.
 class ControlEditor final : public QObject {
@@ -82,7 +93,7 @@ public:
   static constexpr double panDetent = 0.04;
 
   ControlEditor(DocumentController &document, DeviceParameters &parameters,
-                QObject *parent = nullptr);
+                AutomationController &automation, QObject *parent = nullptr);
 
   /// Nothing for a target that is not there: a track without that control, a
   /// device that does not run.
@@ -110,6 +121,8 @@ public:
   /// Takes text as typed. Text that is no value of the control leaves it
   /// alone, and the notice says what it takes; the result is false then.
   bool setText(const ControlTarget &target, const QString &text);
+  /// Lets the value follow its automation again.
+  void reenable(const ControlTarget &target);
 
 Q_SIGNALS:
   void draggingChanged();
@@ -121,17 +134,32 @@ private:
     /// anything.
     double position{0.0};
     double pixels{0.0};
+    /// The drag overrode the automation without a command.
+    bool tookOver{false};
+  };
+  /// What a control's automation is known by.
+  struct Automatable {
+    model::TrackId track;
+    model::AutomationTarget target;
   };
 
+  [[nodiscard]] Automatable automatable(const ControlTarget &target) const;
+  /// `played` is the value automation gives it now, if any does.
   [[nodiscard]] std::optional<ControlReading>
-  readStrip(const ControlTarget &target) const;
+  readStrip(const ControlTarget &target, std::optional<double> played) const;
   [[nodiscard]] std::optional<ControlReading>
-  readParameter(const ControlTarget &target) const;
+  readParameter(const ControlTarget &target,
+                std::optional<double> played) const;
+  /// Whether `value` is reached without a command. An automated parameter
+  /// that has it stored is taken over.
+  bool reached(const ControlTarget &target, const ControlReading &now,
+               double value);
   void set(const ControlTarget &target, const ControlReading &now,
            double value);
 
   DocumentController *document_;
   DeviceParameters *parameters_;
+  AutomationController *automation_;
   std::optional<Drag> drag_;
 };
 

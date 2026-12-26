@@ -138,6 +138,24 @@ public:
     return {};
   }
 
+  std::expected<void, Error> overwrite(std::uint64_t offset,
+                                       std::string_view bytes) override {
+    while (!bytes.empty()) {
+      const ssize_t written =
+          ::pwrite(descriptor_.get(), bytes.data(), bytes.size(),
+                   static_cast<off_t>(offset));
+      if (written < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return std::unexpected(failure("write", path_, errno));
+      }
+      bytes.remove_prefix(static_cast<std::size_t>(written));
+      offset += static_cast<std::uint64_t>(written);
+    }
+    return {};
+  }
+
   std::expected<void, Error> sync() override {
     return done(::fsync(descriptor_.get()), "flush", path_);
   }

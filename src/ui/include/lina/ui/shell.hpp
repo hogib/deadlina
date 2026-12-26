@@ -6,6 +6,7 @@
 #include "lina/format/file_system.hpp"
 #include "lina/ui/appearance.hpp"
 #include "lina/ui/arrangement_controller.hpp"
+#include "lina/ui/automation_controller.hpp"
 #include "lina/ui/clip_editor_controller.hpp"
 #include "lina/ui/command_palette.hpp"
 #include "lina/ui/command_registry.hpp"
@@ -14,6 +15,7 @@
 #include "lina/ui/device_chain_controller.hpp"
 #include "lina/ui/device_parameters.hpp"
 #include "lina/ui/document_controller.hpp"
+#include "lina/ui/export_controller.hpp"
 #include "lina/ui/mixer_controller.hpp"
 #include "lina/ui/session_controller.hpp"
 #include "lina/ui/track_list_model.hpp"
@@ -52,6 +54,9 @@ class Shell final : public QObject {
   Q_PROPERTY(lina::ui::Appearance *appearance READ appearance CONSTANT FINAL)
   Q_PROPERTY(lina::ui::ArrangementController *arrangement READ arrangement
                  CONSTANT FINAL)
+  Q_PROPERTY(
+      lina::ui::AutomationController *automation READ automation CONSTANT FINAL)
+  Q_PROPERTY(lina::ui::ExportController *exporter READ exporter CONSTANT FINAL)
   Q_PROPERTY(lina::ui::SessionController *session READ session CONSTANT FINAL)
   Q_PROPERTY(lina::ui::ClipEditorController *editor READ editor CONSTANT FINAL)
   Q_PROPERTY(lina::ui::TrackSelection *selection READ selection CONSTANT FINAL)
@@ -81,6 +86,8 @@ public:
   [[nodiscard]] TrackListModel *tracks() { return &tracks_; }
   [[nodiscard]] Workspace *workspace() { return &workspace_; }
   [[nodiscard]] Appearance *appearance() { return &appearance_; }
+  [[nodiscard]] AutomationController *automation() { return &automation_; }
+  [[nodiscard]] ExportController *exporter() { return &exporter_; }
   [[nodiscard]] ArrangementController *arrangement() { return &arrangement_; }
   [[nodiscard]] WaveformStore *waveforms() { return &waveforms_; }
   [[nodiscard]] SessionController *session() { return &session_; }
@@ -113,6 +120,10 @@ public:
   /// Runs a command by id; for the QML and for tests.
   Q_INVOKABLE bool run(const QString &id);
 
+  /// The window is asked to close: unsaved changes are offered for saving,
+  /// and an export that runs is not ended without asking.
+  Q_INVOKABLE void requestClose();
+
 Q_SIGNALS:
   void windowTitleChanged();
   /// Commands that the window carries out itself.
@@ -121,6 +132,9 @@ Q_SIGNALS:
 
 private:
   void registerCommands();
+  void registerAutomationCommands();
+  /// While a dialog asks for something, commands wait.
+  void suspendCommands();
   /// Commands that move something step by step run for every repeat of a
   /// held key.
   void markRepeating();
@@ -131,6 +145,7 @@ private:
   [[nodiscard]] bool devicesHaveKeys() const;
   void registerMixerCommands();
   void registerDeviceCommands();
+  void refreshAutomationCommands();
   void refreshMixerCommands();
   void refreshDeviceCommands();
   void connectMixer();
@@ -165,12 +180,17 @@ private:
   Appearance appearance_;
   std::unique_ptr<OverviewSource> ownOverviews_;
   WaveformStore waveforms_;
+  AutomationController automation_;
+  ExportController exporter_;
   ArrangementController arrangement_;
   SessionController session_;
   ClipEditorController editor_;
   TrackSelection selection_;
   DeviceParameters parameters_;
   ControlEditor controls_;
+  /// At how many polls to come the parameters that automation moves are read
+  /// again.
+  int drivenPolls_{0};
   MixerController mixer_;
   DeviceChainController devices_;
   BuiltInOffers builtIns_;

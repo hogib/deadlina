@@ -11,15 +11,17 @@
 namespace lina::ui::testing {
 
 void FakePlayback::setProject(const model::Project &newProject,
-                              const std::filesystem::path &folder) {
+                              const std::filesystem::path &newMediaBase) {
   if (projectFailures > 0) {
     --projectFailures;
     throw std::runtime_error("the fake engine refused the project");
   }
   ++projectsSet;
-  mediaFolder = folder;
+  setMediaBase(newMediaBase);
   project = newProject;
   changeSets.clear();
+  suspended.clear();
+  held.clear();
 }
 
 void FakePlayback::applyChanges(const model::Project &newProject,
@@ -30,6 +32,34 @@ void FakePlayback::applyChanges(const model::Project &newProject,
   }
   project = newProject;
   changeSets.push_back(changes);
+  for (const model::Change &change : changes.changes()) {
+    if (change.object.kind == model::ObjectKind::Device) {
+      handValues(newProject, model::DeviceId{change.object.id});
+    }
+  }
+}
+
+void FakePlayback::handValues(const model::Project &document,
+                              model::DeviceId device) {
+  const model::Device *stored = model::findDevice(document, device).device;
+  const auto found = parameters.find(device);
+  if (stored == nullptr || found == parameters.end()) {
+    return;
+  }
+  for (engine::DeviceParameter &parameter : found->second) {
+    const std::pair key(device, parameter.id);
+    const auto value = std::ranges::find(stored->parameters, parameter.id,
+                                         &model::ParameterValue::id);
+    if (value != stored->parameters.end()) {
+      ownValues.try_emplace(key, parameter.value);
+      parameter.value = value->value;
+      parameter.restValue = value->value;
+    } else if (const auto own = ownValues.find(key); own != ownValues.end()) {
+      parameter.value = own->second;
+      parameter.restValue = own->second;
+      ownValues.erase(own);
+    }
+  }
 }
 
 void FakePlayback::play(const model::Project & /*project*/,
@@ -107,16 +137,7 @@ FakePlayback::deviceParameters(model::DeviceId device) const {
     return {};
   }
   std::vector<engine::DeviceParameter> now = found->second;
-  const model::Device *stored =
-      project ? model::findDevice(*project, device).device : nullptr;
   for (engine::DeviceParameter &parameter : now) {
-    if (stored != nullptr) {
-      const auto value = std::ranges::find(stored->parameters, parameter.id,
-                                           &model::ParameterValue::id);
-      if (value != stored->parameters.end()) {
-        parameter.value = value->value;
-      }
-    }
     parameter.text = std::to_string(std::lround(parameter.value * 100)) + " %";
   }
   return now;
@@ -155,6 +176,52 @@ FakePlayback::pullDeviceState(model::DeviceId device) {
                   return change.device == device;
                 });
   return found->second;
+}
+
+namespace {
+
+class FakeExport final : public bridge::ExportSource {
+public:
+  FakeExport(FakePlayback &playback, std::size_t index)
+      : playback_(&playback), index_(index) {}
+  ~FakeExport() override { playback_->exports.at(index_).running = false; }
+  FakeExport(const FakeExport &) = delete;
+  FakeExport &operator=(const FakeExport &) = delete;
+  FakeExport(FakeExport &&) = delete;
+  FakeExport &operator=(FakeExport &&) = delete;
+
+  engine::AudioBuffer next(std::int64_t frames) override {
+    auto &shown = playback_->exports.at(index_);
+    std::vector<float> samples;
+    samples.reserve(static_cast<std::size_t>(frames));
+    for (std::int64_t frame = 0; frame < frames; ++frame) {
+      samples.push_back(playback_->exportSample
+                            ? playback_->exportSample(shown.frames + frame)
+                            : 0.0F);
+    }
+    shown.frames += frames;
+    return {
+        .sampleRate = static_cast<double>(shown.sampleRate),
+        .channels = {samples, samples},
+    };
+  }
+
+private:
+  FakePlayback *playback_;
+  std::size_t index_;
+};
+
+} // namespace
+
+std::unique_ptr<bridge::ExportSource>
+FakePlayback::startExport(const model::Project & /*project*/,
+                          model::TickPosition from, std::int64_t sampleRate) {
+  if (exportRefusal) {
+    throw std::runtime_error(*exportRefusal);
+  }
+  playing = false;
+  exports.push_back({.from = from, .sampleRate = sampleRate});
+  return std::make_unique<FakeExport>(*this, exports.size() - 1);
 }
 
 } // namespace lina::ui::testing

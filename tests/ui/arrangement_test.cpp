@@ -10,6 +10,7 @@
 #include "lina/ui/arrangement_controller.hpp"
 #include "lina/ui/arrangement_tiles.hpp"
 #include "lina/ui/arrangement_view.hpp"
+#include "lina/ui/automation_controller.hpp"
 #include "lina/ui/document_controller.hpp"
 #include "lina/ui/shell.hpp"
 #include "lina/ui/testing/fake_overviews.hpp"
@@ -57,7 +58,9 @@ struct Rig {
   ui::DocumentController document{playback, files, "LINA test"};
   ui::TransportController transport{document, playback};
   ui::Appearance appearance;
-  ArrangementController arrangement{document, transport, appearance};
+  ui::AutomationController automation{document, transport, playback};
+  ArrangementController arrangement{document, transport, automation,
+                                    appearance};
   model::TrackId midi{addTrack(document, model::TrackKind::Midi)};
   model::TrackId midi2{addTrack(document, model::TrackKind::Midi)};
   model::TrackId audio{addTrack(document, model::TrackKind::Audio)};

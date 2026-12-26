@@ -71,6 +71,18 @@ bool allValid(std::span<const float> samples) [[clang::nonblocking]] {
   return all;
 }
 
+/// What is moved on the first frame a device plays is where it starts, without
+/// a ramp.
+void takeFirst(std::span<const Event> events, std::vector<double> &values)
+    [[clang::nonblocking]] {
+  for (const Event &event : events) {
+    const auto *change = std::get_if<ParameterChange>(&event.body);
+    if (change != nullptr && event.frame == 0) {
+      values.at(change->parameter) = change->value;
+    }
+  }
+}
+
 } // namespace
 
 DeviceRunner::DeviceRunner(const DeviceType &type, const Setup &setup)
@@ -188,6 +200,7 @@ void DeviceRunner::reset() [[clang::nonblocking]] {
 void DeviceRunner::run(const Block &piece, std::span<const Event> events)
     [[clang::nonblocking]] {
   if (idle_ && !piece.bypassed) {
+    takeFirst(events, values_);
     reset();
     idle_ = false;
     // The first start is no return from a bypass: heard at once.

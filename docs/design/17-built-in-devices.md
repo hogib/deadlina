@@ -24,7 +24,8 @@ are always there. The suite is called **GRAVE** ("GRAVE Renders Audio Via Effect
    editor there comes later.
 5. As built: what all devices have in common (this doc calls it the framework) and one device, the
    utility device SWAG ("The utility device as built"), inside LINA. Its controls are the generic
-   parameter panel of the device chain (doc 09). Not built: every other device, panels of the
+   parameter panel of the device chain (doc 09), and its parameters can be automated in lanes
+   (doc 06). Not built: every other device, panels of the
    devices' own, the standalone plugins and presets.
 
 ## Rules every device follows
@@ -164,6 +165,9 @@ its parts is: invert either channel, swap the channels, width or mono, pan, gain
 5. Every change, the switches included, is a straight ramp of 10 ms.
 6. At its defaults it changes nothing, sample for sample. It has no delay, no tail and no state
    besides its parameters.
+7. All its parameters can be automated. While an envelope moves, a parameter gets a new value every
+   64 samples, and each is reached by the ramp of item 5, so a step in an envelope takes 10 ms to
+   arrive. Playback that starts inside an envelope starts at its value, without a ramp.
 
 ## Processing budgets
 
